@@ -30,30 +30,11 @@ _CATEGORY_VALUES = [c.value for c in CategoryEnum]
 _SEARCH_LAW_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "query": {
-            "type": "string",
-            "description": (
-                "Search query for the Nepalese statutory corpus. Include the legal topic, "
-                "the statute name if mentioned, and any section/article number the user gave."
-            ),
-        },
-        "top_k": {
-            "type": "integer",
-            "description": "Number of statutory passages to return (1-10). Default 6.",
-        },
-        "act_name": {
-            "type": "string",
-            "description": "Optional statute/act name filter, e.g. 'Muluki Civil Code 2074'.",
-        },
-        "section_num": {
-            "type": "string",
-            "description": "Optional section or article number filter in ASCII digits, e.g. '391'.",
-        },
-        "category": {
-            "type": "string",
-            "enum": _CATEGORY_VALUES,
-            "description": "Optional corpus category filter.",
-        },
+        "query": {"type": "string", "description": "Topic, act name, and section/article."},
+        "top_k": {"type": "integer", "description": "Passages (1-10, default 6)."},
+        "act_name": {"type": "string", "description": "Act filter, e.g. 'Muluki Civil Code 2074'."},
+        "section_num": {"type": "string", "description": "ASCII section/article number, e.g. '391'."},
+        "category": {"type": "string", "enum": _CATEGORY_VALUES},
     },
     "required": ["query"],
 }
@@ -61,17 +42,8 @@ _SEARCH_LAW_PARAMETERS: dict[str, Any] = {
 _SEARCH_WEB_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "query": {
-            "type": "string",
-            "description": (
-                "Web search query. For Nepalese legal topics include 'Nepal' and the statute "
-                "or section; for general topics use a concise search-engine style query."
-            ),
-        },
-        "max_results": {
-            "type": "integer",
-            "description": "Number of web results to return (1-8). Default 4.",
-        },
+        "query": {"type": "string", "description": "Concise search query (include 'Nepal' for law)."},
+        "max_results": {"type": "integer", "description": "Results (1-8, default 4)."},
     },
     "required": ["query"],
 }
@@ -80,27 +52,10 @@ _SEARCH_WEB_PARAMETERS: dict[str, Any] = {
 _MEMORY_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "action": {
-            "type": "string",
-            "enum": ["add", "replace", "remove"],
-            "description": "Whether to add a new fact, replace an outdated one, or remove a fact.",
-        },
-        "bucket": {
-            "type": "string",
-            "enum": ["user", "memory"],
-            "description": (
-                "'user' for identity/preferences (name, language, style, district/province); "
-                "'memory' for durable legal context or recurring topics."
-            ),
-        },
-        "content": {
-            "type": "string",
-            "description": "Short single-sentence fact to save or replacement text. Never store IDs, passwords, OTPs, or bank numbers.",
-        },
-        "old_text": {
-            "type": "string",
-            "description": "Short substring matching the existing entry to replace or remove.",
-        },
+        "action": {"type": "string", "enum": ["add", "replace", "remove"]},
+        "bucket": {"type": "string", "enum": ["user", "memory"], "description": "user=profile/prefs, memory=legal context."},
+        "content": {"type": "string", "description": "One-sentence fact. No IDs/OTPs/passwords/bank nos."},
+        "old_text": {"type": "string", "description": "Substring to replace/remove."},
     },
     "required": ["action", "bucket"],
 }
@@ -108,14 +63,8 @@ _MEMORY_PARAMETERS: dict[str, Any] = {
 _SESSION_SEARCH_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "query": {
-            "type": "string",
-            "description": "Keywords to search in the user's past non-temporary conversations.",
-        },
-        "limit": {
-            "type": "integer",
-            "description": "Max excerpts to return (1-8). Default 5.",
-        },
+        "query": {"type": "string", "description": "Keywords from past chats."},
+        "limit": {"type": "integer", "description": "1-8, default 5."},
     },
     "required": ["query"],
 }
@@ -125,19 +74,11 @@ _CALCULATOR_PARAMETERS: dict[str, Any] = {
     "properties": {
         "operation": {
             "type": "string",
-            "enum": [
-                "court_fee",
-                "land_area",
-                "amount_in_words",
-                "date_convert",
-                "myad_deadline",
-                "days_between",
-            ],
-            "description": "Exact deterministic Nepal legal calculation or conversion to run.",
+            "enum": ["court_fee", "land_area", "amount_in_words", "date_convert", "myad_deadline", "days_between"],
         },
-        "claim_amount": {"type": "number", "description": "NPR claim valuation (bigo) for court_fee or amount_in_words."},
-        "mode": {"type": "string", "enum": ["plaint", "appeal", "review", "fixed"], "description": "Court fee mode."},
-        "fixed_category": {"type": "string", "description": "Optional fixed-fee category (e.g. writ, habeas corpus, partition)."},
+        "claim_amount": {"type": "number", "description": "NPR bigo."},
+        "mode": {"type": "string", "enum": ["plaint", "appeal", "review", "fixed"]},
+        "fixed_category": {"type": "string", "description": "e.g. writ, habeas corpus, partition."},
         "ropani": {"type": "number"},
         "aana": {"type": "number"},
         "paisa": {"type": "number"},
@@ -147,10 +88,10 @@ _CALCULATOR_PARAMETERS: dict[str, Any] = {
         "dhur": {"type": "number"},
         "sq_ft": {"type": "number"},
         "sq_m": {"type": "number"},
-        "date_str": {"type": "string", "description": "Date in YYYY-MM-DD (BS or AD) for date_convert."},
-        "start_date": {"type": "string", "description": "Start date YYYY-MM-DD for myad_deadline or days_between."},
-        "end_date": {"type": "string", "description": "End date YYYY-MM-DD for days_between."},
-        "days": {"type": "integer", "description": "Number of statutory days to add for myad_deadline (e.g. 15, 21, 35, 70)."},
+        "date_str": {"type": "string", "description": "YYYY-MM-DD BS/AD."},
+        "start_date": {"type": "string", "description": "YYYY-MM-DD."},
+        "end_date": {"type": "string", "description": "YYYY-MM-DD."},
+        "days": {"type": "integer", "description": "Statutory days to add."},
         "source_calendar": {"type": "string", "enum": ["auto", "bs", "ad"]},
     },
     "required": ["operation"],
@@ -159,22 +100,18 @@ _CALCULATOR_PARAMETERS: dict[str, Any] = {
 _NKP_RESEARCH_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "query": {"type": "string", "description": "Topic, keywords, or decision number (e.g. '11383' or 'cheque bounce')."},
-        "decision_no": {"type": "string", "description": "Optional single NKP decision number (नि.नं.) lookup."},
-        "compare_ids": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Optional pair of NKP decision numbers to compare side by side (e.g. ['11383', '11430']).",
-        },
-        "limit": {"type": "integer", "description": "Max decisions to return (1-8). Default 4."},
+        "query": {"type": "string", "description": "Topic or नि.नं."},
+        "decision_no": {"type": "string", "description": "Single नि.नं."},
+        "compare_ids": {"type": "array", "items": {"type": "string"}, "description": "Two नि.नं. to compare."},
+        "limit": {"type": "integer", "description": "1-8, default 4."},
     },
 }
 
 _GLOSSARY_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "query": {"type": "string", "description": "Nepali, English, or Romanized legal term (e.g. 'खिचोला', 'firadpatra', 'certiorari')."},
-        "limit": {"type": "integer", "description": "Max glossary matches (1-10). Default 5."},
+        "query": {"type": "string", "description": "NP/EN/Romanized term."},
+        "limit": {"type": "integer", "description": "1-10, default 5."},
     },
     "required": ["query"],
 }
@@ -200,16 +137,16 @@ _CASE_TRACKER_PARAMETERS: dict[str, Any] = {
             "type": "string",
             "enum": ["add_case", "list_cases", "today", "log_outcome", "update_status", "delete_case", "check_peshi"],
         },
-        "case_ref": {"type": "string", "description": "Case ID, case number (मुद्दा नं.), or title match."},
-        "title": {"type": "string", "description": "Short case title for add_case."},
-        "case_no": {"type": "string", "description": "Court case number (मुद्दा नं.)."},
-        "court": {"type": "string", "description": "Court name (e.g. Kathmandu District Court)."},
+        "case_ref": {"type": "string", "description": "ID, मुद्दा नं., or title."},
+        "title": {"type": "string"},
+        "case_no": {"type": "string"},
+        "court": {"type": "string"},
         "parties": {"type": "string"},
         "case_type": {"type": "string"},
-        "next_date": {"type": "string", "description": "Next peshi/tarekh/myad date (YYYY-MM-DD BS or AD)."},
+        "next_date": {"type": "string", "description": "YYYY-MM-DD BS/AD."},
         "date_kind": {"type": "string", "enum": ["peshi", "tarekh", "myad"]},
-        "outcome": {"type": "string", "description": "Hearing outcome for log_outcome."},
-        "new_next_date": {"type": "string", "description": "Rescheduled next date for log_outcome."},
+        "outcome": {"type": "string"},
+        "new_next_date": {"type": "string"},
         "status": {"type": "string", "enum": ["active", "pending", "closed"]},
         "notes": {"type": "string"},
     },
@@ -229,14 +166,7 @@ def gemini_function_declarations(
         declarations.append(
             {
                 "name": TOOL_SEARCH_LAW,
-                "description": (
-                    "Search Wakil's official Nepal law database: Constitution of Nepal 2072, "
-                    "Muluki Civil and Criminal Codes 2074, Labour Act, Electronic Transactions Act, "
-                    "other indexed Nepalese statutes, rules and Supreme Court precedent notes. "
-                    "ALWAYS call this before answering a question about Nepalese law, rights, "
-                    "duties, offences, penalties, procedures, deadlines, notices, or any specific "
-                    "section or article number."
-                ),
+                "description": "Search indexed Nepal statutes/codes/Constitution/precedent notes. Call FIRST for Nepal law questions.",
                 "parameters": copy.deepcopy(_SEARCH_LAW_PARAMETERS),
             }
         )
@@ -244,13 +174,7 @@ def gemini_function_declarations(
         declarations.append(
             {
                 "name": TOOL_SEARCH_WEB,
-                "description": (
-                    "Search the live web for current or external information: "
-                    "recent legal amendments, ordinances, bills, gazette notices, news, current "
-                    "officeholders, recent Supreme Court judgments, or topics not covered by the "
-                    "local law database. For existing Nepal statutes/codes/sections, call "
-                    "`search_nepal_law` FIRST instead of `search_web`."
-                ),
+                "description": "Live web search for current officeholders, news, amendments, ordinances, or gaps.",
                 "parameters": copy.deepcopy(_SEARCH_WEB_PARAMETERS),
             }
         )
@@ -258,45 +182,28 @@ def gemini_function_declarations(
         declarations.append(
             {
                 "name": TOOL_NKP_RESEARCH,
-                "description": (
-                    "Search Wakil's structured NKP Supreme Court precedent store (1,074+ real "
-                    "decisions spanning BS 2028–2082, plus live nkp.gov.np fallback), look up a "
-                    "specific decision number (नि.नं.), or compare two NKP precedents side by side."
-                ),
+                "description": "Search/lookup/compare NKP Supreme Court decisions (BS 2028–2082 + live nkp.gov.np).",
                 "parameters": copy.deepcopy(_NKP_RESEARCH_PARAMETERS),
             }
         )
     declarations.append(
         {
             "name": TOOL_CALCULATOR,
-            "description": (
-                "Exact deterministic Nepal legal calculator and converter: court fee slabs "
-                "(CPC 2074 Sec. 69/70/73/74), Hill/Terai/sq ft/sq m land area conversion, "
-                "bilingual Nepali & English amount-in-words, BS <-> AD date conversion, "
-                "myad deadline calculation, and days between dates. Always use this instead "
-                "of doing legal arithmetic or calendar conversion in your head."
-            ),
+            "description": "Deterministic Nepal legal calculator: CPC 2074 court fees, land area, amount-in-words, BS↔AD, myad.",
             "parameters": copy.deepcopy(_CALCULATOR_PARAMETERS),
         }
     )
     declarations.append(
         {
             "name": TOOL_GLOSSARY,
-            "description": (
-                "Look up official Nepali/English/Romanized legal terms (e.g. फिरादपत्र, खिचोला, "
-                "तमसुक, उत्प्रेषण, हदम्याद, बिगो) for definitions, translation, and exam study."
-            ),
+            "description": "Look up Nepali/English/Romanized legal terms.",
             "parameters": copy.deepcopy(_GLOSSARY_PARAMETERS),
         }
     )
     declarations.append(
         {
             "name": TOOL_COMPANY_CHECK,
-            "description": (
-                "Validate Private Limited company setup under Companies Act 2063 (shareholder/director "
-                "limits, capital hierarchy, share math, Sec. 12 restrictions, and OCR fee estimate) "
-                "before drafting MOA/AOA."
-            ),
+            "description": "Validate Pvt. Ltd. setup under Companies Act 2063 (limits, capital, Sec. 12, OCR fee).",
             "parameters": copy.deepcopy(_COMPANY_CHECK_PARAMETERS),
         }
     )
@@ -304,10 +211,7 @@ def gemini_function_declarations(
         declarations.append(
             {
                 "name": TOOL_CASE_TRACKER,
-                "description": (
-                    "Manage the user's own court cases, hearing dates (peshi/tarekh), deadlines (myad), "
-                    "and hearing outcomes with reschedule history."
-                ),
+                "description": "Manage user's court cases, peshi/tarekh/myad dates, and outcomes.",
                 "parameters": copy.deepcopy(_CASE_TRACKER_PARAMETERS),
             }
         )
@@ -315,23 +219,14 @@ def gemini_function_declarations(
         declarations.append(
             {
                 "name": TOOL_MEMORY,
-                "description": (
-                    "Save, replace, or remove a concise durable fact about this user in their "
-                    "bounded personal memory (`user` profile or `memory` facts). Use sparingly "
-                    "only for genuinely helpful facts, explicit 'remember this' requests, or "
-                    "corrections to outdated info. NEVER store citizenship/passport/license/bank "
-                    "numbers, OTPs, or passwords."
-                ),
+                "description": "Save/replace/remove durable user facts (never store IDs/OTPs/passwords/bank nos).",
                 "parameters": copy.deepcopy(_MEMORY_PARAMETERS),
             }
         )
         declarations.append(
             {
                 "name": TOOL_SESSION_SEARCH,
-                "description": (
-                    "Search the user's own past conversations when they refer to something "
-                    "discussed earlier or when prior context would make your answer more accurate."
-                ),
+                "description": "Search user's past non-temporary conversations.",
                 "parameters": copy.deepcopy(_SESSION_SEARCH_PARAMETERS),
             }
         )

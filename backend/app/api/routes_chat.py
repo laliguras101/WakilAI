@@ -53,4 +53,8 @@ async def legal_chat_stream(
         async for event in generator:
             yield event
 
-    return EventSourceResponse(_event_stream(), media_type="text/event-stream")
+    return EventSourceResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

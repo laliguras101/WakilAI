@@ -222,8 +222,20 @@ class WakilRAGPipeline:
         )
 
     async def startup(self) -> None:
-        """Perform lightweight startup initialization."""
+        """Initialize data dirs and warm up GPU embedding + BM25 so query #1 has no cold start."""
         self.settings.ensure_data_dirs()
+        retriever = self.retriever
+        if retriever is None:
+            return
+        try:
+            bm25 = getattr(retriever, "bm25_store", None)
+            if bm25 is not None and callable(getattr(bm25, "count_docs", None)):
+                await asyncio.to_thread(bm25.count_docs)
+            embedder = getattr(retriever, "embedding_provider", None)
+            if embedder is not None and callable(getattr(embedder, "embed_query", None)):
+                await _maybe_await(embedder.embed_query("nepal law warmup"))
+        except Exception:
+            pass
 
     async def shutdown(self) -> None:
         """Close LLM HTTP clients, web search resources, and Qdrant/BM25 handles cleanly."""
@@ -1236,8 +1248,8 @@ class WakilRAGPipeline:
                     "Instructions:\n"
                     "- Rewrite a concise, accurate, beautifully formatted final answer grounded "
                     "in the retrieved Nepal statutory passages above.\n"
-                    "- Cite the exact statute and section inline using `[Act Name, Section]` "
-                    "notation matching the labels above.\n"
+                    "- Cite the exact statute and section inline using [Act Name, Section] "
+                    "notation (do NOT wrap citations in backticks) matching the labels above.\n"
                     "- Do NOT invent any number, penalty, or section absent from the passages; "
                     "state clearly if a specific detail is not shown in the excerpts.\n"
                     "- Match the user's query language (English vs Nepali) and keep the disclaimer "
@@ -1274,6 +1286,12 @@ class WakilRAGPipeline:
         if memory_enabled:
             memory_block = self.memory_store.render_frozen_snapshot(uid)
         augmented_query, binary_parts = self._prepare_attachment_input(req.query, req.attachments)
+        decision = await self.llm_router.decide_query_profile(
+            req.query,
+            has_attachments=bool(binary_parts),
+            override=req.llm,
+        )
+        difficulty = str(decision.get("thinking_level") or "medium")
         messages, resolved_lang = self.build_wakil_messages(
             query=augmented_query,
             history=req.history,
@@ -1307,6 +1325,7 @@ class WakilRAGPipeline:
                 include_memory=memory_enabled,
             ),
             llm=req.llm,
+            difficulty_override=difficulty,
         )
         answer_text = completion.content
         actual_provider = completion.provider
@@ -1380,6 +1399,12 @@ class WakilRAGPipeline:
         if memory_enabled:
             memory_block = self.memory_store.render_frozen_snapshot(uid)
         augmented_query, binary_parts = self._prepare_attachment_input(req.query, req.attachments)
+        decision = await self.llm_router.decide_query_profile(
+            req.query,
+            has_attachments=bool(binary_parts),
+            override=req.llm,
+        )
+        difficulty = str(decision.get("thinking_level") or "medium")
         messages, resolved_lang = self.build_wakil_messages(
             query=augmented_query,
             history=req.history,
@@ -1391,7 +1416,8 @@ class WakilRAGPipeline:
         )
         if binary_parts and messages and messages[-1].get("role") == "user":
             messages[-1]["_gemini_binary_parts"] = binary_parts
-        route = self.llm_router.resolve_route(req.llm)
+        candidates = self.llm_router._candidate_routes(req.llm, difficulty=difficulty)
+        route = candidates[0] if candidates else self.llm_router.resolve_route(req.llm)
         # Validate credentials before emitting `meta` so missing key errors fail cleanly with HTTP status.
         self.llm_router._validate_route_credentials(route)
 
@@ -1423,8 +1449,9 @@ class WakilRAGPipeline:
             }
 
         def _step_label_for_tool(name: str, arguments: Mapping[str, Any]) -> str:
-            q = str(arguments.get("query") or "").strip()
-            short_q = f" \"{q[:48]}\"" if q else ""
+            raw_q = re.sub(r"\s+", " ", str(arguments.get("query") or "")).strip()
+            clean_q = raw_q.strip('"\'“”‘’').replace('"', "'")
+            short_q = f' "{clean_q[:48]}"' if clean_q else ""
             if name == TOOL_SEARCH_LAW:
                 return f"Searching Nepal statutes{short_q}"
             if name == TOOL_SEARCH_WEB:
@@ -1515,6 +1542,7 @@ class WakilRAGPipeline:
                     include_memory=memory_enabled,
                 ),
                 llm=req.llm,
+                difficulty_override=difficulty,
             ):
                 actual_provider = chunk.provider or actual_provider
                 actual_model = chunk.model or actual_model

@@ -167,6 +167,59 @@ _GREETING_RE = re.compile(
 )
 
 
+GEMINI_DECISION_MODELS: tuple[str, ...] = (
+    "gemini-decision-2",
+    "gemini-decision-1",
+)
+
+_DECISION_ROUTING_QUESTIONS: dict[str, dict[str, Any]] = {
+    "thinking_level": {
+        "type": "choice",
+        "instructions": (
+            "Choose the minimum Gemini thinking level needed to answer this "
+            "Nepal legal assistant user message accurately."
+        ),
+        "criteria": {
+            "minimal": (
+                "Casual greeting, small talk, simple thanks, or personal "
+                "chit-chat needing no legal research or multi-step reasoning."
+            ),
+            "low": (
+                "Simple factual lookup, glossary definition, short clarification, "
+                "or direct single-concept question."
+            ),
+            "medium": (
+                "Everyday Nepal statutory question (e.g., rent notice period, fine, "
+                "deadline, rights, procedure) needing statute lookup and concise explanation."
+            ),
+            "high": (
+                "Complex legal drafting (plaint, contract, petition, MOA/AOA, legal notice), "
+                "multi-step precedent/NKP comparison, constitutional conflict, PDF/document "
+                "extraction, or amendment reconciliation."
+            ),
+        },
+    },
+    "needs_rag": {
+        "type": "noul",
+        "instructions": (
+            "Does answering this message require looking up Nepalese statutes, "
+            "laws, or Supreme Court precedents?"
+        ),
+    },
+}
+
+
+def _extract_last_user_query(messages: Sequence[Mapping[str, Any]]) -> tuple[str, bool]:
+    for msg in reversed(messages):
+        if str(msg.get("role") or "").lower() == "user":
+            content = str(msg.get("content") or "").strip()
+            if content.startswith("Using only the tool results already provided"):
+                continue
+            has_binary = bool(msg.get("_gemini_binary_parts"))
+            return content, has_binary
+    return "", False
+
+
 def _infer_query_difficulty(messages: Sequence[Mapping[str, Any]]) -> str:
     """Classify the latest user turn as `minimal`, `low`, `medium`, or `high`."""
     last_user_msg: Optional[Mapping[str, Any]] = None
@@ -245,8 +298,9 @@ def _thinking_config_for(
     *,
     include_thoughts: bool = False,
     disable_thinking: bool = False,
+    is_tool_round: bool = False,
 ) -> Any:
-    """Build SDK `ThinkingConfig` tailored to model family and query difficulty."""
+    """Build SDK `ThinkingConfig` tailored to model family, round, and query difficulty."""
     if not hasattr(types, "ThinkingConfig"):
         return None
     low_m = (model_name or "").lower()
@@ -266,13 +320,23 @@ def _thinking_config_for(
             "high": "HIGH",
         }
         level = lvl_map.get(difficulty, "MEDIUM")
+        # Intermediate tool-calling rounds only pick tool names/args; keep thinking fast.
+        if is_tool_round:
+            if "flash-lite" in low_m:
+                level = "MINIMAL"
+            elif level in ("MEDIUM", "HIGH"):
+                level = "LOW"
+        # Measured latency: gemini-3.5-flash-lite jumps from ~1.3s (LOW) to ~8.9s (MEDIUM).
+        elif "flash-lite" in low_m and difficulty in ("minimal", "low", "medium"):
+            level = "LOW" if difficulty != "minimal" else "MINIMAL"
         if "gemini-4" in low_m and level == "MINIMAL":
             level = "LOW"
         return types.ThinkingConfig(thinking_level=level, include_thoughts=include_thoughts)
     if "2.5" in low_m:
         budget_map = {"minimal": 0, "low": 512, "medium": 1536, "high": 4096}
+        eff_budget = 256 if is_tool_round else budget_map.get(difficulty, 1536)
         return types.ThinkingConfig(
-            thinking_budget=budget_map.get(difficulty, 1536),
+            thinking_budget=eff_budget,
             include_thoughts=include_thoughts if difficulty != "minimal" else False,
         )
     return None
@@ -730,8 +794,163 @@ class LLMRouter:
     def __init__(self, settings: Optional[Settings] = None) -> None:
         self.settings = settings or get_settings()
         self._openai_clients: dict[tuple[str, str], AsyncOpenAI] = {}
+        self._gemini_clients: dict[tuple[str, int], Any] = {}
         self._gemini_key_cursor: int = 0
         self._gemini_key_cooldowns: dict[str, float] = {}
+        self._gemini_model_cooldowns: dict[str, float] = {}
+        self._sticky_decision_key: Optional[str] = None
+
+    def _get_gemini_client(self, api_key: str, timeout_ms: int) -> Any:
+        cache_key = (api_key, timeout_ms)
+        client = self._gemini_clients.get(cache_key)
+        if client is None:
+            client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(
+                    api_version="v1beta",
+                    timeout=timeout_ms,
+                    retry_options=types.HttpRetryOptions(attempts=1, initial_delay=0.2, max_delay=0.5),
+                ),
+            )
+            self._gemini_clients[cache_key] = client
+        return client
+
+    @staticmethod
+    def _is_gemini_model_failover_error(exc: Exception) -> bool:
+        """True for capacity/overload/timeout/missing-model errors (rotate model, not key)."""
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+            return True
+        msg = str(exc).lower()
+        return any(
+            tok in msg
+            for tok in (
+                "503",
+                "unavailable",
+                "high demand",
+                "overloaded",
+                "deadline_exceeded",
+                "timed out",
+                "timeout",
+                "404",
+                "not_found",
+                "not found",
+                "500 internal",
+            )
+        )
+
+    def _mark_gemini_model_cooldown(self, model: str, exc: Exception) -> None:
+        msg = str(exc).lower()
+        if "404" in msg or "not_found" in msg or "not found" in msg:
+            duration = 3600.0
+        else:
+            duration = 300.0
+        self._gemini_model_cooldowns[model] = time.monotonic() + duration
+
+    def _is_gemini_model_cooled_down(self, model: str) -> bool:
+        return self._gemini_model_cooldowns.get(model, 0.0) > time.monotonic()
+
+    @staticmethod
+    def _first_chunk_timeout_for(model: str) -> float:
+        low_m = (model or "").lower()
+        if low_m.startswith(("gemini-4-", "gemini-3.8-", "gemini-3.6-")):
+            return 8.0
+        return 15.0
+
+    async def decide_query_profile(
+        self,
+        query: str,
+        *,
+        has_attachments: bool = False,
+        override: Optional[LLMOverride] = None,
+    ) -> dict[str, Any]:
+        """Classify query thinking level and RAG need via Gemini Decisions API (`gemini-decision-2` -> `gemini-decision-1`).
+
+        Falls back instantaneously to regex heuristics if offline or no Gemini key is configured.
+        """
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return {"thinking_level": "minimal", "confidence": 1.0, "needs_rag": 0.01, "model": "fast_rule"}
+        if has_attachments or "[Attached PDF:" in clean_q or "[Attached Word document:" in clean_q:
+            return {"thinking_level": "high", "confidence": 1.0, "needs_rag": 0.5, "model": "fast_rule"}
+        if _GREETING_RE.match(clean_q):
+            return {"thinking_level": "minimal", "confidence": 1.0, "needs_rag": 0.01, "model": "fast_rule"}
+
+        pool = self._gemini_pool()
+        req_key = (override.api_key if override else None) or None
+        usable_key = req_key if (req_key and (override is None or (override.provider or "gemini") == "gemini")) else None
+        if not pool and not usable_key:
+            lvl = _infer_query_difficulty([{"role": "user", "content": clean_q}])
+            return {"thinking_level": lvl, "confidence": 0.0, "needs_rag": 0.5, "model": "regex_fallback"}
+
+        now = time.monotonic()
+        ordered_models = [
+            m for m in GEMINI_DECISION_MODELS if self._gemini_model_cooldowns.get(m, 0.0) <= now
+        ] or list(GEMINI_DECISION_MODELS)
+        trimmed_q = clean_q[:2000]
+
+        for model_id in ordered_models:
+            tried_keys: set[str] = set()
+            max_tries = min(3, len(pool)) if (pool and not usable_key) else 1
+            sticky = self._sticky_decision_key
+            if usable_key:
+                current_key = usable_key
+            elif sticky and sticky in pool and self._gemini_key_cooldowns.get(sticky, 0.0) <= now:
+                current_key = sticky
+            else:
+                current_key = self._next_gemini_key()
+            for attempt in range(max_tries):
+                if not current_key:
+                    break
+                tried_keys.add(current_key)
+                try:
+                    client = self._get_gemini_client(current_key, 6000)
+                    res = await asyncio.wait_for(
+                        client.aio.decisions.create(
+                            model=model_id,
+                            input=trimmed_q,
+                            questions=_DECISION_ROUTING_QUESTIONS,
+                            timeout=3.0,
+                        ),
+                        timeout=3.5,
+                    )
+                    if not usable_key:
+                        self._sticky_decision_key = current_key
+                    answers = getattr(res, "answers", None) or {}
+                    level_ans = answers.get("thinking_level")
+                    rag_ans = answers.get("needs_rag")
+                    choice = str(getattr(level_ans, "choice", "") or "").lower().strip()
+                    conf = float(getattr(level_ans, "confidence", 0.0) or 0.0)
+                    needs_rag = float(getattr(rag_ans, "noul", 0.5) if rag_ans is not None else 0.5)
+                    if choice not in ("minimal", "low", "medium", "high"):
+                        choice = _infer_query_difficulty([{"role": "user", "content": clean_q}])
+                    # Safety floor on low-certainty classifications so legal prompts never under-think.
+                    if conf < 0.55:
+                        if choice == "minimal":
+                            choice = "low"
+                        elif choice == "low" and needs_rag >= 0.55:
+                            choice = "medium"
+                    return {
+                        "thinking_level": choice,
+                        "confidence": round(conf, 4),
+                        "needs_rag": round(needs_rag, 4),
+                        "model": model_id,
+                    }
+                except Exception as exc:
+                    if not usable_key and self._sticky_decision_key == current_key:
+                        self._sticky_decision_key = None
+                    if self._is_gemini_model_failover_error(exc):
+                        self._mark_gemini_model_cooldown(model_id, exc)
+                        break
+                    if pool and not usable_key and self._is_gemini_key_failover_error(exc):
+                        self._mark_gemini_key_cooldown(current_key, exc)
+                        nxt = self._next_gemini_key(exclude=tried_keys)
+                        if nxt and attempt + 1 < max_tries:
+                            current_key = nxt
+                            continue
+                    break
+
+        lvl = _infer_query_difficulty([{"role": "user", "content": clean_q}])
+        return {"thinking_level": lvl, "confidence": 0.0, "needs_rag": 0.5, "model": "regex_fallback"}
 
     def _gemini_pool(self) -> list[str]:
         return self.settings.gemini_api_key_pool()
@@ -793,13 +1012,22 @@ class LLMRouter:
         self._gemini_key_cooldowns[key] = time.monotonic() + duration
 
     async def aclose(self) -> None:
-        """Close cached async OpenAI HTTP clients cleanly."""
+        """Close cached async OpenAI and Gemini HTTP clients cleanly."""
         for client in self._openai_clients.values():
             try:
                 await client.close()
             except Exception:
                 pass
         self._openai_clients.clear()
+        for client in self._gemini_clients.values():
+            try:
+                aio_client = getattr(client, "aio", None)
+                aclose = getattr(aio_client, "aclose", None)
+                if callable(aclose):
+                    await aclose()
+            except Exception:
+                pass
+        self._gemini_clients.clear()
 
     def _collect_secrets(self, override: Optional[LLMOverride] = None) -> list[Optional[str]]:
         secrets: list[Optional[str]] = [
@@ -987,7 +1215,7 @@ class LLMRouter:
 
         req_key = override.api_key.strip() if override and override.api_key else None
         # Save 20-RPD flagship quota on trivial/low turns by trying 500-RPD Lite first.
-        if difficulty not in ("minimal", "low"):
+        if difficulty == "high":
             _push(primary)
         if self.settings.kilocode_api_key:
             _push(
@@ -1003,18 +1231,18 @@ class LLMRouter:
         if self._gemini_pool():
             if difficulty == "minimal":
                 order = (
-                    "gemini-3.5-flash-lite",
                     "gemini-3.1-flash-lite",
-                    "gemma-4-31b-it",
+                    "gemini-3.5-flash-lite",
                     "gemma-4-26b-a4b-it",
-                    "gemini-4-helium",
-                    "gemini-4-hydrogen",
                     "gemini-2.5-flash-lite",
+                    "gemini-3-flash-preview",
+                    self.settings.default_gemini_model,
                 )
             elif difficulty == "low":
                 order = (
                     "gemini-3.5-flash-lite",
                     "gemini-3.1-flash-lite",
+                    "gemini-3-flash-preview",
                     self.settings.default_gemini_model,
                     "gemini-4-hydrogen",
                     "gemini-3.8-flash",
@@ -1028,6 +1256,7 @@ class LLMRouter:
                     self.settings.default_gemini_model,
                     "gemini-4-hydrogen",
                     "gemini-3.8-flash",
+                    "gemini-3-flash-preview",
                     "gemini-3.6-flash",
                     "gemini-3.5-flash-lite",
                     "gemini-3.1-flash-lite",
@@ -1036,13 +1265,16 @@ class LLMRouter:
                     "gemini-2.5-flash-lite",
                 )
             else:
+                # Everyday legal Q&A: fast high-RPD Gemini 3.5/3.1 Flash-Lite + 3 Flash first,
+                # flagship models remain automatic fallbacks when healthy.
                 order = (
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite",
+                    "gemini-3-flash-preview",
                     self.settings.default_gemini_model,
                     "gemini-4-hydrogen",
                     "gemini-3.8-flash",
                     "gemini-3.6-flash",
-                    "gemini-3.5-flash-lite",
-                    "gemini-3.1-flash-lite",
                     "gemma-4-31b-it",
                     "gemma-4-26b-a4b-it",
                     "gemini-2.5-flash-lite",
@@ -1058,7 +1290,7 @@ class LLMRouter:
                         max_tokens=primary.max_tokens,
                     )
                 )
-        if difficulty in ("minimal", "low"):
+        if difficulty in ("minimal", "low", "medium"):
             _push(primary)
         if self.settings.openai_api_key or self.settings.openai_base_url:
             _push(
@@ -1071,7 +1303,11 @@ class LLMRouter:
                     max_tokens=primary.max_tokens,
                 )
             )
-        return routes
+        # Partition healthy routes ahead of cooled-down Gemini models (keeps cooled models as last resort).
+        now = time.monotonic()
+        healthy = [r for r in routes if r.provider != "gemini" or self._gemini_model_cooldowns.get(r.model, 0.0) <= now]
+        cooling = [r for r in routes if r.provider == "gemini" and self._gemini_model_cooldowns.get(r.model, 0.0) > now]
+        return healthy + cooling
 
     async def complete(
         self,
@@ -1186,22 +1422,23 @@ class LLMRouter:
         for attempt in range(max_key_tries):
             tried_keys.add(current_key)
             try:
-                client = genai.Client(
-                    api_key=current_key,
-                    http_options=types.HttpOptions(
-                        api_version="v1beta",
-                        timeout=int(min(float(self.settings.llm_timeout), 28.0) * 1000),
-                        retry_options=types.HttpRetryOptions(attempts=1, initial_delay=0.3, max_delay=1.0),
+                timeout_ms = int(min(float(self.settings.llm_timeout), 25.0) * 1000)
+                client = self._get_gemini_client(current_key, timeout_ms)
+                response = await asyncio.wait_for(
+                    client.aio.models.generate_content(
+                        model=route.model,
+                        contents=contents,
+                        config=config,
                     ),
-                )
-                response = await client.aio.models.generate_content(
-                    model=route.model,
-                    contents=contents,
-                    config=config,
+                    timeout=self._first_chunk_timeout_for(route.model) + 6.0,
                 )
                 break
             except Exception as exc:
                 last_exc = exc
+                if self._is_gemini_model_failover_error(exc):
+                    self._mark_gemini_model_cooldown(route.model, exc)
+                    safe_msg = sanitize_error_message(exc, secrets)
+                    raise LLMProviderError(f"gemini completion failed ({route.model}): {safe_msg}") from exc
                 if use_pool and self._is_gemini_key_failover_error(exc):
                     self._mark_gemini_key_cooldown(current_key, exc)
                     nxt = self._next_gemini_key(exclude=tried_keys)
@@ -1337,27 +1574,37 @@ class LLMRouter:
         tried_keys: set[str] = set()
         max_key_tries = min(4, len(pool)) if use_pool else 1
         current_key = api_key
+        first_timeout = self._first_chunk_timeout_for(route.model)
         for attempt in range(max_key_tries):
             tried_keys.add(current_key)
             emitted_any = False
             try:
-                client = genai.Client(
-                    api_key=current_key,
-                    http_options=types.HttpOptions(
-                        api_version="v1beta",
-                        timeout=int(min(float(self.settings.llm_timeout), 28.0) * 1000),
-                        retry_options=types.HttpRetryOptions(attempts=1, initial_delay=0.3, max_delay=1.0),
-                    ),
-                )
+                timeout_ms = int(min(float(self.settings.llm_timeout), 30.0) * 1000)
+                client = self._get_gemini_client(current_key, timeout_ms)
                 stream_call = client.aio.models.generate_content_stream(
                     model=route.model,
                     contents=contents,
                     config=config,
                 )
-                stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
+                stream_iter = await asyncio.wait_for(
+                    stream_call if inspect.isawaitable(stream_call) else asyncio.sleep(0, result=stream_call),
+                    timeout=first_timeout,
+                )
+                aiter = stream_iter.__aiter__()
+                try:
+                    first_chunk = await asyncio.wait_for(aiter.__anext__(), timeout=first_timeout)
+                except StopAsyncIteration:
+                    first_chunk = None
                 last_usage: Optional[dict[str, int]] = None
                 raw_gemini_parts: list[Any] = []
-                async for chunk in stream_iter:
+
+                async def _iter_chunks():
+                    if first_chunk is not None:
+                        yield first_chunk
+                    async for item in aiter:
+                        yield item
+
+                async for chunk in _iter_chunks():
                     for cand in getattr(chunk, "candidates", None) or []:
                         cand_content = getattr(cand, "content", None)
                         for part in getattr(cand_content, "parts", None) or []:
@@ -1389,6 +1636,10 @@ class LLMRouter:
                 )
                 return
             except Exception as exc:
+                if not emitted_any and self._is_gemini_model_failover_error(exc):
+                    self._mark_gemini_model_cooldown(route.model, exc)
+                    safe_msg = sanitize_error_message(exc, secrets)
+                    raise LLMProviderError(f"gemini streaming failed ({route.model}): {safe_msg}") from exc
                 if not emitted_any and use_pool and self._is_gemini_key_failover_error(exc):
                     self._mark_gemini_key_cooldown(current_key, exc)
                     nxt = self._next_gemini_key(exclude=tried_keys)
@@ -1414,9 +1665,15 @@ class LLMRouter:
         top_p: Optional[float] = None,
         stop: Optional[Union[str, list[str]]] = None,
         max_tool_rounds: int = 4,
+        difficulty_override: Optional[str] = None,
     ) -> LLMCompletionResult:
         """Run a completion where the model may call tools (executed via `tool_executor`) until it answers."""
-        difficulty = _infer_query_difficulty(messages)
+        if difficulty_override in ("minimal", "low", "medium", "high"):
+            difficulty = difficulty_override
+        else:
+            q_text, has_bin = _extract_last_user_query(messages)
+            profile = await self.decide_query_profile(q_text, has_attachments=has_bin, override=llm)
+            difficulty = str(profile.get("thinking_level") or _infer_query_difficulty(messages))
         routes = self._candidate_routes(
             llm, temperature=temperature, max_tokens=max_tokens, difficulty=difficulty
         )
@@ -1424,6 +1681,11 @@ class LLMRouter:
         working_messages = [dict(m) for m in messages]
         tool_specs = [dict(t) for t in tools] if tools else None
 
+        eff_tool_rounds = (
+            min(max_tool_rounds, 2)
+            if difficulty in ("minimal", "low", "medium")
+            else max_tool_rounds
+        )
         last_error: Optional[Exception] = None
         for idx, route in enumerate(routes):
             try:
@@ -1435,7 +1697,8 @@ class LLMRouter:
                     secrets=secrets,
                     top_p=top_p,
                     stop=stop,
-                    max_tool_rounds=max_tool_rounds,
+                    max_tool_rounds=eff_tool_rounds,
+                    difficulty=difficulty,
                 )
             except (LLMConfigurationError, LLMProviderError) as exc:
                 last_error = exc
@@ -1455,6 +1718,7 @@ class LLMRouter:
         top_p: Optional[float],
         stop: Optional[Union[str, list[str]]],
         max_tool_rounds: int,
+        difficulty: Optional[str] = None,
     ) -> LLMCompletionResult:
         working = [dict(m) for m in messages]
         total_usage: dict[str, int] = {}
@@ -1472,6 +1736,7 @@ class LLMRouter:
                 secrets=secrets,
                 top_p=top_p,
                 stop=stop,
+                difficulty=difficulty,
             )
             total_usage = _sum_usage(total_usage, result.usage)
             last_content = result.content
@@ -1567,6 +1832,7 @@ class LLMRouter:
         top_p: Optional[float],
         stop: Optional[Union[str, list[str]]],
         disable_thinking: bool = False,
+        difficulty: Optional[str] = None,
     ) -> _AgentRoundResult:
         api_key = self._validate_route_credentials(route)
 
@@ -1636,9 +1902,10 @@ class LLMRouter:
             config_kwargs["tools"] = gemini_tools
         thinking_cfg = _thinking_config_for(
             route.model,
-            _infer_query_difficulty(messages),
+            difficulty or _infer_query_difficulty(messages),
             include_thoughts=False,
             disable_thinking=disable_thinking,
+            is_tool_round=bool(tools),
         )
         if thinking_cfg is not None:
             config_kwargs["thinking_config"] = thinking_cfg
@@ -1653,34 +1920,38 @@ class LLMRouter:
         for attempt in range(max_key_tries):
             tried_keys.add(current_key)
             try:
-                client = genai.Client(
-                    api_key=current_key,
-                    http_options=types.HttpOptions(
-                        api_version="v1beta",
-                        timeout=int(min(float(self.settings.llm_timeout), 28.0) * 1000),
-                        retry_options=types.HttpRetryOptions(attempts=1, initial_delay=0.3, max_delay=1.0),
-                    ),
-                )
+                timeout_ms = int(min(float(self.settings.llm_timeout), 25.0) * 1000)
+                client = self._get_gemini_client(current_key, timeout_ms)
                 try:
-                    response = await client.aio.models.generate_content(
-                        model=route.model,
-                        contents=contents,
-                        config=config,
+                    response = await asyncio.wait_for(
+                        client.aio.models.generate_content(
+                            model=route.model,
+                            contents=contents,
+                            config=config,
+                        ),
+                        timeout=self._first_chunk_timeout_for(route.model) + 6.0,
                     )
                 except Exception as inner_exc:
                     if "thinking" in str(inner_exc).lower() and "thinking_config" in config_kwargs:
                         config_kwargs.pop("thinking_config", None)
                         config = types.GenerateContentConfig(**config_kwargs)
-                        response = await client.aio.models.generate_content(
-                            model=route.model,
-                            contents=contents,
-                            config=config,
+                        response = await asyncio.wait_for(
+                            client.aio.models.generate_content(
+                                model=route.model,
+                                contents=contents,
+                                config=config,
+                            ),
+                            timeout=self._first_chunk_timeout_for(route.model) + 6.0,
                         )
                     else:
                         raise
                 break
             except Exception as exc:
                 last_exc = exc
+                if self._is_gemini_model_failover_error(exc):
+                    self._mark_gemini_model_cooldown(route.model, exc)
+                    safe_msg = sanitize_error_message(exc, secrets)
+                    raise LLMProviderError(f"gemini completion failed ({route.model}): {safe_msg}") from exc
                 if use_pool and self._is_gemini_key_failover_error(exc):
                     self._mark_gemini_key_cooldown(current_key, exc)
                     nxt = self._next_gemini_key(exclude=tried_keys)
@@ -1730,13 +2001,19 @@ class LLMRouter:
         top_p: Optional[float] = None,
         stop: Optional[Union[str, list[str]]] = None,
         max_tool_rounds: int = 4,
+        difficulty_override: Optional[str] = None,
     ) -> AsyncIterator[LLMStreamChunk]:
         """Stream a response while the model may call tools between rounds.
 
         Tool calls are executed between streamed rounds; after each round with
         tool calls a chunk with `tool_event={"type": "tool_result", ...}` is emitted.
         """
-        difficulty = _infer_query_difficulty(messages)
+        if difficulty_override in ("minimal", "low", "medium", "high"):
+            difficulty = difficulty_override
+        else:
+            q_text, has_bin = _extract_last_user_query(messages)
+            profile = await self.decide_query_profile(q_text, has_attachments=has_bin, override=llm)
+            difficulty = str(profile.get("thinking_level") or _infer_query_difficulty(messages))
         routes = self._candidate_routes(
             llm, temperature=temperature, max_tokens=max_tokens, difficulty=difficulty
         )
@@ -1744,6 +2021,11 @@ class LLMRouter:
         working_messages = [dict(m) for m in messages]
         tool_specs = [dict(t) for t in tools] if tools else None
 
+        eff_tool_rounds = (
+            min(max_tool_rounds, 2)
+            if difficulty in ("minimal", "low", "medium")
+            else max_tool_rounds
+        )
         last_error: Optional[Exception] = None
         for idx, route in enumerate(routes):
             emitted_any = False
@@ -1756,7 +2038,8 @@ class LLMRouter:
                     secrets=secrets,
                     top_p=top_p,
                     stop=stop,
-                    max_tool_rounds=max_tool_rounds,
+                    max_tool_rounds=eff_tool_rounds,
+                    difficulty=difficulty,
                 ):
                     if chunk.delta:
                         emitted_any = True
@@ -1780,6 +2063,7 @@ class LLMRouter:
         top_p: Optional[float],
         stop: Optional[Union[str, list[str]]],
         max_tool_rounds: int,
+        difficulty: Optional[str] = None,
     ) -> AsyncIterator[LLMStreamChunk]:
         working = [dict(m) for m in messages]
         total_usage: dict[str, int] = {}
@@ -1802,6 +2086,7 @@ class LLMRouter:
                 top_p=top_p,
                 stop=stop,
                 state=state,
+                difficulty=difficulty,
             ):
                 if chunk.delta:
                     emitted_text_any = True
@@ -1843,7 +2128,13 @@ class LLMRouter:
                             "arguments": dict(call.arguments or {}),
                         },
                     )
-                    tool_result = await _safe_execute_tool(tool_executor, call)
+                if len(tool_calls) > 1:
+                    tool_results = list(
+                        await asyncio.gather(*(_safe_execute_tool(tool_executor, call) for call in tool_calls))
+                    )
+                else:
+                    tool_results = [await _safe_execute_tool(tool_executor, tool_calls[0])]
+                for call, tool_result in zip(tool_calls, tool_results):
                     working.append(
                         {
                             "role": "tool",
@@ -1920,6 +2211,7 @@ class LLMRouter:
         stop: Optional[Union[str, list[str]]],
         state: dict[str, Any],
         disable_thinking: bool = False,
+        difficulty: Optional[str] = None,
     ) -> AsyncIterator[LLMStreamChunk]:
         api_key = self._validate_route_credentials(route)
 
@@ -2023,9 +2315,10 @@ class LLMRouter:
             config_kwargs["tools"] = gemini_tools
         thinking_cfg = _thinking_config_for(
             route.model,
-            _infer_query_difficulty(messages),
+            difficulty or _infer_query_difficulty(messages),
             include_thoughts=True,
             disable_thinking=disable_thinking,
+            is_tool_round=bool(tools),
         )
         if thinking_cfg is not None:
             config_kwargs["thinking_config"] = thinking_cfg
@@ -2037,25 +2330,23 @@ class LLMRouter:
         tried_keys: set[str] = set()
         max_key_tries = min(4, len(pool)) if use_pool else 1
         current_key = api_key
+        first_timeout = self._first_chunk_timeout_for(route.model)
         for attempt in range(max_key_tries):
             tried_keys.add(current_key)
             emitted_any = False
             try:
-                client = genai.Client(
-                    api_key=current_key,
-                    http_options=types.HttpOptions(
-                        api_version="v1beta",
-                        timeout=int(min(float(self.settings.llm_timeout), 28.0) * 1000),
-                        retry_options=types.HttpRetryOptions(attempts=1, initial_delay=0.3, max_delay=1.0),
-                    ),
-                )
+                timeout_ms = int(min(float(self.settings.llm_timeout), 30.0) * 1000)
+                client = self._get_gemini_client(current_key, timeout_ms)
                 try:
                     stream_call = client.aio.models.generate_content_stream(
                         model=route.model,
                         contents=contents,
                         config=config,
                     )
-                    stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
+                    stream_iter = await asyncio.wait_for(
+                        stream_call if inspect.isawaitable(stream_call) else asyncio.sleep(0, result=stream_call),
+                        timeout=first_timeout,
+                    )
                 except Exception as exc:
                     if "thinking" in str(exc).lower() and "thinking_config" in config_kwargs:
                         config_kwargs.pop("thinking_config", None)
@@ -2065,11 +2356,26 @@ class LLMRouter:
                             contents=contents,
                             config=config,
                         )
-                        stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
+                        stream_iter = await asyncio.wait_for(
+                            stream_call if inspect.isawaitable(stream_call) else asyncio.sleep(0, result=stream_call),
+                            timeout=first_timeout,
+                        )
                     else:
                         raise
+                aiter = stream_iter.__aiter__()
+                try:
+                    first_chunk = await asyncio.wait_for(aiter.__anext__(), timeout=first_timeout)
+                except StopAsyncIteration:
+                    first_chunk = None
                 raw_gemini_parts: list[Any] = []
-                async for chunk in stream_iter:
+
+                async def _iter_chunks():
+                    if first_chunk is not None:
+                        yield first_chunk
+                    async for item in aiter:
+                        yield item
+
+                async for chunk in _iter_chunks():
                     for cand in getattr(chunk, "candidates", None) or []:
                         cand_content = getattr(cand, "content", None)
                         for part in getattr(cand_content, "parts", None) or []:
@@ -2120,6 +2426,10 @@ class LLMRouter:
                             )
                 break
             except Exception as exc:
+                if not emitted_any and not accumulated_calls and self._is_gemini_model_failover_error(exc):
+                    self._mark_gemini_model_cooldown(route.model, exc)
+                    safe_msg = sanitize_error_message(exc, secrets)
+                    raise LLMProviderError(f"gemini streaming failed ({route.model}): {safe_msg}") from exc
                 if not emitted_any and not accumulated_calls and use_pool and self._is_gemini_key_failover_error(exc):
                     self._mark_gemini_key_cooldown(current_key, exc)
                     nxt = self._next_gemini_key(exclude=tried_keys)
