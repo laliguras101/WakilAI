@@ -199,7 +199,7 @@ class StatutoryTakeawayParser {
   );
 
   static final RegExp _inlineCitationRegex = RegExp(
-    r'\[([^\[\]]+)\](?!\()',
+    r'`*\s*\[([^\[\]]+)\](?!\()\s*`*',
   );
 
   static final RegExp _boldPrefixRegex = RegExp(
@@ -375,6 +375,16 @@ class StatutoryTakeawayParser {
     final disclaimerNote = extracted.disclaimerNote;
 
     if (explicitTakeaways != null && explicitTakeaways.isNotEmpty) {
+      // Preserve full multi-section Markdown answers (e.g. `##` headings or
+      // bullet lists after a numbered list) in their original reading order
+      // instead of hoisting later sections above bottom `01..05` cards.
+      if (_hasStructuredSectionsAfterNumberedList(bodyWithoutDisclaimer)) {
+        return (
+          leadSummary: bodyWithoutDisclaimer,
+          takeaways: const <StatutoryTakeaway>[],
+          disclaimerNote: disclaimerNote,
+        );
+      }
       final lineSplit = _tryParseLineTakeaways(
         bodyWithoutDisclaimer,
         citations: citations,
@@ -392,6 +402,14 @@ class StatutoryTakeawayParser {
           explicitTakeaways,
           citations: citations,
         ),
+        disclaimerNote: disclaimerNote,
+      );
+    }
+
+    if (_hasStructuredSectionsAfterNumberedList(bodyWithoutDisclaimer)) {
+      return (
+        leadSummary: bodyWithoutDisclaimer,
+        takeaways: const <StatutoryTakeaway>[],
         disclaimerNote: disclaimerNote,
       );
     }
@@ -588,6 +606,35 @@ class StatutoryTakeawayParser {
     );
   }
 
+  /// Returns true when the answer contains Markdown headings or bullet lists
+  /// *after* a numbered list, meaning splitting out `01..05` cards would
+  /// reorder sections and flatten structured Markdown into a wall of text.
+  static bool _hasStructuredSectionsAfterNumberedList(String text) {
+    final lines = text.split('\n');
+    var sawNumbered = false;
+    var leftNumbered = false;
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (_numberedLineRegex.hasMatch(trimmed)) {
+        sawNumbered = true;
+        leftNumbered = false;
+        continue;
+      }
+      if (!sawNumbered) continue;
+      if (trimmed.isEmpty) {
+        leftNumbered = true;
+        continue;
+      }
+      if (RegExp(r'^#{1,6}\s+').hasMatch(trimmed)) {
+        return true;
+      }
+      if (leftNumbered && RegExp(r'^[-*•]\s+').hasMatch(trimmed)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static ({String leadSummary, List<StatutoryTakeaway> takeaways})?
   _tryParseLineTakeaways(
     String text, {
@@ -627,12 +674,14 @@ class StatutoryTakeawayParser {
           rawItems.add((parsedNum: activeNum, body: activeBody.trim()));
           activeBody = null;
           activeNum = null;
+        } else if (stopNumberedParsing && trailingProse.isNotEmpty) {
+          trailingProse.add('');
         }
       } else if (activeBody != null && !stopNumberedParsing) {
         activeBody = '$activeBody $trimmed';
       } else {
         stopNumberedParsing = true;
-        trailingProse.add(trimmed);
+        trailingProse.add(line);
       }
     }
 
@@ -662,7 +711,7 @@ class StatutoryTakeawayParser {
       leadBuffer.add(leadCandidate);
     }
     if (trailingProse.isNotEmpty) {
-      leadBuffer.add(trailingProse.join(' '));
+      leadBuffer.add(trailingProse.join('\n').trim());
     }
 
     final takeaways = <StatutoryTakeaway>[
@@ -937,6 +986,8 @@ class StatutoryTakeawayParser {
     }
 
     var cleaned = rawText.replaceAll(_inlineCitationRegex, '');
+    cleaned = cleaned.replaceAll(RegExp(r'`{2,}'), '');
+    cleaned = cleaned.replaceAll(RegExp(r'\s+`\s*(?=[.,।;:])'), '');
     cleaned = cleaned.replaceAll(RegExp(r'\s{2,}'), ' ');
     cleaned = cleaned.replaceAllMapped(
       RegExp(r'\s+([.,।;:])'),

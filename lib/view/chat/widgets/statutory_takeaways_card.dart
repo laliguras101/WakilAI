@@ -15,6 +15,20 @@ final RegExp _trailingUnclosedBoldRegex = RegExp(
   dotAll: true,
 );
 
+String _sanitizeLegalDisplayText(String raw) {
+  var text = raw;
+  // Remove stray empty backticks left behind when inline `[Citation]` tags
+  // were wrapped in code ticks (e.g. `` `[Muluki Civil Code 2074, Sec. 386]` ``).
+  text = text.replaceAll(RegExp(r'`\s*`'), '');
+  text = text.replaceAll(RegExp(r'(?<!\S)`(?=[.,।;:!?)\s]|$)'), '');
+  text = text.replaceAllMapped(
+    RegExp(r'[ \t]+([.,।;:!?])'),
+    (match) => match.group(1)!,
+  );
+  text = text.replaceAll(RegExp(r'[ \t]{2,}'), ' ');
+  return text.trim();
+}
+
 /// Builds a [Text.rich] widget supporting inline `**bold**` and `*italic*`
 /// spans without raw markdown markers while keeping `find.text` and
 /// `find.textContaining` matches intact in Flutter widget tests.
@@ -28,7 +42,9 @@ Widget buildFormattedLegalText(
   final baseStyle =
       style ??
       const TextStyle(fontSize: 14, height: 1.5, color: AppColors.textPrimary);
-  final normalizedText = _normalizeMarkdownBulletsForDisplay(text);
+  final normalizedText = _sanitizeLegalDisplayText(
+    _normalizeMarkdownBulletsForDisplay(text),
+  );
   final spans = _parseInlineLegalSpans(normalizedText, baseStyle);
 
   if (spans.length == 1 && spans.first.style == null) {
@@ -45,6 +61,62 @@ Widget buildFormattedLegalText(
     maxLines: maxLines,
     overflow: overflow,
     textAlign: textAlign,
+  );
+}
+
+Widget _buildTakeawayBodyWithBlockquotes(String raw, TextStyle baseStyle) {
+  final cleaned = _sanitizeLegalDisplayText(raw);
+  // Split inline or newline-prefixed blockquotes (`: > "..."` or `\n> ...`)
+  // into crisp styled quote callouts instead of literal `> ` characters.
+  final quoteMatch = RegExp(
+    r'(?:^|\n|(?<=[:：।.]))\s*>\s*([\s\S]+?)(?=\n(?!\s*>)|\s*\([^()]{12,}\)\s*$|\s*\*[^*\n]{12,}\*\s*$|$)',
+  ).firstMatch(cleaned);
+  if (quoteMatch == null) {
+    return buildFormattedLegalText(cleaned, style: baseStyle);
+  }
+  final before = cleaned.substring(0, quoteMatch.start).trim();
+  final quoted = quoteMatch
+      .group(1)!
+      .split('\n')
+      .map((l) => l.replaceFirst(RegExp(r'^\s*>\s?'), '').trim())
+      .join(' ')
+      .trim();
+  final after = cleaned.substring(quoteMatch.end).trim();
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (before.isNotEmpty) buildFormattedLegalText(before, style: baseStyle),
+      if (quoted.isNotEmpty)
+        Container(
+          margin: EdgeInsets.only(
+            top: before.isNotEmpty ? 7 : 2,
+            bottom: after.isNotEmpty ? 7 : 2,
+          ),
+          padding: const EdgeInsets.fromLTRB(11, 6, 10, 6),
+          decoration: const BoxDecoration(
+            color: AppColors.surfaceLow,
+            border: Border(
+              left: BorderSide(color: AppColors.textMuted, width: 2.5),
+            ),
+            borderRadius: BorderRadius.only(
+              topRight: Radius.circular(8),
+              bottomRight: Radius.circular(8),
+            ),
+          ),
+          child: buildFormattedLegalText(
+            quoted,
+            style: baseStyle.copyWith(
+              fontSize: (baseStyle.fontSize ?? 14.5) - 0.5,
+              fontStyle: FontStyle.italic,
+              color: AppColors.textSecondary,
+              height: 1.5,
+            ),
+          ),
+        ),
+      if (after.isNotEmpty) buildFormattedLegalText(after, style: baseStyle),
+    ],
   );
 }
 
@@ -298,9 +370,9 @@ class _StatutoryTakeawayCard extends StatelessWidget {
                   ),
                 if (hasSummary && cleanSummary.isNotEmpty) ...[
                   if (hasTitle || hasHighlight) const SizedBox(height: 4),
-                  buildFormattedLegalText(
+                  _buildTakeawayBodyWithBlockquotes(
                     cleanSummary,
-                    style: const TextStyle(
+                    const TextStyle(
                       fontSize: 14.5,
                       height: 1.56,
                       fontWeight: FontWeight.w400,
@@ -329,9 +401,21 @@ class _StatutoryTakeawayCard extends StatelessWidget {
     if (parts.isEmpty) {
       return const SizedBox.shrink();
     }
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (bounds) => const LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: <Color>[Colors.white, Colors.white, Color(0x00FFFFFF)],
+        stops: <double>[0.0, 0.9, 1.0],
+      ).createShader(bounds),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
+        padding: const EdgeInsets.only(right: 16),
+        child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (var i = 0; i < parts.length; i++) ...[
@@ -376,6 +460,7 @@ class _StatutoryTakeawayCard extends StatelessWidget {
             if (i < parts.length - 1) const SizedBox(width: 6),
           ],
         ],
+      ),
       ),
     );
   }
