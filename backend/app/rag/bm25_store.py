@@ -257,19 +257,28 @@ class BM25Store:
 
             raw_scores = self._bm25.get_scores(query_tokens) if query_tokens else [0.0] * len(self._chunks)
             scored: list[tuple[float, dict[str, Any]]] = []
+            is_tiny_corpus = len(self._chunks) <= 50
+            has_query_sections = bool(query_sections)
 
             for idx, (chunk, doc_tokens) in enumerate(zip(self._chunks, self._tokenized_corpus)):
+                base_score = float(raw_scores[idx])
+                if not is_tiny_corpus and base_score <= 0.0 and not has_query_sections:
+                    continue
                 if not _matches_filter(chunk, sf):
                     continue
 
-                base_score = float(raw_scores[idx])
-                overlap = len(query_token_set.intersection(doc_tokens))
                 # Guard against BM25 IDF <= 0 on tiny 1-2 doc corpora when terms legitimately overlap
-                if base_score <= 0.0 and overlap > 0:
-                    base_score = 0.25 * overlap
+                if is_tiny_corpus and base_score <= 0.0 and query_token_set:
+                    overlap = len(query_token_set.intersection(doc_tokens))
+                    if overlap > 0:
+                        base_score = 0.25 * overlap
 
-                chunk_sec = normalize_nepali_digits(str(chunk.get("section_num") or "")).strip()
-                section_exact = bool(chunk_sec and chunk_sec in query_sections)
+                section_exact = False
+                if has_query_sections:
+                    raw_sec = chunk.get("section_num")
+                    if raw_sec is not None:
+                        chunk_sec = normalize_nepali_digits(str(raw_sec)).strip()
+                        section_exact = bool(chunk_sec and chunk_sec in query_sections)
                 total_score = base_score + (5.0 if section_exact else 0.0)
 
                 if total_score <= 0.0:

@@ -7,6 +7,7 @@ import hashlib
 import logging
 import math
 import re
+import threading
 from typing import Any, Sequence
 
 from app.config import Settings, get_settings
@@ -101,6 +102,7 @@ class EmbeddingProvider:
         self._torch_model: Any = None
         self._torch_tokenizer: Any = None
         self._torch_device: str = "cpu"
+        self._torch_lock = threading.Lock()
         self._gemini_client: Any = None
         self._dimension_confirmed = False
 
@@ -220,7 +222,8 @@ class EmbeddingProvider:
         import torch
         import torch.nn.functional as F
 
-        tokenizer, model, device = self._get_torch_components()
+        with self._torch_lock:
+            tokenizer, model, device = self._get_torch_components()
         pooling, fmt = self._torch_pooling_and_format()
         prepared: list[str] = []
         for idx, t in enumerate(texts):
@@ -245,7 +248,7 @@ class EmbeddingProvider:
                 prepared.append(f"passage: {body}" if fmt == "e5" else body)
 
         vectors: list[list[float]] = []
-        with torch.inference_mode():
+        with self._torch_lock, torch.inference_mode():
             for start in range(0, len(prepared), max(1, batch_size)):
                 batch = prepared[start : start + max(1, batch_size)]
                 enc = tokenizer(

@@ -187,65 +187,83 @@ class HybridRetriever:
             query_sections.add(normalize_nepali_digits(sf.section_num).strip())
 
         fused: dict[str, dict[str, Any]] = {}
+        run_dense = bool(use_dense and self.qdrant_store.count_points() > 0)
+        run_bm25 = bool(use_bm25 and self.bm25_store.count_docs() > 0)
 
-        for v_idx, variant_q in enumerate(query_variants):
-            # Give the original user phrasing full weight and the bilingual expanded variant slightly less.
-            v_weight = 1.0 if v_idx == 0 else 0.72
-            if use_dense and self.qdrant_store.count_points() > 0:
-                try:
-                    query_vec = await self.embedding_provider.embed_query(variant_q)
-                    dense_hits = self.qdrant_store.search_dense(
-                        query_vec=query_vec,
-                        limit=candidate_limit,
-                        filters=sf,
-                    )
-                    for rank, hit in enumerate(dense_hits, start=1):
-                        cid = str(hit["chunk_id"])
-                        entry = fused.setdefault(
-                            cid,
-                            {
-                                "payload": hit,
-                                "rrf": 0.0,
-                                "dense_score": None,
-                                "bm25_score": None,
-                                "sources": [],
-                            },
-                        )
-                        entry["rrf"] += (self.dense_weight * v_weight) / (self.rrf_k + rank)
-                        prev_d = entry["dense_score"]
-                        cur_d = hit.get("dense_score")
-                        if cur_d is not None and (prev_d is None or float(cur_d) > float(prev_d)):
-                            entry["dense_score"] = cur_d
-                        if "dense" not in entry["sources"]:
-                            entry["sources"].append("dense")
-                except Exception as exc:
-                    logger.warning("Dense retrieval failed; continuing with BM25: %s", exc)
-
-            if use_bm25 and self.bm25_store.count_docs() > 0:
-                bm25_hits = self.bm25_store.search_bm25(
-                    query=variant_q,
+        async def _run_dense(variant_q: str) -> list[dict[str, Any]]:
+            if not run_dense:
+                return []
+            try:
+                query_vec = await self.embedding_provider.embed_query(variant_q)
+                return await asyncio.to_thread(
+                    self.qdrant_store.search_dense,
+                    query_vec=query_vec,
                     limit=candidate_limit,
                     filters=sf,
                 )
-                for rank, hit in enumerate(bm25_hits, start=1):
-                    cid = str(hit["chunk_id"])
-                    entry = fused.setdefault(
-                        cid,
-                        {
-                            "payload": hit,
-                            "rrf": 0.0,
-                            "dense_score": None,
-                            "bm25_score": None,
-                            "sources": [],
-                        },
-                    )
-                    entry["rrf"] += (self.bm25_weight * v_weight) / (self.rrf_k + rank)
-                    prev_b = entry["bm25_score"]
-                    cur_b = hit.get("bm25_score")
-                    if cur_b is not None and (prev_b is None or float(cur_b) > float(prev_b)):
-                        entry["bm25_score"] = cur_b
-                    if "bm25" not in entry["sources"]:
-                        entry["sources"].append("bm25")
+            except Exception as exc:
+                logger.warning("Dense retrieval failed; continuing with BM25: %s", exc)
+                return []
+
+        async def _run_bm25(variant_q: str) -> list[dict[str, Any]]:
+            if not run_bm25:
+                return []
+            return await asyncio.to_thread(
+                self.bm25_store.search_bm25,
+                query=variant_q,
+                limit=candidate_limit,
+                filters=sf,
+            )
+
+        variant_results = await asyncio.gather(
+            *(
+                asyncio.gather(_run_dense(variant_q), _run_bm25(variant_q))
+                for variant_q in query_variants
+            )
+        )
+
+        for v_idx, (dense_hits, bm25_hits) in enumerate(variant_results):
+            # Give the original user phrasing full weight and the bilingual expanded variant slightly less.
+            v_weight = 1.0 if v_idx == 0 else 0.72
+            for rank, hit in enumerate(dense_hits, start=1):
+                cid = str(hit["chunk_id"])
+                entry = fused.setdefault(
+                    cid,
+                    {
+                        "payload": hit,
+                        "rrf": 0.0,
+                        "dense_score": None,
+                        "bm25_score": None,
+                        "sources": [],
+                    },
+                )
+                entry["rrf"] += (self.dense_weight * v_weight) / (self.rrf_k + rank)
+                prev_d = entry["dense_score"]
+                cur_d = hit.get("dense_score")
+                if cur_d is not None and (prev_d is None or float(cur_d) > float(prev_d)):
+                    entry["dense_score"] = cur_d
+                if "dense" not in entry["sources"]:
+                    entry["sources"].append("dense")
+
+            for rank, hit in enumerate(bm25_hits, start=1):
+                cid = str(hit["chunk_id"])
+                entry = fused.setdefault(
+                    cid,
+                    {
+                        "payload": hit,
+                        "rrf": 0.0,
+                        "dense_score": None,
+                        "bm25_score": None,
+                        "sources": [],
+                    },
+                )
+                entry["rrf"] += (self.bm25_weight * v_weight) / (self.rrf_k + rank)
+                prev_b = entry["bm25_score"]
+                cur_b = hit.get("bm25_score")
+                if cur_b is not None and (prev_b is None or float(cur_b) > float(prev_b)):
+                    entry["bm25_score"] = cur_b
+                if "bm25" not in entry["sources"]:
+                    entry["sources"].append("bm25")
 
         # Deterministic cross-feature reranking (exact section, act hint, year, bilingual coverage, length).
         for entry in fused.values():
