@@ -73,41 +73,209 @@ KILO_FALLBACK_MODELS: tuple[dict[str, Any], ...] = (
 
 CURATED_GEMINI_MODELS: tuple[dict[str, Any], ...] = (
     {
-        "id": "gemini-3.8-flash",
-        "name": "Gemini 3.8 Flash",
+        "id": "gemini-4-helium",
+        "name": "Gemini 4 Helium",
         "is_free": False,
         "context_length": 1048576,
-        "description": "Latest fast Gemini Flash model for grounded legal RAG.",
+        "description": "Primary Gemini 4 model (5 RPM / 250K TPM / 20 RPD per key).",
     },
     {
-        "id": "gemini-3.5-flash",
-        "name": "Gemini 3.5 Flash",
+        "id": "gemini-4-hydrogen",
+        "name": "Gemini 4 Hydrogen",
         "is_free": False,
         "context_length": 1048576,
-        "description": "Fast Gemini 3.5 Flash model for grounded legal analysis.",
+        "description": "Flagship Gemini 4 Hydrogen model (5 RPM / 250K TPM / 20 RPD per key).",
     },
     {
         "id": "gemini-3.5-flash-lite",
         "name": "Gemini 3.5 Flash Lite",
         "is_free": False,
         "context_length": 1048576,
-        "description": "Ultra-lightweight low-latency Gemini Flash Lite model.",
+        "description": "High-quota daily workhorse (15 RPM / 250K TPM / 500 RPD per key).",
+    },
+    {
+        "id": "gemini-3.1-flash-lite",
+        "name": "Gemini 3.1 Flash Lite",
+        "is_free": False,
+        "context_length": 1048576,
+        "description": "High-quota backup (15 RPM / 250K TPM / 500 RPD per key).",
+    },
+    {
+        "id": "gemini-3.8-flash",
+        "name": "Gemini 3.8 Flash",
+        "is_free": False,
+        "context_length": 1048576,
+        "description": "Latest fast Gemini 3.8 Flash (5 RPM / 250K TPM / 20 RPD per key).",
+    },
+    {
+        "id": "gemini-3.6-flash",
+        "name": "Gemini 3.6 Flash",
+        "is_free": False,
+        "context_length": 1048576,
+        "description": "Balanced Gemini 3.6 Flash (5 RPM / 250K TPM / 20 RPD per key).",
+    },
+    {
+        "id": "gemma-4-31b-it",
+        "name": "Gemma 4 31B IT",
+        "is_free": False,
+        "context_length": 131072,
+        "description": "Massive-quota fallback (30 RPM / 16K TPM / 14.4K RPD per key; no thinking).",
+    },
+    {
+        "id": "gemma-4-26b-a4b-it",
+        "name": "Gemma 4 26B A4B IT",
+        "is_free": False,
+        "context_length": 131072,
+        "description": "Massive-quota MoE fallback (30 RPM / 16K TPM / 14.4K RPD per key; no thinking).",
+    },
+    {
+        "id": "gemini-2.5-flash-lite",
+        "name": "Gemini 2.5 Flash Lite (Legacy Fallback)",
+        "is_free": False,
+        "context_length": 1048576,
+        "description": "Legacy emergency fallback (10 RPM / 250K TPM / 20 RPD per key).",
     },
     {
         "id": "gemini-2.5-flash",
-        "name": "Gemini 2.5 Flash",
+        "name": "Gemini 2.5 Flash (Legacy Fallback)",
         "is_free": False,
         "context_length": 1048576,
-        "description": "Legacy Gemini 2.5 Flash model (for existing projects).",
-    },
-    {
-        "id": "gemini-2.5-pro",
-        "name": "Gemini 2.5 Pro",
-        "is_free": False,
-        "context_length": 1048576,
-        "description": "High-reasoning Gemini Pro model for complex statutory analysis.",
+        "description": "Emergency fallback when newer families are unavailable.",
     },
 )
+
+_HIGH_DIFFICULTY_RE = re.compile(
+    r"\b(?:draft|write|create|generate|prepare|contract|agreement|lease|nda|affidavit|"
+    r"petition|complaint|firadpatra|pratiuttar|memorandum|articles of association|"
+    r"legal notice|demand notice|termination notice|power of attorney|compare|analyze|"
+    r"analyse|constitutional|precedent|nkp|supreme court|multi[-\s]?step|amendment|"
+    r"extract|summarize pdf)\b|(?:मस्यौदा|फिरादपत्र|प्रतिउत्तर|सम्झौता|करार|निवेदन|वारेसनामा|संवैधानिक|नजिर)",
+    re.IGNORECASE,
+)
+_MEDIUM_DIFFICULTY_RE = re.compile(
+    r"\b(?:law|act|code|section|sec\.?|article|art\.?|clause|dafa|dhara|penalty|fine|"
+    r"punishment|notice|deadline|limitation|tax|vat|labour|labor|rent|tenancy|evict|"
+    r"gharbeti|divorce|marriage|inheritance|ansha|property|cheque|bounce|cyber|defamation|"
+    r"consumer|traffic|bail|fir|company|shareholder|privacy|copyright|rights?)\b|"
+    r"(?:ऐन|संहिता|धारा|दफा|सजाय|जरिमाना|हदम्याद|म्याद|कानुन|कानून|कर|श्रम|बहाल|सम्बन्धविच्छेद|अंश|चेक|उजुरी|अधिकार)",
+    re.IGNORECASE,
+)
+_GREETING_RE = re.compile(
+    r"^\s*(?:hi+|hello+|hey+|namaste|namaskar|good\s+(?:morning|afternoon|evening)|"
+    r"thanks?|thank\s+you|bye+|ok+|okay|cool|great|k\s*cha|sanchai|नमस्ते|नमस्कार|धन्यवाद)\W*$",
+    re.IGNORECASE,
+)
+
+
+def _infer_query_difficulty(messages: Sequence[Mapping[str, Any]]) -> str:
+    """Classify the latest user turn as `minimal`, `low`, `medium`, or `high`."""
+    last_user_msg: Optional[Mapping[str, Any]] = None
+    for msg in reversed(messages):
+        if str(msg.get("role") or "").lower() == "user":
+            content = str(msg.get("content") or "").strip()
+            if content.startswith("Using only the tool results already provided"):
+                continue
+            last_user_msg = msg
+            break
+    if last_user_msg is None:
+        return "low"
+    text = str(last_user_msg.get("content") or "").strip()
+    has_binary = bool(last_user_msg.get("_gemini_binary_parts"))
+    if has_binary or "[Attached PDF:" in text or "[Attached Word document:" in text:
+        return "high"
+    if _GREETING_RE.match(text):
+        return "minimal"
+    if _HIGH_DIFFICULTY_RE.search(text):
+        return "high"
+    if len(text) >= 240 and _MEDIUM_DIFFICULTY_RE.search(text):
+        return "high"
+    if _MEDIUM_DIFFICULTY_RE.search(text):
+        return "medium"
+    if len(text) <= 32 and "?" not in text:
+        return "minimal"
+    return "low"
+
+
+def _compact_messages_for_low_tpm(
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    max_total_chars: int = 24000,
+) -> list[dict[str, Any]]:
+    """Trim older/tool payloads cleanly so Gemma 4 (16K TPM cap) never overflows."""
+    items = [dict(m) for m in messages]
+    if not items:
+        return items
+
+    def _size(seq: Sequence[Mapping[str, Any]]) -> int:
+        return sum(len(str(m.get("content") or "")) for m in seq)
+
+    if _size(items) <= max_total_chars:
+        return items
+
+    # 1. Trim verbose tool payloads first (keeping citations and top text).
+    for m in items:
+        if str(m.get("role") or "").lower() == "tool":
+            c = str(m.get("content") or "")
+            if len(c) > 2200:
+                m["content"] = c[:2200] + "\n...[trimmed for 16K TPM budget]"
+    if _size(items) <= max_total_chars:
+        return items
+
+    # 2. Trim middle conversation history (preserve system prompt + latest 2 messages).
+    if len(items) > 4:
+        system = [items[0]] if str(items[0].get("role") or "").lower() == "system" else []
+        tail = items[-3:]
+        middle = items[len(system) : -3]
+        while middle and _size(system + middle + tail) > max_total_chars:
+            middle.pop(0)
+        items = system + middle + tail
+
+    # 3. Hard-cap system prompt if still over budget.
+    if items and str(items[0].get("role") or "").lower() == "system" and _size(items) > max_total_chars:
+        excess = _size(items) - max_total_chars
+        sys_txt = str(items[0].get("content") or "")
+        keep = max(2500, len(sys_txt) - excess)
+        items[0]["content"] = sys_txt[:keep]
+    return items
+
+
+def _thinking_config_for(
+    model_name: str,
+    difficulty: str,
+    *,
+    include_thoughts: bool = False,
+    disable_thinking: bool = False,
+) -> Any:
+    """Build SDK `ThinkingConfig` tailored to model family and query difficulty."""
+    if not hasattr(types, "ThinkingConfig"):
+        return None
+    low_m = (model_name or "").lower()
+    if "gemma" in low_m:
+        return None
+    if disable_thinking:
+        if "2.5" in low_m:
+            return types.ThinkingConfig(thinking_budget=0)
+        if "gemini-3" in low_m or "gemini-4" in low_m:
+            return types.ThinkingConfig(thinking_level="MINIMAL", include_thoughts=False)
+        return None
+    if "gemini-3" in low_m or "gemini-4" in low_m:
+        lvl_map = {
+            "minimal": "MINIMAL",
+            "low": "LOW",
+            "medium": "MEDIUM",
+            "high": "HIGH",
+        }
+        level = lvl_map.get(difficulty, "MEDIUM")
+        if "gemini-4" in low_m and level == "MINIMAL":
+            level = "LOW"
+        return types.ThinkingConfig(thinking_level=level, include_thoughts=include_thoughts)
+    if "2.5" in low_m:
+        budget_map = {"minimal": 0, "low": 512, "medium": 1536, "high": 4096}
+        return types.ThinkingConfig(
+            thinking_budget=budget_map.get(difficulty, 1536),
+            include_thoughts=include_thoughts if difficulty != "minimal" else False,
+        )
+    return None
 
 _kilo_catalog_lock = asyncio.Lock()
 _kilo_catalog_cache: dict[str, Any] = {"ts": 0.0, "models": None}
@@ -562,6 +730,67 @@ class LLMRouter:
     def __init__(self, settings: Optional[Settings] = None) -> None:
         self.settings = settings or get_settings()
         self._openai_clients: dict[tuple[str, str], AsyncOpenAI] = {}
+        self._gemini_key_cursor: int = 0
+        self._gemini_key_cooldowns: dict[str, float] = {}
+
+    def _gemini_pool(self) -> list[str]:
+        return self.settings.gemini_api_key_pool()
+
+    def _next_gemini_key(self, exclude: Optional[set[str]] = None) -> Optional[str]:
+        """Select the next healthy Gemini key round-robin, respecting cooldowns."""
+        pool = self._gemini_pool()
+        if not pool:
+            return None
+        now = time.monotonic()
+        blocked = exclude or set()
+        n = len(pool)
+        start = self._gemini_key_cursor % n
+        # Pass 1: healthy (not cooling down) and not excluded.
+        for offset in range(n):
+            idx = (start + offset) % n
+            key = pool[idx]
+            if key in blocked:
+                continue
+            if self._gemini_key_cooldowns.get(key, 0.0) <= now:
+                self._gemini_key_cursor = (idx + 1) % n
+                return key
+        # Pass 2: pick the non-excluded key whose cooldown expires soonest.
+        candidates = [k for k in pool if k not in blocked]
+        if not candidates:
+            return None
+        best = min(candidates, key=lambda k: self._gemini_key_cooldowns.get(k, 0.0))
+        return best
+
+    @staticmethod
+    def _is_gemini_key_failover_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return any(
+            tok in msg
+            for tok in (
+                "429",
+                "resource_exhausted",
+                "quota",
+                "rate limit",
+                "403",
+                "permission_denied",
+                "api key not valid",
+                "api_key_invalid",
+                "api key expired",
+                "suspended",
+                "unauthenticated",
+                "401",
+            )
+        )
+
+    def _mark_gemini_key_cooldown(self, key: str, exc: Exception) -> None:
+        msg = str(exc).lower()
+        if any(tok in msg for tok in ("api key not valid", "api_key_invalid", "expired", "suspended", "permission_denied", "403", "401")):
+            duration = 86400.0
+        elif any(tok in msg for tok in ("per day", "daily", "rpd", "perday")):
+            duration = 3600.0
+        else:
+            duration = 90.0
+        self._gemini_key_cooldowns[key] = time.monotonic() + duration
 
     async def aclose(self) -> None:
         """Close cached async OpenAI HTTP clients cleanly."""
@@ -573,7 +802,7 @@ class LLMRouter:
         self._openai_clients.clear()
 
     def _collect_secrets(self, override: Optional[LLMOverride] = None) -> list[Optional[str]]:
-        return [
+        secrets: list[Optional[str]] = [
             self.settings.kilocode_api_key,
             self.settings.gemini_api_key,
             self.settings.openai_api_key,
@@ -581,6 +810,8 @@ class LLMRouter:
             self.settings.qdrant_api_key,
             override.api_key if override else None,
         ]
+        secrets.extend(self._gemini_pool())
+        return secrets
 
     def resolve_route(
         self,
@@ -638,7 +869,7 @@ class LLMRouter:
                 lowered = req_model.lower()
                 if lowered.startswith("kilo-auto/") or lowered.endswith(":free") or lowered == "openrouter/free":
                     req_provider = "kilo"
-                elif lowered.startswith("gemini-"):
+                elif lowered.startswith(("gemini-", "gemma-")):
                     req_provider = "gemini"
 
         if not req_provider or req_provider == "auto":
@@ -647,7 +878,7 @@ class LLMRouter:
                 req_provider = default_prov
             elif self.settings.kilocode_api_key:
                 req_provider = "kilo"
-            elif self.settings.gemini_api_key:
+            elif self._gemini_pool():
                 req_provider = "gemini"
             elif self.settings.openai_api_key or self.settings.openai_base_url:
                 req_provider = "openai_compatible"
@@ -669,7 +900,7 @@ class LLMRouter:
                 provider="gemini",
                 model=req_model or self.settings.default_gemini_model,
                 base_url=None,
-                api_key=req_key or self.settings.gemini_api_key,
+                api_key=req_key or self._next_gemini_key(),
                 temperature=resolved_temp,
                 max_tokens=resolved_max_tokens,
             )
@@ -738,8 +969,9 @@ class LLMRouter:
         *,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        difficulty: str = "medium",
     ) -> list[ResolvedLLMRoute]:
-        """Return primary route, plus configured fallbacks only when request is unpinned `auto`."""
+        """Return primary route, plus configured fallbacks ordered by query difficulty."""
         primary = self.resolve_route(override, temperature=temperature, max_tokens=max_tokens)
         if not self._is_unpinned_auto(override):
             return [primary]
@@ -753,8 +985,10 @@ class LLMRouter:
                 seen.add(key)
                 routes.append(route)
 
-        _push(primary)
         req_key = override.api_key.strip() if override and override.api_key else None
+        # Save 20-RPD flagship quota on trivial/low turns by trying 500-RPD Lite first.
+        if difficulty not in ("minimal", "low"):
+            _push(primary)
         if self.settings.kilocode_api_key:
             _push(
                 ResolvedLLMRoute(
@@ -766,24 +1000,66 @@ class LLMRouter:
                     max_tokens=primary.max_tokens,
                 )
             )
-        if self.settings.gemini_api_key:
-            for gm in (
-                self.settings.default_gemini_model,
-                "gemini-2.5-flash",
-                "gemini-3.5-flash",
-                "gemini-3.8-flash",
-                "gemini-3.5-flash-lite",
-            ):
+        if self._gemini_pool():
+            if difficulty == "minimal":
+                order = (
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite",
+                    "gemma-4-31b-it",
+                    "gemma-4-26b-a4b-it",
+                    "gemini-4-helium",
+                    "gemini-4-hydrogen",
+                    "gemini-2.5-flash-lite",
+                )
+            elif difficulty == "low":
+                order = (
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite",
+                    self.settings.default_gemini_model,
+                    "gemini-4-hydrogen",
+                    "gemini-3.8-flash",
+                    "gemini-3.6-flash",
+                    "gemma-4-31b-it",
+                    "gemma-4-26b-a4b-it",
+                    "gemini-2.5-flash-lite",
+                )
+            elif difficulty == "high":
+                order = (
+                    self.settings.default_gemini_model,
+                    "gemini-4-hydrogen",
+                    "gemini-3.8-flash",
+                    "gemini-3.6-flash",
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite",
+                    "gemma-4-31b-it",
+                    "gemma-4-26b-a4b-it",
+                    "gemini-2.5-flash-lite",
+                )
+            else:
+                order = (
+                    self.settings.default_gemini_model,
+                    "gemini-4-hydrogen",
+                    "gemini-3.8-flash",
+                    "gemini-3.6-flash",
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite",
+                    "gemma-4-31b-it",
+                    "gemma-4-26b-a4b-it",
+                    "gemini-2.5-flash-lite",
+                )
+            for gm in order:
                 _push(
                     ResolvedLLMRoute(
                         provider="gemini",
                         model=gm,
                         base_url=None,
-                        api_key=req_key or self.settings.gemini_api_key,
+                        api_key=req_key or self._next_gemini_key(),
                         temperature=primary.temperature,
                         max_tokens=primary.max_tokens,
                     )
                 )
+        if difficulty in ("minimal", "low"):
+            _push(primary)
         if self.settings.openai_api_key or self.settings.openai_base_url:
             _push(
                 ResolvedLLMRoute(
@@ -808,7 +1084,10 @@ class LLMRouter:
         stop: Optional[Union[str, list[str]]] = None,
     ) -> LLMCompletionResult:
         """Run a non-streaming chat completion against the resolved provider (with auto-failover if unpinned)."""
-        routes = self._candidate_routes(llm, temperature=temperature, max_tokens=max_tokens)
+        difficulty = _infer_query_difficulty(messages)
+        routes = self._candidate_routes(
+            llm, temperature=temperature, max_tokens=max_tokens, difficulty=difficulty
+        )
         normalized_messages = _normalize_message_list(messages)
         secrets = self._collect_secrets(llm)
 
@@ -882,8 +1161,13 @@ class LLMRouter:
                 finish_reason=finish_reason,
             )
 
-        # Gemini via official google-genai SDK
-        system_instruction, contents = _split_gemini_messages(normalized_messages)
+        # Gemini via official google-genai SDK (with fast round-robin pool failover on 429/quota/auth)
+        eff_messages = (
+            _compact_messages_for_low_tpm(normalized_messages)
+            if "gemma" in route.model.lower()
+            else normalized_messages
+        )
+        system_instruction, contents = _split_gemini_messages(eff_messages)
         stop_sequences = [stop] if isinstance(stop, str) else list(stop) if stop else None
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
@@ -892,23 +1176,43 @@ class LLMRouter:
             top_p=top_p,
             stop_sequences=stop_sequences,
         )
-        try:
-            client = genai.Client(
-                api_key=api_key,
-                http_options=types.HttpOptions(
-                    api_version="v1beta",
-                    timeout=int(self.settings.llm_timeout * 1000),
-                    retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=2.0),
-                ),
-            )
-            response = await client.aio.models.generate_content(
-                model=route.model,
-                contents=contents,
-                config=config,
-            )
-        except Exception as exc:
-            safe_msg = sanitize_error_message(exc, secrets)
-            raise LLMProviderError(f"gemini completion failed: {safe_msg}") from exc
+        pool = self._gemini_pool()
+        use_pool = api_key in pool
+        tried_keys: set[str] = set()
+        max_key_tries = min(4, len(pool)) if use_pool else 1
+        current_key = api_key
+        response = None
+        last_exc: Optional[Exception] = None
+        for attempt in range(max_key_tries):
+            tried_keys.add(current_key)
+            try:
+                client = genai.Client(
+                    api_key=current_key,
+                    http_options=types.HttpOptions(
+                        api_version="v1beta",
+                        timeout=int(min(float(self.settings.llm_timeout), 28.0) * 1000),
+                        retry_options=types.HttpRetryOptions(attempts=1, initial_delay=0.3, max_delay=1.0),
+                    ),
+                )
+                response = await client.aio.models.generate_content(
+                    model=route.model,
+                    contents=contents,
+                    config=config,
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                if use_pool and self._is_gemini_key_failover_error(exc):
+                    self._mark_gemini_key_cooldown(current_key, exc)
+                    nxt = self._next_gemini_key(exclude=tried_keys)
+                    if nxt and attempt + 1 < max_key_tries:
+                        current_key = nxt
+                        continue
+                safe_msg = sanitize_error_message(exc, secrets)
+                raise LLMProviderError(f"gemini completion failed: {safe_msg}") from exc
+        if response is None:
+            safe_msg = sanitize_error_message(last_exc or RuntimeError("Gemini failed"), secrets)
+            raise LLMProviderError(f"gemini completion failed: {safe_msg}")
 
         text = _extract_gemini_text(response)
         usage_meta = getattr(response, "usage_metadata", None)
@@ -936,7 +1240,10 @@ class LLMRouter:
         stop: Optional[Union[str, list[str]]] = None,
     ) -> AsyncIterator[LLMStreamChunk]:
         """Yield incremental text deltas asynchronously from the resolved LLM provider."""
-        routes = self._candidate_routes(llm, temperature=temperature, max_tokens=max_tokens)
+        difficulty = _infer_query_difficulty(messages)
+        routes = self._candidate_routes(
+            llm, temperature=temperature, max_tokens=max_tokens, difficulty=difficulty
+        )
         normalized_messages = _normalize_message_list(messages)
         secrets = self._collect_secrets(llm)
 
@@ -1011,7 +1318,12 @@ class LLMRouter:
             return
 
         # Gemini streaming via official google-genai SDK
-        system_instruction, contents = _split_gemini_messages(normalized_messages)
+        eff_messages = (
+            _compact_messages_for_low_tpm(normalized_messages)
+            if "gemma" in route.model.lower()
+            else normalized_messages
+        )
+        system_instruction, contents = _split_gemini_messages(eff_messages)
         stop_sequences = [stop] if isinstance(stop, str) else list(stop) if stop else None
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
@@ -1020,55 +1332,71 @@ class LLMRouter:
             top_p=top_p,
             stop_sequences=stop_sequences,
         )
-        try:
-            client = genai.Client(
-                api_key=api_key,
-                http_options=types.HttpOptions(
-                    api_version="v1beta",
-                    timeout=int(self.settings.llm_timeout * 1000),
-                    retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=2.0),
-                ),
-            )
-            stream_call = client.aio.models.generate_content_stream(
-                model=route.model,
-                contents=contents,
-                config=config,
-            )
-            stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
-            last_usage: Optional[dict[str, int]] = None
-            raw_gemini_parts: list[Any] = []
-            async for chunk in stream_iter:
-                for cand in getattr(chunk, "candidates", None) or []:
-                    cand_content = getattr(cand, "content", None)
-                    for part in getattr(cand_content, "parts", None) or []:
-                        # Keep raw parts (including thought_signature) for multi-round tool calls.
-                        if getattr(part, "function_call", None) is not None or getattr(part, "thought_signature", None) is not None or getattr(part, "text", None):
-                            raw_gemini_parts.append(part)
-                usage_meta = getattr(chunk, "usage_metadata", None)
-                if usage_meta is not None:
-                    last_usage = {
-                        "prompt_tokens": int(getattr(usage_meta, "prompt_token_count", 0) or 0),
-                        "completion_tokens": int(getattr(usage_meta, "candidates_token_count", 0) or 0),
-                        "total_tokens": int(getattr(usage_meta, "total_token_count", 0) or 0),
-                    }
-                delta_text = _extract_gemini_text(chunk)
-                if delta_text:
-                    yield LLMStreamChunk(
-                        delta=delta_text,
-                        provider="gemini",
-                        model=route.model,
-                        usage=last_usage,
-                    )
-            yield LLMStreamChunk(
-                delta="",
-                provider="gemini",
-                model=route.model,
-                finish_reason="stop",
-                usage=last_usage,
-            )
-        except Exception as exc:
-            safe_msg = sanitize_error_message(exc, secrets)
-            raise LLMProviderError(f"gemini streaming failed: {safe_msg}") from exc
+        pool = self._gemini_pool()
+        use_pool = api_key in pool
+        tried_keys: set[str] = set()
+        max_key_tries = min(4, len(pool)) if use_pool else 1
+        current_key = api_key
+        for attempt in range(max_key_tries):
+            tried_keys.add(current_key)
+            emitted_any = False
+            try:
+                client = genai.Client(
+                    api_key=current_key,
+                    http_options=types.HttpOptions(
+                        api_version="v1beta",
+                        timeout=int(min(float(self.settings.llm_timeout), 28.0) * 1000),
+                        retry_options=types.HttpRetryOptions(attempts=1, initial_delay=0.3, max_delay=1.0),
+                    ),
+                )
+                stream_call = client.aio.models.generate_content_stream(
+                    model=route.model,
+                    contents=contents,
+                    config=config,
+                )
+                stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
+                last_usage: Optional[dict[str, int]] = None
+                raw_gemini_parts: list[Any] = []
+                async for chunk in stream_iter:
+                    for cand in getattr(chunk, "candidates", None) or []:
+                        cand_content = getattr(cand, "content", None)
+                        for part in getattr(cand_content, "parts", None) or []:
+                            # Keep raw parts (including thought_signature) for multi-round tool calls.
+                            if getattr(part, "function_call", None) is not None or getattr(part, "thought_signature", None) is not None or getattr(part, "text", None):
+                                raw_gemini_parts.append(part)
+                    usage_meta = getattr(chunk, "usage_metadata", None)
+                    if usage_meta is not None:
+                        last_usage = {
+                            "prompt_tokens": int(getattr(usage_meta, "prompt_token_count", 0) or 0),
+                            "completion_tokens": int(getattr(usage_meta, "candidates_token_count", 0) or 0),
+                            "total_tokens": int(getattr(usage_meta, "total_token_count", 0) or 0),
+                        }
+                    delta_text = _extract_gemini_text(chunk)
+                    if delta_text:
+                        emitted_any = True
+                        yield LLMStreamChunk(
+                            delta=delta_text,
+                            provider="gemini",
+                            model=route.model,
+                            usage=last_usage,
+                        )
+                yield LLMStreamChunk(
+                    delta="",
+                    provider="gemini",
+                    model=route.model,
+                    finish_reason="stop",
+                    usage=last_usage,
+                )
+                return
+            except Exception as exc:
+                if not emitted_any and use_pool and self._is_gemini_key_failover_error(exc):
+                    self._mark_gemini_key_cooldown(current_key, exc)
+                    nxt = self._next_gemini_key(exclude=tried_keys)
+                    if nxt and attempt + 1 < max_key_tries:
+                        current_key = nxt
+                        continue
+                safe_msg = sanitize_error_message(exc, secrets)
+                raise LLMProviderError(f"gemini streaming failed: {safe_msg}") from exc
 
     # ------------------------------------------------------------------
     # Agentic tool-calling loops (model decides when to call RAG / web)
@@ -1088,7 +1416,10 @@ class LLMRouter:
         max_tool_rounds: int = 4,
     ) -> LLMCompletionResult:
         """Run a completion where the model may call tools (executed via `tool_executor`) until it answers."""
-        routes = self._candidate_routes(llm, temperature=temperature, max_tokens=max_tokens)
+        difficulty = _infer_query_difficulty(messages)
+        routes = self._candidate_routes(
+            llm, temperature=temperature, max_tokens=max_tokens, difficulty=difficulty
+        )
         secrets = self._collect_secrets(llm)
         working_messages = [dict(m) for m in messages]
         tool_specs = [dict(t) for t in tools] if tools else None
@@ -1284,8 +1615,13 @@ class LLMRouter:
                 usage=usage,
             )
 
-        # Gemini via google-genai SDK
-        system_instruction, contents = _build_gemini_agent_contents(messages)
+        # Gemini via google-genai SDK (with fast round-robin pool failover on 429/quota/auth)
+        eff_messages = (
+            _compact_messages_for_low_tpm(messages)
+            if "gemma" in route.model.lower()
+            else messages
+        )
+        system_instruction, contents = _build_gemini_agent_contents(eff_messages)
         config_kwargs: dict[str, Any] = {
             "system_instruction": system_instruction,
             "temperature": route.temperature,
@@ -1298,38 +1634,64 @@ class LLMRouter:
         gemini_tools = _gemini_tools_from_openai_specs(tools)
         if gemini_tools:
             config_kwargs["tools"] = gemini_tools
-        if disable_thinking and hasattr(types, "ThinkingConfig") and "2.5" in route.model.lower():
-            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        thinking_cfg = _thinking_config_for(
+            route.model,
+            _infer_query_difficulty(messages),
+            include_thoughts=False,
+            disable_thinking=disable_thinking,
+        )
+        if thinking_cfg is not None:
+            config_kwargs["thinking_config"] = thinking_cfg
         config = types.GenerateContentConfig(**config_kwargs)
-        try:
-            client = genai.Client(
-                api_key=api_key,
-                http_options=types.HttpOptions(
-                    api_version="v1beta",
-                    timeout=int(self.settings.llm_timeout * 1000),
-                    retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=2.0),
-                ),
-            )
+        pool = self._gemini_pool()
+        use_pool = api_key in pool
+        tried_keys: set[str] = set()
+        max_key_tries = min(4, len(pool)) if use_pool else 1
+        current_key = api_key
+        response = None
+        last_exc: Optional[Exception] = None
+        for attempt in range(max_key_tries):
+            tried_keys.add(current_key)
             try:
-                response = await client.aio.models.generate_content(
-                    model=route.model,
-                    contents=contents,
-                    config=config,
+                client = genai.Client(
+                    api_key=current_key,
+                    http_options=types.HttpOptions(
+                        api_version="v1beta",
+                        timeout=int(min(float(self.settings.llm_timeout), 28.0) * 1000),
+                        retry_options=types.HttpRetryOptions(attempts=1, initial_delay=0.3, max_delay=1.0),
+                    ),
                 )
-            except Exception as inner_exc:
-                if "thinking" in str(inner_exc).lower() and "thinking_config" in config_kwargs:
-                    config_kwargs.pop("thinking_config", None)
-                    config = types.GenerateContentConfig(**config_kwargs)
+                try:
                     response = await client.aio.models.generate_content(
                         model=route.model,
                         contents=contents,
                         config=config,
                     )
-                else:
-                    raise
-        except Exception as exc:
-            safe_msg = sanitize_error_message(exc, secrets)
-            raise LLMProviderError(f"gemini completion failed: {safe_msg}") from exc
+                except Exception as inner_exc:
+                    if "thinking" in str(inner_exc).lower() and "thinking_config" in config_kwargs:
+                        config_kwargs.pop("thinking_config", None)
+                        config = types.GenerateContentConfig(**config_kwargs)
+                        response = await client.aio.models.generate_content(
+                            model=route.model,
+                            contents=contents,
+                            config=config,
+                        )
+                    else:
+                        raise
+                break
+            except Exception as exc:
+                last_exc = exc
+                if use_pool and self._is_gemini_key_failover_error(exc):
+                    self._mark_gemini_key_cooldown(current_key, exc)
+                    nxt = self._next_gemini_key(exclude=tried_keys)
+                    if nxt and attempt + 1 < max_key_tries:
+                        current_key = nxt
+                        continue
+                safe_msg = sanitize_error_message(exc, secrets)
+                raise LLMProviderError(f"gemini completion failed: {safe_msg}") from exc
+        if response is None:
+            safe_msg = sanitize_error_message(last_exc or RuntimeError("Gemini failed"), secrets)
+            raise LLMProviderError(f"gemini completion failed: {safe_msg}")
 
         usage_meta = getattr(response, "usage_metadata", None)
         usage = {
@@ -1374,7 +1736,10 @@ class LLMRouter:
         Tool calls are executed between streamed rounds; after each round with
         tool calls a chunk with `tool_event={"type": "tool_result", ...}` is emitted.
         """
-        routes = self._candidate_routes(llm, temperature=temperature, max_tokens=max_tokens)
+        difficulty = _infer_query_difficulty(messages)
+        routes = self._candidate_routes(
+            llm, temperature=temperature, max_tokens=max_tokens, difficulty=difficulty
+        )
         secrets = self._collect_secrets(llm)
         working_messages = [dict(m) for m in messages]
         tool_specs = [dict(t) for t in tools] if tools else None
@@ -1638,7 +2003,12 @@ class LLMRouter:
             return
 
         # Gemini streaming via google-genai SDK
-        system_instruction, contents = _build_gemini_agent_contents(messages)
+        eff_messages = (
+            _compact_messages_for_low_tpm(messages)
+            if "gemma" in route.model.lower()
+            else messages
+        )
+        system_instruction, contents = _build_gemini_agent_contents(eff_messages)
         config_kwargs: dict[str, Any] = {
             "system_instruction": system_instruction,
             "temperature": route.temperature,
@@ -1651,94 +2021,113 @@ class LLMRouter:
         gemini_tools = _gemini_tools_from_openai_specs(tools)
         if gemini_tools:
             config_kwargs["tools"] = gemini_tools
-        supports_thoughts = hasattr(types, "ThinkingConfig") and any(
-            token in route.model.lower() for token in ("2.5", "gemini-3", "gemini-4")
+        thinking_cfg = _thinking_config_for(
+            route.model,
+            _infer_query_difficulty(messages),
+            include_thoughts=True,
+            disable_thinking=disable_thinking,
         )
-        if disable_thinking and hasattr(types, "ThinkingConfig") and "2.5" in route.model.lower():
-            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-        elif supports_thoughts:
-            config_kwargs["thinking_config"] = types.ThinkingConfig(include_thoughts=True)
+        if thinking_cfg is not None:
+            config_kwargs["thinking_config"] = thinking_cfg
         config = types.GenerateContentConfig(**config_kwargs)
         accumulated_calls: list[ToolCall] = []
-        try:
-            client = genai.Client(
-                api_key=api_key,
-                http_options=types.HttpOptions(
-                    api_version="v1beta",
-                    timeout=int(self.settings.llm_timeout * 1000),
-                    retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=2.0),
-                ),
-            )
+        raw_gemini_parts: list[Any] = []
+        pool = self._gemini_pool()
+        use_pool = api_key in pool
+        tried_keys: set[str] = set()
+        max_key_tries = min(4, len(pool)) if use_pool else 1
+        current_key = api_key
+        for attempt in range(max_key_tries):
+            tried_keys.add(current_key)
+            emitted_any = False
             try:
-                stream_call = client.aio.models.generate_content_stream(
-                    model=route.model,
-                    contents=contents,
-                    config=config,
+                client = genai.Client(
+                    api_key=current_key,
+                    http_options=types.HttpOptions(
+                        api_version="v1beta",
+                        timeout=int(min(float(self.settings.llm_timeout), 28.0) * 1000),
+                        retry_options=types.HttpRetryOptions(attempts=1, initial_delay=0.3, max_delay=1.0),
+                    ),
                 )
-                stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
-            except Exception as exc:
-                if "thinking" in str(exc).lower() and "thinking_config" in config_kwargs:
-                    config_kwargs.pop("thinking_config", None)
-                    config = types.GenerateContentConfig(**config_kwargs)
+                try:
                     stream_call = client.aio.models.generate_content_stream(
                         model=route.model,
                         contents=contents,
                         config=config,
                     )
                     stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
-                else:
-                    raise
-            raw_gemini_parts: list[Any] = []
-            async for chunk in stream_iter:
-                for cand in getattr(chunk, "candidates", None) or []:
-                    cand_content = getattr(cand, "content", None)
-                    for part in getattr(cand_content, "parts", None) or []:
-                        # Keep raw parts (including thought_signature) for multi-round tool calls.
-                        if getattr(part, "function_call", None) is not None or getattr(part, "thought_signature", None) is not None or getattr(part, "text", None):
-                            raw_gemini_parts.append(part)
-                usage_meta = getattr(chunk, "usage_metadata", None)
-                if usage_meta is not None:
-                    state["usage"] = {
-                        "prompt_tokens": int(getattr(usage_meta, "prompt_token_count", 0) or 0),
-                        "completion_tokens": int(getattr(usage_meta, "candidates_token_count", 0) or 0),
-                        "total_tokens": int(getattr(usage_meta, "total_token_count", 0) or 0),
-                    }
-                thought_delta = _extract_gemini_thoughts(chunk)
-                if thought_delta:
-                    yield LLMStreamChunk(
-                        delta="",
-                        thought_delta=thought_delta,
-                        provider="gemini",
-                        model=route.model,
-                    )
-                delta_text = _extract_gemini_text(chunk)
-                if delta_text:
-                    state["content_parts"].append(delta_text)
-                    yield LLMStreamChunk(
-                        delta=delta_text,
-                        provider="gemini",
-                        model=route.model,
-                    )
-                for fc in _gemini_function_calls_from(chunk):
-                    name = str(getattr(fc, "name", "") or "").strip()
-                    if not name:
-                        continue
-                    raw_args = getattr(fc, "args", None)
-                    args = dict(raw_args) if isinstance(raw_args, Mapping) else _tool_arguments_dict(raw_args)
-                    call_id = str(getattr(fc, "id", "") or "")
-                    existing = next(
-                        (c for c in accumulated_calls if c.id == call_id and call_id),
-                        None,
-                    )
-                    if existing is not None:
-                        existing.arguments.update(args)
-                    else:
-                        accumulated_calls.append(
-                            ToolCall(id=call_id or f"call_{uuid.uuid4().hex[:12]}", name=name, arguments=args)
+                except Exception as exc:
+                    if "thinking" in str(exc).lower() and "thinking_config" in config_kwargs:
+                        config_kwargs.pop("thinking_config", None)
+                        config = types.GenerateContentConfig(**config_kwargs)
+                        stream_call = client.aio.models.generate_content_stream(
+                            model=route.model,
+                            contents=contents,
+                            config=config,
                         )
-        except Exception as exc:
-            safe_msg = sanitize_error_message(exc, secrets)
-            raise LLMProviderError(f"gemini streaming failed: {safe_msg}") from exc
+                        stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
+                    else:
+                        raise
+                raw_gemini_parts: list[Any] = []
+                async for chunk in stream_iter:
+                    for cand in getattr(chunk, "candidates", None) or []:
+                        cand_content = getattr(cand, "content", None)
+                        for part in getattr(cand_content, "parts", None) or []:
+                            # Keep raw parts (including thought_signature) for multi-round tool calls.
+                            if getattr(part, "function_call", None) is not None or getattr(part, "thought_signature", None) is not None or getattr(part, "text", None):
+                                raw_gemini_parts.append(part)
+                    usage_meta = getattr(chunk, "usage_metadata", None)
+                    if usage_meta is not None:
+                        state["usage"] = {
+                            "prompt_tokens": int(getattr(usage_meta, "prompt_token_count", 0) or 0),
+                            "completion_tokens": int(getattr(usage_meta, "candidates_token_count", 0) or 0),
+                            "total_tokens": int(getattr(usage_meta, "total_token_count", 0) or 0),
+                        }
+                    thought_delta = _extract_gemini_thoughts(chunk)
+                    if thought_delta:
+                        emitted_any = True
+                        yield LLMStreamChunk(
+                            delta="",
+                            thought_delta=thought_delta,
+                            provider="gemini",
+                            model=route.model,
+                        )
+                    delta_text = _extract_gemini_text(chunk)
+                    if delta_text:
+                        emitted_any = True
+                        state["content_parts"].append(delta_text)
+                        yield LLMStreamChunk(
+                            delta=delta_text,
+                            provider="gemini",
+                            model=route.model,
+                        )
+                    for fc in _gemini_function_calls_from(chunk):
+                        name = str(getattr(fc, "name", "") or "").strip()
+                        if not name:
+                            continue
+                        raw_args = getattr(fc, "args", None)
+                        args = dict(raw_args) if isinstance(raw_args, Mapping) else _tool_arguments_dict(raw_args)
+                        call_id = str(getattr(fc, "id", "") or "")
+                        existing = next(
+                            (c for c in accumulated_calls if c.id == call_id and call_id),
+                            None,
+                        )
+                        if existing is not None:
+                            existing.arguments.update(args)
+                        else:
+                            accumulated_calls.append(
+                                ToolCall(id=call_id or f"call_{uuid.uuid4().hex[:12]}", name=name, arguments=args)
+                            )
+                break
+            except Exception as exc:
+                if not emitted_any and not accumulated_calls and use_pool and self._is_gemini_key_failover_error(exc):
+                    self._mark_gemini_key_cooldown(current_key, exc)
+                    nxt = self._next_gemini_key(exclude=tried_keys)
+                    if nxt and attempt + 1 < max_key_tries:
+                        current_key = nxt
+                        continue
+                safe_msg = sanitize_error_message(exc, secrets)
+                raise LLMProviderError(f"gemini streaming failed: {safe_msg}") from exc
 
         if accumulated_calls:
             state["tool_calls"] = accumulated_calls
@@ -1820,7 +2209,7 @@ class LLMRouter:
             )
 
         if target in (None, "gemini") and not free_only:
-            gemini_ready = bool(self.settings.gemini_api_key)
+            gemini_ready = bool(self._gemini_pool())
             seen_ids: set[str] = set()
             gemini_entries = list(CURATED_GEMINI_MODELS)
             if self.settings.default_gemini_model not in {m["id"] for m in gemini_entries}:
