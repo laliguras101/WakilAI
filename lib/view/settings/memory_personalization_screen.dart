@@ -51,6 +51,8 @@ class _MemoryPersonalizationScreenState
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
           backgroundColor: AppColors.surfacePure,
           title: Text(
             bucket == 'user'

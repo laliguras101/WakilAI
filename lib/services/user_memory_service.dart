@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 import 'firebase_bootstrap.dart';
 import 'session_service.dart';
@@ -243,6 +244,7 @@ class UserMemoryService extends ChangeNotifier {
     try {
       final req = await client.openUrl(method, uri);
       req.headers.contentType = ContentType.json;
+      await BackendAuthHeaders.applyTo(req.headers);
       if (body != null) {
         req.write(jsonEncode(body));
       }
