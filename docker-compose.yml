@@ -1,0 +1,90 @@
+# Shareable full-stack Docker Compose for WakilAI backend
+# Includes: FastAPI + Qdrant Server + SearXNG + optional permanent Cloudflare Tunnel
+#
+# Quick start (local):
+#   cp backend/.env.example backend/.env   # fill in your Gemini key(s)
+#   docker compose up -d --build
+#
+# Quick start with permanent Cloudflare Named Tunnel (public HTTPS, free, no limits):
+#   CLOUDFLARE_TUNNEL_TOKEN=<your-token> docker compose --profile tunnel up -d --build
+#
+# Quick start with instant temporary Cloudflare Quick Tunnel (no domain needed):
+#   docker compose --profile quick-tunnel up -d --build
+#   docker compose logs -f cloudflared-quick
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.21.0
+    container_name: wakil-qdrant
+    restart: unless-stopped
+    volumes:
+      - ./docker/qdrant_storage:/qdrant/storage
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+      QDRANT__LOG_LEVEL: "WARN"
+    # Kept strictly internal on the Docker network (not exposed publicly).
+    expose:
+      - "6333"
+      - "6334"
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: wakil-searxng
+    restart: unless-stopped
+    volumes:
+      - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      SEARXNG_BASE_URL: "http://searxng:8080/"
+    # Kept strictly internal on the Docker network (not exposed publicly).
+    expose:
+      - "8080"
+
+  wakil-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: wakil-ai-backend:latest
+    container_name: wakil-api
+    restart: unless-stopped
+    depends_on:
+      - qdrant
+      - searxng
+    env_file:
+      - ./backend/.env
+    environment:
+      QDRANT_URL: "http://qdrant:6333"
+      SEARXNG_BASE_URL: "http://searxng:8080"
+      # Public deployments should keep Firebase Auth enabled (`FIREBASE_AUTH_REQUIRED=true`).
+      FIREBASE_PROJECT_ID: "${FIREBASE_PROJECT_ID:-wakil-3a91d}"
+      FIREBASE_AUTH_REQUIRED: "${FIREBASE_AUTH_REQUIRED:-false}"
+    volumes:
+      # Live BM25 index, NKP cache, official templates, memory & cases DBs (no secrets baked in).
+      - ./backend/data:/app/data
+      # Persist HuggingFace Qwen3-Embedding-0.6B weights across container rebuilds.
+      - wakil_hf_cache:/root/.cache/huggingface
+    ports:
+      # Bind localhost-only so external traffic enters via Cloudflare Tunnel / HTTPS proxy.
+      - "127.0.0.1:8000:8000"
+
+  # Permanent fixed-URL Cloudflare Tunnel (requires free Cloudflare account + domain token)
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: wakil-cloudflared
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    depends_on:
+      - wakil-api
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
+
+  # Zero-account instant public HTTPS URL (*.trycloudflare.com; changes on restart)
+  cloudflared-quick:
+    image: cloudflare/cloudflared:latest
+    container_name: wakil-cloudflared-quick
+    profiles: ["quick-tunnel"]
+    restart: unless-stopped
+    depends_on:
+      - wakil-api
+    command: tunnel --no-autoupdate --url http://wakil-api:8000
+
+volumes:
+  wakil_hf_cache:

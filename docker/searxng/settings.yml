@@ -1,0 +1,9 @@
+use_default_settings: true
+search:
+  formats:
+    - html
+    - json
+server:
+  secret_key: "change-me-on-shared-production-deploys"
+  limiter: false
+  image_proxy: false

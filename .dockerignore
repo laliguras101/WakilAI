@@ -1,0 +1,17 @@
+# Exclude secrets, local venvs, Flutter build outputs, and stale backups
+.git
+.dart_tool
+build
+android
+ios
+linux
+artifacts
+test
+**/__pycache__
+**/.pytest_cache
+**/.venv
+**/.env
+backend/data/qdrant
+backend/data/qdrant_qwen3
+backend/data/qdrant_gemini2
+**/*.pyc
