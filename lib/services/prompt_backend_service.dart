@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../models/prompt_models.dart';
+import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 import 'prompt_database_service.dart';
 
@@ -926,6 +927,7 @@ class PromptBackendService extends ChangeNotifier {
       final request = await client.postUrl(uri).timeout(connectTimeout);
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      await BackendAuthHeaders.applyTo(request.headers);
       final payload = buildChatRequestPayload(
         query: query,
         language: language,
@@ -934,7 +936,13 @@ class PromptBackendService extends ChangeNotifier {
       );
       request.add(utf8.encode(jsonEncode(payload)));
 
-      final response = await request.close().timeout(requestTimeout);
+      // Fail fast waiting for response headers/first handshake (e.g. stale
+      // adb-reversed 127.0.0.1:8000) so BackendDiscovery.refresh() kicks in
+      // within seconds instead of stalling for 2 minutes.
+      final headerTimeout = connectTimeout.inSeconds >= 12
+          ? connectTimeout
+          : const Duration(seconds: 12);
+      final response = await request.close().timeout(headerTimeout);
       final body = await response
           .transform(utf8.decoder)
           .join()
@@ -961,27 +969,35 @@ class PromptBackendService extends ChangeNotifier {
     }
   }
 
-  Stream<PromptStreamEvent> _defaultSseStreamTransport(
-    String query,
-    String language,
-    PromptInputModality modality,
-    List<PromptMessageRecord> history,
-  ) async* {
+  /// Streams SSE events from FastAPI `POST /api/v1/chat/stream`. Shared by
+  /// [PromptBackendService] and [ChatHistoryService] so both paths emit
+  /// real-time `meta`, `thinking`, `nkp`, `token`, and `done` events.
+  static Stream<PromptStreamEvent> streamSseChat({
+    required String baseUrl,
+    required Map<String, dynamic> payload,
+    Duration connectTimeout = defaultConnectTimeout,
+    Duration requestTimeout = defaultRequestTimeout,
+    void Function(List<Map<String, dynamic>> events)? onMemoryEvents,
+  }) async* {
+    final normalizedBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
     final client = HttpClient()..connectionTimeout = connectTimeout;
     try {
-      final uri = Uri.parse('$_baseUrl/api/v1/chat/stream');
+      final uri = Uri.parse('$normalizedBase/api/v1/chat/stream');
       final request = await client.postUrl(uri).timeout(connectTimeout);
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
-      final payload = buildChatRequestPayload(
-        query: query,
-        language: language,
-        modality: modality,
-        history: history,
-      );
+      await BackendAuthHeaders.applyTo(request.headers);
       request.add(utf8.encode(jsonEncode(payload)));
 
-      final response = await request.close().timeout(requestTimeout);
+      // Fail fast waiting for response headers/first handshake (e.g. stale
+      // adb-reversed 127.0.0.1:8000) so BackendDiscovery.refresh() kicks in
+      // within seconds instead of stalling for 2 minutes.
+      final headerTimeout = connectTimeout.inSeconds >= 12
+          ? connectTimeout
+          : const Duration(seconds: 12);
+      final response = await request.close().timeout(headerTimeout);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw HttpException(
           'FastAPI /api/v1/chat/stream returned HTTP ${response.statusCode}',
@@ -1049,8 +1065,12 @@ class PromptBackendService extends ChangeNotifier {
                 yield PromptStreamEvent(
                   usedNkp: decoded['used_nkp'] == true,
                   nkpPrecedents: parseNkpPrecedents(decoded['nkp_precedents']),
-                  thinkingDelta: (step != null && step.isNotEmpty) ? step : null,
-                  thinkingKind: (step != null && step.isNotEmpty) ? 'step' : null,
+                  thinkingDelta: (step != null && step.isNotEmpty)
+                      ? step
+                      : null,
+                  thinkingKind: (step != null && step.isNotEmpty)
+                      ? 'step'
+                      : null,
                 );
               } else if (currentEvent == 'token') {
                 final delta = decoded['delta'] as String? ?? '';
@@ -1058,6 +1078,18 @@ class PromptBackendService extends ChangeNotifier {
                   yield PromptStreamEvent(tokenDelta: delta);
                 }
               } else if (currentEvent == 'done') {
+                final memEventsRaw = decoded['memory_events'];
+                if (onMemoryEvents != null &&
+                    memEventsRaw is List &&
+                    memEventsRaw.isNotEmpty) {
+                  final events = memEventsRaw
+                      .whereType<Map>()
+                      .map((e) => Map<String, dynamic>.from(e))
+                      .toList(growable: false);
+                  if (events.isNotEmpty) {
+                    onMemoryEvents(events);
+                  }
+                }
                 yield PromptStreamEvent(
                   finalReply: PromptRagReply.fromChatResponseJson(decoded),
                 );
@@ -1081,6 +1113,25 @@ class PromptBackendService extends ChangeNotifier {
     } finally {
       client.close(force: true);
     }
+  }
+
+  Stream<PromptStreamEvent> _defaultSseStreamTransport(
+    String query,
+    String language,
+    PromptInputModality modality,
+    List<PromptMessageRecord> history,
+  ) {
+    return streamSseChat(
+      baseUrl: _baseUrl,
+      payload: buildChatRequestPayload(
+        query: query,
+        language: language,
+        modality: modality,
+        history: history,
+      ),
+      connectTimeout: connectTimeout,
+      requestTimeout: requestTimeout,
+    );
   }
 
   static String _deriveSessionTitle(String text) {

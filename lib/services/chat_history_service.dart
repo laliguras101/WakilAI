@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import '../models/prompt_models.dart' show NkpPrecedentItem, parseNkpPrecedents;
 import '../models/statute_citation.dart';
 import '../models/statutory_takeaway.dart';
+import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 import 'firebase_bootstrap.dart';
 import 'prompt_backend_service.dart';
@@ -498,6 +499,7 @@ class ChatHistoryService {
 
   final Map<String, _UserChatCache> _memoryCache = <String, _UserChatCache>{};
   final Map<String, String> _languageCache = <String, String>{};
+  final Set<String> _pendingLocalThreadIds = <String>{};
 
   ChatHistoryService({
     this._firestoreOverride,
@@ -511,6 +513,92 @@ class ChatHistoryService {
     this._backendConnectTimeout = defaultBackendConnectTimeout,
   }) : _explicitBackendBaseUrl = backendBaseUrl,
        _localStore = localStore ?? ResilientSecureStorage();
+
+  /// True when live SSE streaming from `/api/v1/chat/stream` is available
+  /// (i.e. not in local-fallback or custom `queryResponder` test mode).
+  bool get canStreamFromBackend {
+    final baseUrl = _backendBaseUrl?.trim();
+    return !_forceLocalFallback &&
+        _queryResponder == null &&
+        _httpClientFactory == null &&
+        baseUrl != null &&
+        baseUrl.isNotEmpty;
+  }
+
+  /// Streams grounded SSE events (`meta`, `thinking`, `nkp`, `token`, `done`)
+  /// from FastAPI `/api/v1/chat/stream`, retrying once after
+  /// [BackendDiscovery.refresh] if connecting to the cached URL fails before
+  /// emitting any event.
+  Stream<PromptStreamEvent> streamBackendChat({
+    required String query,
+    required List<ChatMessage> history,
+    required String language,
+  }) async* {
+    final baseUrl = _backendBaseUrl?.trim();
+    if (_forceLocalFallback || baseUrl == null || baseUrl.isEmpty) {
+      throw LegalBackendUnavailableException(
+        normalizeLanguageCode(language) == 'NP'
+            ? 'वाकिल कानुनी सेवासँग सम्पर्क हुन सकेन।'
+            : 'Unable to reach the Wakil legal backend.',
+      );
+    }
+    final payload = <String, dynamic>{
+      'query': query,
+      'history': history
+          .map(
+            (msg) => <String, String>{
+              'role': msg.sender == 'ASSISTANT' ? 'assistant' : 'user',
+              'content': msg.content,
+            },
+          )
+          .toList(),
+      'language': normalizeLanguageCode(language),
+      'use_rag': true,
+      'web_search': 'auto',
+      if (activeMemoryUserId != null && activeMemoryUserId!.trim().isNotEmpty)
+        'user_id': activeMemoryUserId!.trim(),
+      if (activeMemoryChatId != null && activeMemoryChatId!.trim().isNotEmpty)
+        'chat_id': activeMemoryChatId!.trim(),
+      if (activeTemporaryChat) 'temporary_chat': true,
+      if (pendingAttachments.isNotEmpty) 'attachments': pendingAttachments,
+    };
+
+    var emittedAny = false;
+    try {
+      await for (final event in PromptBackendService.streamSseChat(
+        baseUrl: baseUrl,
+        payload: payload,
+        connectTimeout: _backendConnectTimeout,
+        requestTimeout: _backendRequestTimeout,
+        onMemoryEvents: onMemoryEvents,
+      )) {
+        emittedAny = true;
+        yield event;
+      }
+      return;
+    } catch (error) {
+      if (emittedAny || _explicitBackendBaseUrl?.trim().isNotEmpty == true) {
+        rethrow;
+      }
+      debugPrint(
+        'Wakil ChatHistoryService stream failed at $baseUrl ($error); '
+        'refreshing discovery…',
+      );
+      final refreshed = await BackendDiscovery.refresh();
+      if (refreshed == null || refreshed == baseUrl) {
+        rethrow;
+      }
+      await for (final event in PromptBackendService.streamSseChat(
+        baseUrl: refreshed,
+        payload: payload,
+        connectTimeout: _backendConnectTimeout,
+        requestTimeout: _backendRequestTimeout,
+        onMemoryEvents: onMemoryEvents,
+      )) {
+        yield event;
+      }
+    }
+  }
 
   /// Effective backend URL: explicit override, otherwise the runtime-discovered
   /// endpoint (null in force-local-fallback/test mode).
@@ -824,7 +912,14 @@ class ChatHistoryService {
         }
 
         if (remoteThreads.isNotEmpty || snapshot.docs.isEmpty) {
-          final sortedRemote = _sortThreads(remoteThreads);
+          final remoteIds = remoteThreads.map((t) => t.id).toSet();
+          final pendingLocal = cache.threads.where(
+            (t) => _pendingLocalThreadIds.contains(t.id) && !remoteIds.contains(t.id),
+          );
+          final sortedRemote = _sortThreads(<ChatThread>[
+            ...pendingLocal,
+            ...remoteThreads,
+          ]);
           final nextMessages = Map<String, List<ChatMessage>>.from(
             cache.messagesByThread,
           );
@@ -1222,6 +1317,14 @@ class ChatHistoryService {
     String userMessage, {
     String? assistantResponse,
     List<String>? citations,
+    List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
+    String thinking = '',
+    List<String> toolSteps = const <String>[],
+    bool usedRag = false,
+    bool usedNkp = false,
+    List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
     String sender = 'USER',
     String language = 'EN',
   }) async {
@@ -1270,20 +1373,38 @@ class ChatHistoryService {
       String language,
       List<StatutoryTakeaway> takeaways,
       List<StatuteCitationDetail> citationDetails,
+      String thinking,
+      List<String> toolSteps,
+      bool usedRag,
+      bool usedNkp,
+      List<NkpPrecedentItem> nkpPrecedents,
     })
     reply;
     if (assistantResponse != null && assistantResponse.trim().isNotEmpty) {
       final cleanAnswer = assistantResponse.trim();
       final cleanCitations = clampCitations(citations);
+      final hasCanvasTag =
+          cleanAnswer.toLowerCase().contains('<canvas-doc') ||
+          cleanAnswer.toLowerCase().contains('</canvas-doc');
+      final resolvedTakeaways = hasCanvasTag
+          ? const <StatutoryTakeaway>[]
+          : (takeaways != null && takeaways.isNotEmpty
+                ? takeaways
+                : StatutoryTakeawayParser.parse(
+                    cleanAnswer,
+                    citations: cleanCitations,
+                  ));
       reply = (
         answer: cleanAnswer,
         citations: cleanCitations,
         language: normalizedLang,
-        takeaways: StatutoryTakeawayParser.parse(
-          cleanAnswer,
-          citations: cleanCitations,
-        ),
-        citationDetails: const <StatuteCitationDetail>[],
+        takeaways: resolvedTakeaways,
+        citationDetails: citationDetails,
+        thinking: thinking.trim(),
+        toolSteps: toolSteps,
+        usedRag: usedRag && cleanCitations.isNotEmpty,
+        usedNkp: usedNkp && nkpPrecedents.isNotEmpty,
+        nkpPrecedents: nkpPrecedents,
       );
     } else {
       reply = await _generateAssistantReply(
@@ -1372,6 +1493,11 @@ class ChatHistoryService {
       createdAt: assistantCreatedAt,
       takeaways: hydratedTakeaways,
       citationDetails: reply.citationDetails,
+      thinking: reply.thinking,
+      toolSteps: reply.toolSteps,
+      usedRag: reply.usedRag,
+      usedNkp: reply.usedNkp,
+      nkpPrecedents: reply.nkpPrecedents,
     );
 
     if (chatDocRef != null) {
@@ -1436,12 +1562,81 @@ class ChatHistoryService {
       safeUid,
       _UserChatCache(threads: updatedThreads, messagesByThread: nextMessages),
     );
+    _pendingLocalThreadIds.remove(safeChatId);
 
     return ChatTurnResult(
       thread: updatedThread,
       userMessage: userMsgObj,
       assistantMessage: assistantMsgObj,
     );
+  }
+
+  /// Generates a stable unique chat thread identifier for instant optimistic
+  /// creation before the first backend reply completes.
+  String generateChatId() => _generateId('chat');
+
+  /// Immediately ensures [threadId] exists in the local encrypted cache so a
+  /// newly submitted conversation appears in Recent right away (title starts
+  /// as the user's prompt and can be renamed or refined later).
+  Future<ChatThread> ensureThread(
+    String userId, {
+    required String threadId,
+    required String initialTitle,
+    String lastMessage = '',
+    String language = 'EN',
+  }) async {
+    final safeUid = sanitizeId(userId);
+    final safeChatId = sanitizeId(threadId, fallback: _generateId('chat'));
+    final normalizedLang = normalizeLanguageCode(language);
+    final cache = await _readCache(safeUid);
+    for (final existing in cache.threads) {
+      if (existing.id == safeChatId) {
+        return existing;
+      }
+    }
+    final now = DateTime.now().toUtc();
+    final thread = ChatThread(
+      id: safeChatId,
+      userId: safeUid,
+      title: clampTitle(initialTitle, language: normalizedLang),
+      lastMessage: clampLastMessage(lastMessage),
+      pinned: false,
+      language: normalizedLang,
+      createdAt: now,
+      updatedAt: now,
+    );
+    _pendingLocalThreadIds.add(safeChatId);
+    final updatedThreads = <ChatThread>[
+      thread,
+      ...cache.threads.where((t) => t.id != safeChatId),
+    ];
+    await _writeCache(
+      safeUid,
+      _UserChatCache(
+        threads: updatedThreads,
+        messagesByThread: Map<String, List<ChatMessage>>.from(
+          cache.messagesByThread,
+        ),
+      ),
+    );
+    final firestore = _liveFirestore;
+    if (firestore != null) {
+      unawaited(
+        firestore
+            .collection('users')
+            .doc(safeUid)
+            .collection('chats')
+            .doc(safeChatId)
+            .set(thread.toFirestoreCreate())
+            .timeout(_operationTimeout)
+            .then((_) => _pendingLocalThreadIds.remove(safeChatId))
+            .catchError((Object error) {
+              debugPrint('Wakil ensureThread parent warning: $error');
+              return false;
+            }),
+      );
+    }
+    return thread;
   }
 
   /// Toggles the `pinned` status of [threadId] for [userId].
@@ -1716,11 +1911,16 @@ class ChatHistoryService {
 
   Future<
     ({
-    String answer,
-    List<String> citations,
-    String language,
-    List<StatutoryTakeaway> takeaways,
+      String answer,
+      List<String> citations,
+      String language,
+      List<StatutoryTakeaway> takeaways,
       List<StatuteCitationDetail> citationDetails,
+      String thinking,
+      List<String> toolSteps,
+      bool usedRag,
+      bool usedNkp,
+      List<NkpPrecedentItem> nkpPrecedents,
     })
   >
   _generateAssistantReply({
@@ -1749,6 +1949,11 @@ class ChatHistoryService {
               citations: cleanCitations,
             ),
             citationDetails: const <StatuteCitationDetail>[],
+            thinking: '',
+            toolSteps: const <String>[],
+            usedRag: false,
+            usedNkp: false,
+            nkpPrecedents: const <NkpPrecedentItem>[],
           );
         }
       } catch (error) {
@@ -1800,11 +2005,16 @@ class ChatHistoryService {
 
   Future<
     ({
-    String answer,
-    List<String> citations,
-    String language,
-    List<StatutoryTakeaway> takeaways,
+      String answer,
+      List<String> citations,
+      String language,
+      List<StatutoryTakeaway> takeaways,
       List<StatuteCitationDetail> citationDetails,
+      String thinking,
+      List<String> toolSteps,
+      bool usedRag,
+      bool usedNkp,
+      List<NkpPrecedentItem> nkpPrecedents,
     })?
   >
   _callBackendChat({
@@ -1829,6 +2039,7 @@ class ChatHistoryService {
           .postUrl(uri)
           .timeout(_backendConnectTimeout);
       request.headers.contentType = ContentType.json;
+      await BackendAuthHeaders.applyTo(request.headers);
       final historyPayload = history
           .map(
             (msg) => <String, String>{
@@ -1949,12 +2160,21 @@ class ChatHistoryService {
         );
       }
 
+      final parsedNkp = parseNkpPrecedents(decoded['nkp_precedents']);
+      final parsedSteps = (decoded['tool_steps'] is List)
+          ? (decoded['tool_steps'] as List).map((e) => e.toString()).toList()
+          : const <String>[];
       return (
         answer: resolvedAnswer,
         citations: clampedCitations,
         language: responseLang,
         takeaways: resolvedTakeaways,
         citationDetails: parseStatuteCitationDetails(citationsRaw),
+        thinking: ((decoded['thinking'] as String?) ?? '').trim(),
+        toolSteps: parsedSteps,
+        usedRag: decoded['used_rag'] == true && clampedCitations.isNotEmpty,
+        usedNkp: decoded['used_nkp'] == true && parsedNkp.isNotEmpty,
+        nkpPrecedents: parsedNkp,
       );
     } catch (error) {
       debugPrint(
