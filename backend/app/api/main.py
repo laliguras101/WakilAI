@@ -12,6 +12,7 @@ from app.api.dependencies import get_pipeline
 from app.api.routes_chat import router as chat_router
 from app.api.routes_dictation import router as dictation_router
 from app.api.routes_ingest import router as ingest_router
+from app.api.routes_live import router as live_router
 from app.api.routes_models import router as models_router
 from app.api.routes_openai import router as openai_router
 from app.api.routes_rag import router as rag_router
@@ -96,6 +97,8 @@ def create_app(
     fastapi_app.include_router(dictation_router, dependencies=auth_deps)
     fastapi_app.include_router(models_router, dependencies=auth_deps)
     fastapi_app.include_router(openai_router, dependencies=auth_deps)
+    # WebSocket route performs its own optional Firebase check inside the handler.
+    fastapi_app.include_router(live_router)
 
     return fastapi_app
 
