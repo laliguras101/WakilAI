@@ -19,6 +19,11 @@ TOOL_SEARCH_LAW = "search_nepal_law"
 TOOL_SEARCH_WEB = "search_web"
 TOOL_MEMORY = "memory"
 TOOL_SESSION_SEARCH = "session_search"
+TOOL_CALCULATOR = "nepal_legal_calculator"
+TOOL_NKP_RESEARCH = "search_nkp_precedents"
+TOOL_GLOSSARY = "lookup_legal_glossary"
+TOOL_COMPANY_CHECK = "validate_company_registration"
+TOOL_CASE_TRACKER = "manage_cases"
 
 _CATEGORY_VALUES = [c.value for c in CategoryEnum]
 
@@ -115,6 +120,102 @@ _SESSION_SEARCH_PARAMETERS: dict[str, Any] = {
     "required": ["query"],
 }
 
+_CALCULATOR_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "operation": {
+            "type": "string",
+            "enum": [
+                "court_fee",
+                "land_area",
+                "amount_in_words",
+                "date_convert",
+                "myad_deadline",
+                "days_between",
+            ],
+            "description": "Exact deterministic Nepal legal calculation or conversion to run.",
+        },
+        "claim_amount": {"type": "number", "description": "NPR claim valuation (bigo) for court_fee or amount_in_words."},
+        "mode": {"type": "string", "enum": ["plaint", "appeal", "review", "fixed"], "description": "Court fee mode."},
+        "fixed_category": {"type": "string", "description": "Optional fixed-fee category (e.g. writ, habeas corpus, partition)."},
+        "ropani": {"type": "number"},
+        "aana": {"type": "number"},
+        "paisa": {"type": "number"},
+        "daam": {"type": "number"},
+        "bigha": {"type": "number"},
+        "kattha": {"type": "number"},
+        "dhur": {"type": "number"},
+        "sq_ft": {"type": "number"},
+        "sq_m": {"type": "number"},
+        "date_str": {"type": "string", "description": "Date in YYYY-MM-DD (BS or AD) for date_convert."},
+        "start_date": {"type": "string", "description": "Start date YYYY-MM-DD for myad_deadline or days_between."},
+        "end_date": {"type": "string", "description": "End date YYYY-MM-DD for days_between."},
+        "days": {"type": "integer", "description": "Number of statutory days to add for myad_deadline (e.g. 15, 21, 35, 70)."},
+        "source_calendar": {"type": "string", "enum": ["auto", "bs", "ad"]},
+    },
+    "required": ["operation"],
+}
+
+_NKP_RESEARCH_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "description": "Topic, keywords, or decision number (e.g. '11383' or 'cheque bounce')."},
+        "decision_no": {"type": "string", "description": "Optional single NKP decision number (नि.नं.) lookup."},
+        "compare_ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Optional pair of NKP decision numbers to compare side by side (e.g. ['11383', '11430']).",
+        },
+        "limit": {"type": "integer", "description": "Max decisions to return (1-8). Default 4."},
+    },
+}
+
+_GLOSSARY_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "query": {"type": "string", "description": "Nepali, English, or Romanized legal term (e.g. 'खिचोला', 'firadpatra', 'certiorari')."},
+        "limit": {"type": "integer", "description": "Max glossary matches (1-10). Default 5."},
+    },
+    "required": ["query"],
+}
+
+_COMPANY_CHECK_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "company_name": {"type": "string"},
+        "shareholders_count": {"type": "integer"},
+        "directors_count": {"type": "integer"},
+        "authorized_capital_npr": {"type": "number"},
+        "issued_capital_npr": {"type": "number"},
+        "paid_up_capital_npr": {"type": "number"},
+        "share_par_value_npr": {"type": "number"},
+        "objectives": {"type": "string"},
+    },
+}
+
+_CASE_TRACKER_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": ["add_case", "list_cases", "today", "log_outcome", "update_status", "delete_case", "check_peshi"],
+        },
+        "case_ref": {"type": "string", "description": "Case ID, case number (मुद्दा नं.), or title match."},
+        "title": {"type": "string", "description": "Short case title for add_case."},
+        "case_no": {"type": "string", "description": "Court case number (मुद्दा नं.)."},
+        "court": {"type": "string", "description": "Court name (e.g. Kathmandu District Court)."},
+        "parties": {"type": "string"},
+        "case_type": {"type": "string"},
+        "next_date": {"type": "string", "description": "Next peshi/tarekh/myad date (YYYY-MM-DD BS or AD)."},
+        "date_kind": {"type": "string", "enum": ["peshi", "tarekh", "myad"]},
+        "outcome": {"type": "string", "description": "Hearing outcome for log_outcome."},
+        "new_next_date": {"type": "string", "description": "Rescheduled next date for log_outcome."},
+        "status": {"type": "string", "enum": ["active", "pending", "closed"]},
+        "notes": {"type": "string"},
+    },
+    "required": ["action"],
+}
+
 
 def gemini_function_declarations(
     *,
@@ -151,6 +252,63 @@ def gemini_function_declarations(
                     "`search_nepal_law` FIRST instead of `search_web`."
                 ),
                 "parameters": copy.deepcopy(_SEARCH_WEB_PARAMETERS),
+            }
+        )
+    if include_rag:
+        declarations.append(
+            {
+                "name": TOOL_NKP_RESEARCH,
+                "description": (
+                    "Search Wakil's structured NKP Supreme Court precedent store (1,074+ real "
+                    "decisions spanning BS 2028–2082, plus live nkp.gov.np fallback), look up a "
+                    "specific decision number (नि.नं.), or compare two NKP precedents side by side."
+                ),
+                "parameters": copy.deepcopy(_NKP_RESEARCH_PARAMETERS),
+            }
+        )
+    declarations.append(
+        {
+            "name": TOOL_CALCULATOR,
+            "description": (
+                "Exact deterministic Nepal legal calculator and converter: court fee slabs "
+                "(CPC 2074 Sec. 69/70/73/74), Hill/Terai/sq ft/sq m land area conversion, "
+                "bilingual Nepali & English amount-in-words, BS <-> AD date conversion, "
+                "myad deadline calculation, and days between dates. Always use this instead "
+                "of doing legal arithmetic or calendar conversion in your head."
+            ),
+            "parameters": copy.deepcopy(_CALCULATOR_PARAMETERS),
+        }
+    )
+    declarations.append(
+        {
+            "name": TOOL_GLOSSARY,
+            "description": (
+                "Look up official Nepali/English/Romanized legal terms (e.g. फिरादपत्र, खिचोला, "
+                "तमसुक, उत्प्रेषण, हदम्याद, बिगो) for definitions, translation, and exam study."
+            ),
+            "parameters": copy.deepcopy(_GLOSSARY_PARAMETERS),
+        }
+    )
+    declarations.append(
+        {
+            "name": TOOL_COMPANY_CHECK,
+            "description": (
+                "Validate Private Limited company setup under Companies Act 2063 (shareholder/director "
+                "limits, capital hierarchy, share math, Sec. 12 restrictions, and OCR fee estimate) "
+                "before drafting MOA/AOA."
+            ),
+            "parameters": copy.deepcopy(_COMPANY_CHECK_PARAMETERS),
+        }
+    )
+    if include_memory:
+        declarations.append(
+            {
+                "name": TOOL_CASE_TRACKER,
+                "description": (
+                    "Manage the user's own court cases, hearing dates (peshi/tarekh), deadlines (myad), "
+                    "and hearing outcomes with reschedule history."
+                ),
+                "parameters": copy.deepcopy(_CASE_TRACKER_PARAMETERS),
             }
         )
     if include_memory:
@@ -228,6 +386,7 @@ class ToolRunState:
     calls: list[dict[str, Any]] = field(default_factory=list)
     tool_steps: list[str] = field(default_factory=list)
     memory_events: list[dict[str, Any]] = field(default_factory=list)
+    tool_evidence: list[str] = field(default_factory=list)
 
     def add_step(self, label: str) -> None:
         clean = (label or "").strip()
