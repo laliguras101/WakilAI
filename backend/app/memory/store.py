@@ -678,6 +678,42 @@ class HermesMemoryStore:
             for r in rows
         ]
 
+    def get_recent_turns(
+        self,
+        user_id: str,
+        chat_id: str,
+        *,
+        limit: int = 30,
+    ) -> list[dict[str, str]]:
+        """Return the latest non-temporary turns for a single `chat_id` in chronological order."""
+        uid = _sanitize_user_id(user_id)
+        cid = str(chat_id or "").strip()[:128]
+        if not cid:
+            return []
+        safe_limit = max(1, min(60, int(limit)))
+        with self._lock:
+            try:
+                rows = self._conn.execute(
+                    """
+                    SELECT role, content
+                    FROM memory_sessions_fts
+                    WHERE user_id = ? AND chat_id = ?
+                    ORDER BY rowid DESC
+                    LIMIT ?
+                    """,
+                    (uid, cid, safe_limit),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return []
+        turns: list[dict[str, str]] = []
+        for r in reversed(rows):
+            text = str(r["content"] or "").strip()
+            if not text:
+                continue
+            role = "assistant" if str(r["role"] or "").lower() == "assistant" else "user"
+            turns.append({"role": role, "text": text})
+        return turns
+
     # ------------------------------------------------------------------
     # Personalized Suggested Topics (zero static hardcoded junk when learned)
     # ------------------------------------------------------------------
