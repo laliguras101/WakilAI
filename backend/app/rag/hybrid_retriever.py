@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, Sequence
@@ -17,6 +18,7 @@ from app.rag.query_enhancer import (
     detect_query_concepts,
     rerank_score,
 )
+from app.rag.reranker import LocalCrossEncoderReranker
 from app.rag.tokenizer import (
     expand_query_tokens,
     extract_section_numbers,
@@ -106,12 +108,18 @@ class HybridRetriever:
         self.settings.ensure_data_dirs()
 
         self.embedding_provider = embedding_provider or create_embedding_provider(self.settings)
+        qdrant_provider_tag = self.settings.qdrant_provider_tag or self.embedding_provider.provider_name
         self.qdrant_store = qdrant_store or QdrantVectorStore(
             self.settings,
-            embedding_provider=self.embedding_provider.provider_name,
+            embedding_provider=qdrant_provider_tag,
             dimension=self.embedding_provider.dimension,
         )
         self.bm25_store = bm25_store or BM25Store(self.settings)
+        self.cross_encoder = (
+            LocalCrossEncoderReranker(model_name=self.settings.reranker_model)
+            if self.settings.reranker_enabled
+            else None
+        )
 
         self.rrf_k = int(rrf_k)
         self.dense_weight = float(dense_weight)
@@ -264,6 +272,27 @@ class HybridRetriever:
             ),
             reverse=True,
         )
+
+        # Optional local GPU multilingual cross-encoder reranking on the top-N candidates.
+        if self.cross_encoder is not None and ranked:
+            top_n = min(len(ranked), max(limit * 3, self.settings.reranker_top_n))
+            head = ranked[:top_n]
+            tail = ranked[top_n:]
+            neural_scores = await asyncio.to_thread(
+                self.cross_encoder.score_pairs,
+                query,
+                [item["payload"] for item in head],
+            )
+            if neural_scores is not None and len(neural_scores) == len(head):
+                max_rrf = max((item["rrf"] for item in head), default=1.0) or 1.0
+                for item, prob in zip(head, neural_scores):
+                    norm_rrf = max(0.0, min(1.0, item["rrf"] / max_rrf))
+                    exact_bonus = 0.14 if "section_exact" in item["sources"] else 0.0
+                    item["rrf"] = (0.72 * prob) + (0.28 * norm_rrf) + exact_bonus
+                    if "neural_reranked" not in item["sources"]:
+                        item["sources"].append("neural_reranked")
+                head.sort(key=lambda item: item["rrf"], reverse=True)
+                ranked = head + tail
 
         # Deduplicate near-identical text and diversify across distinct (doc_id, section_num)
         # on the first pass so multi-chunk sections don't crowd out other relevant sections.

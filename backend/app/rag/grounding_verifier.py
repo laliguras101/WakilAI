@@ -138,6 +138,7 @@ def _extract_source_blob(
     citations: Sequence[Any],
     web_results: Sequence[Any] = (),
     nkp_precedents: Sequence[Mapping[str, Any]] = (),
+    tool_evidence: Sequence[str] = (),
 ) -> str:
     parts: list[str] = []
     for c in citations:
@@ -164,7 +165,98 @@ def _extract_source_blob(
         parts.append(str(p.get("decision_id") or ""))
         parts.append(str(p.get("title") or ""))
         parts.append(str(p.get("snippet") or ""))
+    for ev in tool_evidence:
+        parts.append(str(ev or ""))
     return _norm_digits(" \n ".join(parts)).lower()
+
+
+_FOREIGN_LEAK_RE = re.compile(
+    r"\b(?:california\s+civil\s+code|indian\s+penal\s+code|bharatiya\s+nyaya\s+sanhita|"
+    r"u\.?s\.?\s+code|uk\s+(?:housing|tenancy|employment)\s+act|gdpr\s+article)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?।])\s+|\n+")
+_CITATION_TAG_RE = re.compile(r"\[[^\]]{3,120}\]")
+_CLAIM_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "that", "this", "with", "from", "under", "into", "their",
+        "have", "has", "been", "were", "was", "are", "not", "but", "can", "may", "must",
+        "shall", "will", "would", "could", "should", "also", "such", "when", "where",
+        "which", "what", "who", "whom", "than", "then", "only", "both", "each", "more",
+        "less", "most", "very", "here", "there", "over", "upon", "about", "after",
+        "before", "during", "within", "without", "through", "because", "while",
+        "however", "therefore", "general", "legal", "information", "formal", "advice",
+        "nepal", "nepalese", "nepali", "law", "laws", "act", "code", "section", "article",
+        "sec", "art", "clause", "rule", "rules", "person", "any", "all", "other", "case",
+        "र", "वा", "छ", "छन्", "हुन्छ", "गर्न", "गरिएको", "अनुसार", "बमोजिम", "तथा", "पनि", "नेपाल", "कानुन", "कानून", "ऐन", "धारा", "दफा",
+    }
+)
+
+
+def _content_tokens(text: str) -> set[str]:
+    norm = _norm_digits((text or "").lower())
+    toks = re.findall(r"[a-z]{3,}|[\u0900-\u097F]{2,}", norm)
+    return {t for t in toks if t not in _CLAIM_STOPWORDS}
+
+
+def _compute_semantic_support(
+    clean_answer: str,
+    source_blob: str,
+) -> tuple[float, list[str]]:
+    """Lightweight deterministic sentence-level entailment/support check.
+
+    Flags declarative cited sentences whose substantive content tokens have very
+    low overlap with retrieved sources (e.g. a hallucinated condition or scope
+    attached to a real section number).
+    """
+    src_tokens = _content_tokens(source_blob)
+    if not src_tokens:
+        return 1.0, []
+    checked = 0
+    supported = 0
+    unsupported: list[str] = []
+    for raw_sent in _SENTENCE_SPLIT_RE.split(clean_answer):
+        sent = raw_sent.strip()
+        if len(sent) < 35:
+            continue
+        low = sent.lower()
+        if "general legal information" in low or "सामान्य कानूनी जानकारी" in sent:
+            continue
+        has_inline_cite = bool(_CITATION_TAG_RE.search(sent))
+        # Focus strict sentence-support scoring on sentences making legal assertions or carrying inline citations.
+        if not has_inline_cite and not re.search(
+            r"\b(?:must|shall|required|prohibited|punishable|entitled|liable|fine|imprisonment|days?|months?|years?)\b",
+            low,
+        ):
+            continue
+        stripped = _CITATION_TAG_RE.sub("", sent)
+        toks = _content_tokens(stripped)
+        if len(toks) < 4:
+            continue
+        checked += 1
+        hits = len(toks & src_tokens)
+        ratio = hits / len(toks)
+        # Bilingual answers (English prose grounded in Nepali statutes) may have lower direct ASCII overlap;
+        # treat sentences with >=25% overlap OR >=3 matched domain tokens OR an explicit citation + numeric hit as supported.
+        num_hits = bool(
+            re.search(r"\b\d{1,4}\b", stripped)
+            and any(
+                re.search(rf"(?<!\d){re.escape(n)}(?!\d)", source_blob)
+                for n in re.findall(r"\b\d{1,4}\b", stripped)[:3]
+            )
+        )
+        if ratio >= 0.25 or hits >= 3 or (has_inline_cite and num_hits):
+            supported += 1
+        elif re.search(r"\b(?:11\d{3}|10\d{3}|9\d{3}|8\d{3})\b", stripped) and any(
+            d in source_blob for d in re.findall(r"\b\d{4,5}\b", stripped)
+        ):
+            # Cross-lingual NKP precedent references (EN analysis of Nepali judgment snippet).
+            supported += 1
+        else:
+            unsupported.append(re.sub(r"\s+", " ", stripped)[:160])
+    if checked == 0:
+        return 1.0, []
+    return round(supported / checked, 4), unsupported[:8]
 
 
 def verify_answer_grounding(
@@ -173,19 +265,24 @@ def verify_answer_grounding(
     citations: Sequence[Any] = (),
     web_results: Sequence[Any] = (),
     nkp_precedents: Sequence[Mapping[str, Any]] = (),
+    tool_evidence: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """Verify specific cited section numbers, durations, and monetary figures against sources."""
+    """Verify cited section numbers, durations, NPR figures, and sentence-level support against sources."""
     clean_answer = _norm_digits(answer or "")
-    has_sources = bool(citations or web_results or nkp_precedents)
+    has_sources = bool(citations or web_results or nkp_precedents or tool_evidence)
+    foreign_leaks = sorted({m.group(0) for m in _FOREIGN_LEAK_RE.finditer(clean_answer)})
     if not clean_answer.strip() or not has_sources:
         return {
             "status": "ungrounded",
             "grounding_score": 0.0,
+            "semantic_support_score": 0.0,
             "verified_claims": [],
             "unverified_claims": [],
+            "unsupported_sentences": [],
+            "foreign_law_warnings": foreign_leaks,
         }
 
-    source_blob = _extract_source_blob(citations, web_results, nkp_precedents)
+    source_blob = _extract_source_blob(citations, web_results, nkp_precedents, tool_evidence)
     source_word_nums = _extract_word_numbers(source_blob)
     verified: list[str] = []
     unverified: list[str] = []
@@ -236,17 +333,23 @@ def verify_answer_grounding(
         else:
             unverified.append(label)
 
+    semantic_score, unsupported_sentences = _compute_semantic_support(
+        clean_answer, source_blob
+    )
     total = len(verified) + len(unverified)
     if total == 0:
         # No numeric/section assertions extracted; sources were still attached.
         return {
-            "status": "verified",
+            "status": "verified" if not foreign_leaks else "partial",
             "grounding_score": 1.0,
+            "semantic_support_score": semantic_score,
             "verified_claims": [],
             "unverified_claims": [],
+            "unsupported_sentences": unsupported_sentences,
+            "foreign_law_warnings": foreign_leaks,
         }
     score = round(len(verified) / total, 4)
-    if not unverified:
+    if not unverified and not foreign_leaks:
         status = "verified"
     elif score >= 0.5:
         status = "partial"
@@ -255,6 +358,9 @@ def verify_answer_grounding(
     return {
         "status": status,
         "grounding_score": score,
+        "semantic_support_score": semantic_score,
         "verified_claims": verified[:25],
         "unverified_claims": unverified[:25],
+        "unsupported_sentences": unsupported_sentences,
+        "foreign_law_warnings": foreign_leaks,
     }

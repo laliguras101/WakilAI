@@ -43,6 +43,7 @@ class Settings(BaseSettings):
 
     # API Keys & External Endpoints
     gemini_api_key: Optional[str] = None
+    gemini_api_keys: Optional[str] = None
     kilocode_api_key: Optional[str] = None
     openai_api_key: Optional[str] = None
     openai_base_url: Optional[str] = None
@@ -60,6 +61,7 @@ class Settings(BaseSettings):
     qdrant_url: Optional[str] = None
     qdrant_api_key: Optional[str] = None
     qdrant_collection_prefix: str = "wakil_nepal_laws"
+    qdrant_provider_tag: Optional[str] = None
     qdrant_path: Path = Field(default_factory=lambda: DATA_DIR / "qdrant")
     bm25_path: Path = Field(default_factory=lambda: DATA_DIR / "bm25_index.json")
     manifest_path: Path = Field(default_factory=lambda: DATA_DIR / "corpus_manifest.json")
@@ -69,21 +71,26 @@ class Settings(BaseSettings):
     embedding_provider: Literal[
         "auto",
         "gemini",
+        "torch_local",
         "fastembed",
         "openai",
         "openai_compatible",
         "hashed_tfidf",
     ] = "auto"
     embedding_model: str = "gemini-embedding-001"
+    torch_embedding_model: str = "Qwen/Qwen3-Embedding-0.6B"
     embedding_dim: int = Field(default=768, ge=64, le=4096)
     fastembed_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     openai_embedding_model: str = "text-embedding-3-small"
+    reranker_enabled: bool = False
+    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    reranker_top_n: int = Field(default=24, ge=6, le=64)
 
     # LLM Gateway Configuration
     default_llm_provider: Literal["auto", "kilo", "gemini", "openai_compatible"] = "auto"
     kilo_base_url: str = "https://api.kilo.ai/api/gateway"
     default_kilo_model: str = "kilo-auto/free"
-    default_gemini_model: str = "gemini-2.5-flash"
+    default_gemini_model: str = "gemini-4-helium"
     gemini_live_model: str = "gemini-4-live"
     gemini_live_voice: str = "Aoede"
     default_openai_model: str = "gpt-4o-mini"
@@ -106,6 +113,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "gemini_api_key",
+        "gemini_api_keys",
         "kilocode_api_key",
         "openai_api_key",
         "openai_base_url",
@@ -159,6 +167,22 @@ class Settings(BaseSettings):
     def data_dir(self) -> Path:
         """Absolute path to the default `backend/data/` directory."""
         return DATA_DIR
+
+    def gemini_api_key_pool(self) -> list[str]:
+        """Return deduplicated Gemini API keys from `GEMINI_API_KEYS` and `GEMINI_API_KEY`."""
+        import re as _re
+
+        keys: list[str] = []
+        raw_pool = (self.gemini_api_keys or os.environ.get("GEMINI_API_KEYS") or "").strip()
+        if raw_pool:
+            for item in _re.split(r"[\s,;]+", raw_pool):
+                clean = item.strip()
+                if clean and clean not in keys:
+                    keys.append(clean)
+        primary = (self.gemini_api_key or "").strip()
+        if primary and primary not in keys:
+            keys.append(primary)
+        return keys
 
     def ensure_data_dirs(self) -> None:
         """Create local storage directories required by Qdrant, BM25, and manifest."""

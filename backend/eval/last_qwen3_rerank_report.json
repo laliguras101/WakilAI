@@ -1,0 +1,11 @@
+{
+  "config": "Qwen/Qwen3-Embedding-0.6B + bge-reranker-v2-m3",
+  "n": 95,
+  "act_recall_at_k": "95/95 (100.00%)",
+  "act_top1": "89/95 (93.68%)",
+  "strict_section_recall_at_k": "95/95 (100.00%)",
+  "strict_section_top1": "95/95 (100.00%)",
+  "mrr": 0.9684,
+  "avg_ms": 1671.9,
+  "misses": []
+}

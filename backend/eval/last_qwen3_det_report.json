@@ -1,0 +1,11 @@
+{
+  "config": "Qwen/Qwen3-Embedding-0.6B + deterministic",
+  "n": 95,
+  "act_recall_at_k": "95/95 (100.00%)",
+  "act_top1": "93/95 (97.89%)",
+  "strict_section_recall_at_k": "95/95 (100.00%)",
+  "strict_section_top1": "93/95 (97.89%)",
+  "mrr": 0.9811,
+  "avg_ms": 1437.2,
+  "misses": []
+}

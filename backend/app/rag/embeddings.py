@@ -98,6 +98,9 @@ class EmbeddingProvider:
         self.is_fallback = False
         self.status_note = ""
         self._fastembed_instance: Any = None
+        self._torch_model: Any = None
+        self._torch_tokenizer: Any = None
+        self._torch_device: str = "cpu"
         self._gemini_client: Any = None
         self._dimension_confirmed = False
 
@@ -109,6 +112,11 @@ class EmbeddingProvider:
             self.dimension = int(dimension or self.settings.embedding_dim)
             self._dimension_confirmed = True
             self.status_note = "Google Gemini embeddings active"
+        elif resolved == "torch_local":
+            self.model_name = model_name or self.settings.torch_embedding_model
+            self.dimension = int(dimension or self.settings.embedding_dim or 1024)
+            self._dimension_confirmed = dimension is not None
+            self.status_note = "Local GPU PyTorch multilingual embeddings active"
         elif resolved == "fastembed":
             self.model_name = model_name or self.settings.fastembed_model
             self.dimension = int(dimension or _resolve_fastembed_dim(self.model_name, 384))
@@ -139,6 +147,14 @@ class EmbeddingProvider:
         if requested != "auto":
             if requested == "gemini" and not self.settings.gemini_api_key:
                 raise ValueError("EMBEDDING_PROVIDER='gemini' requires GEMINI_API_KEY.")
+            if requested == "torch_local":
+                try:
+                    import torch  # noqa: F401
+                    import transformers  # noqa: F401
+                except ImportError as exc:
+                    raise ValueError(
+                        "EMBEDDING_PROVIDER='torch_local' requires torch and transformers."
+                    ) from exc
             if requested == "fastembed" and not _is_fastembed_available():
                 raise ValueError("EMBEDDING_PROVIDER='fastembed' requested, but fastembed is not installed.")
             if requested == "openai_compatible" and not (
@@ -164,6 +180,102 @@ class EmbeddingProvider:
 
             self._gemini_client = genai.Client(api_key=self.settings.gemini_api_key)
         return self._gemini_client
+
+    def _torch_pooling_and_format(self) -> tuple[str, str]:
+        low = (self.model_name or "").lower()
+        if "qwen3" in low and "embedding" in low:
+            return "last_token", "qwen3"
+        if "e5" in low:
+            return "mean", "e5"
+        if "bge-m3" in low or "bge-" in low:
+            return "cls", "plain"
+        return "mean", "plain"
+
+    def _get_torch_components(self) -> tuple[Any, Any, str]:
+        if self._torch_model is None or self._torch_tokenizer is None:
+            import torch
+            from transformers import AutoModel, AutoTokenizer
+
+            pooling, _ = self._torch_pooling_and_format()
+            self._torch_device = "cuda" if torch.cuda.is_available() else "cpu"
+            dtype = torch.float16 if self._torch_device == "cuda" else torch.float32
+            padding_side = "left" if pooling == "last_token" else "right"
+            self._torch_tokenizer = AutoTokenizer.from_pretrained(
+                self.model_name, padding_side=padding_side
+            )
+            self._torch_model = AutoModel.from_pretrained(
+                self.model_name, dtype=dtype
+            ).to(self._torch_device)
+            self._torch_model.eval()
+        return self._torch_tokenizer, self._torch_model, self._torch_device
+
+    def _embed_torch_sync(
+        self,
+        texts: list[str],
+        *,
+        is_query: bool,
+        batch_size: int = 32,
+        titles: Sequence[str | None] | None = None,
+    ) -> list[list[float]]:
+        import torch
+        import torch.nn.functional as F
+
+        tokenizer, model, device = self._get_torch_components()
+        pooling, fmt = self._torch_pooling_and_format()
+        prepared: list[str] = []
+        for idx, t in enumerate(texts):
+            clean = (t or " ").strip()
+            if is_query:
+                if fmt == "qwen3":
+                    prepared.append(
+                        "Instruct: Given a legal question about Nepal law, retrieve relevant "
+                        f"statutory sections and legal clauses that answer the query\nQuery: {clean}"
+                    )
+                elif fmt == "e5":
+                    prepared.append(f"query: {clean}")
+                else:
+                    prepared.append(clean)
+            else:
+                title = (
+                    str(titles[idx]).strip()
+                    if titles is not None and idx < len(titles) and titles[idx]
+                    else ""
+                )
+                body = f"{title}\n{clean}" if title and title.lower() != "none" else clean
+                prepared.append(f"passage: {body}" if fmt == "e5" else body)
+
+        vectors: list[list[float]] = []
+        with torch.inference_mode():
+            for start in range(0, len(prepared), max(1, batch_size)):
+                batch = prepared[start : start + max(1, batch_size)]
+                enc = tokenizer(
+                    batch,
+                    padding=True,
+                    truncation=True,
+                    max_length=512,
+                    return_tensors="pt",
+                ).to(device)
+                hidden = model(**enc).last_hidden_state
+                mask = enc["attention_mask"]
+                if pooling == "cls":
+                    pooled = hidden[:, 0]
+                elif pooling == "last_token":
+                    left_padded = bool((mask[:, -1].sum() == mask.shape[0]).item())
+                    if left_padded:
+                        pooled = hidden[:, -1]
+                    else:
+                        seq_lengths = mask.sum(dim=1) - 1
+                        batch_idx = torch.arange(hidden.shape[0], device=hidden.device)
+                        pooled = hidden[batch_idx, seq_lengths]
+                else:
+                    mask_exp = mask.unsqueeze(-1).expand(hidden.size()).float()
+                    pooled = (hidden.float() * mask_exp).sum(dim=1) / mask_exp.sum(dim=1).clamp(min=1e-9)
+                normed = F.normalize(pooled.float(), p=2, dim=1).cpu().tolist()
+                vectors.extend(normed)
+        if vectors:
+            self.dimension = len(vectors[0])
+            self._dimension_confirmed = True
+        return vectors
 
     def _get_fastembed_model(self) -> Any:
         if self._fastembed_instance is None:
@@ -420,6 +532,14 @@ class EmbeddingProvider:
                 vecs = await self._embed_gemini_with_retry(
                     batch, "RETRIEVAL_DOCUMENT", titles=batch_titles
                 )
+            elif self.provider_name == "torch_local":
+                vecs = await asyncio.to_thread(
+                    self._embed_torch_sync,
+                    batch,
+                    is_query=False,
+                    batch_size=min(effective_batch_size, 32),
+                    titles=batch_titles,
+                )
             elif self.provider_name == "fastembed":
                 vecs = await asyncio.to_thread(
                     self._embed_fastembed_sync, batch, False, effective_batch_size
@@ -437,6 +557,11 @@ class EmbeddingProvider:
         sanitized = text if (text and text.strip()) else " "
         if self.provider_name == "gemini":
             vecs = await self._embed_gemini_with_retry([sanitized], "RETRIEVAL_QUERY")
+            return vecs[0]
+        if self.provider_name == "torch_local":
+            vecs = await asyncio.to_thread(
+                self._embed_torch_sync, [sanitized], is_query=True, batch_size=1
+            )
             return vecs[0]
         if self.provider_name == "fastembed":
             vecs = await asyncio.to_thread(self._embed_fastembed_sync, [sanitized], True, 1)

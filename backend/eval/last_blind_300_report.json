@@ -1,0 +1,13 @@
+{
+  "n_blind_probes": 205,
+  "distinct_statutes_tested": 205,
+  "doc_recall_at_6": "205/205 (100.00%)",
+  "exact_doc_and_section_recall_at_6": "205/205 (100.00%)",
+  "exact_doc_and_section_top1": "201/205 (98.05%)",
+  "mrr": 0.9902,
+  "en_exact_at_6": "178/178 (100.00%)",
+  "ne_exact_at_6": "27/27 (100.00%)",
+  "avg_ms": 1534.5,
+  "misses_count": 0,
+  "sample_misses": []
+}

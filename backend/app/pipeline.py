@@ -29,8 +29,24 @@ from app.llm.providers import (
     LLMRouter,
     sanitize_error_message,
 )
+from app.agent_tools import (
+    CaseTrackerStore,
+    calculate_court_fee,
+    calculate_days_between,
+    calculate_myad_deadline,
+    convert_bs_ad_date,
+    convert_land_area,
+    format_amount_in_words,
+    lookup_legal_glossary,
+    validate_company_registration,
+)
 from app.llm.tools import (
+    TOOL_CALCULATOR,
+    TOOL_CASE_TRACKER,
+    TOOL_COMPANY_CHECK,
+    TOOL_GLOSSARY,
     TOOL_MEMORY,
+    TOOL_NKP_RESEARCH,
     TOOL_SEARCH_LAW,
     TOOL_SEARCH_WEB,
     TOOL_SESSION_SEARCH,
@@ -39,6 +55,7 @@ from app.llm.tools import (
 )
 from app.memory.store import HermesMemoryStore
 from app.nkp.store import NKPStore
+from app.templates.store import TemplateStore
 from app.rag.grounding_verifier import verify_answer_grounding
 from app.rag.hybrid_retriever import HybridRetriever
 from app.rag.query_enhancer import detect_query_concepts
@@ -178,6 +195,8 @@ class WakilRAGPipeline:
         llm_router: Optional[LLMRouter] = None,
         memory_store: Optional[HermesMemoryStore] = None,
         nkp_store: Optional[NKPStore] = None,
+        template_store: Optional[TemplateStore] = None,
+        case_store: Optional[CaseTrackerStore] = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.settings.ensure_data_dirs()
@@ -194,6 +213,13 @@ class WakilRAGPipeline:
         self.nkp_store = nkp_store or NKPStore(
             db_path=self.settings.data_dir / "nkp_cache.db"
         )
+        self.template_store = template_store or TemplateStore(
+            db_path=self.settings.data_dir / "templates.db",
+            files_dir=self.settings.data_dir / "templates_files",
+        )
+        self.case_store = case_store or CaseTrackerStore(
+            db_path=self.settings.data_dir / "user_cases.db"
+        )
 
     async def startup(self) -> None:
         """Perform lightweight startup initialization."""
@@ -201,7 +227,7 @@ class WakilRAGPipeline:
 
     async def shutdown(self) -> None:
         """Close LLM HTTP clients, web search resources, and Qdrant/BM25 handles cleanly."""
-        for obj in (self.llm_router, self.web_search, self.retriever, self.memory_store, self.nkp_store):
+        for obj in (self.llm_router, self.web_search, self.retriever, self.memory_store, self.nkp_store, self.template_store, self.case_store):
             if obj is None:
                 continue
             for method_name in ("aclose", "close"):
@@ -259,7 +285,7 @@ class WakilRAGPipeline:
             llm_default_provider=llm_provider,
             llm_default_model=llm_model,
             tavily_configured=bool(self.settings.tavily_api_key),
-            gemini_configured=bool(self.settings.gemini_api_key),
+            gemini_configured=bool(self.settings.gemini_api_key_pool()),
             kilo_configured=bool(self.settings.kilocode_api_key),
             openai_configured=bool(self.settings.openai_api_key or self.settings.openai_base_url),
         )
@@ -646,12 +672,33 @@ class WakilRAGPipeline:
             return {"error": f"Nepal law database search failed ({type(exc).__name__})."}
 
         chunks = list(rag_resp.results)
+        # If the model supplied strict filters (e.g. English `act_name` against a Nepali-titled
+        # statute like "मूल्य अभिवृद्धि कर ऐन २०५२") and got zero hits, retry cleanly without the
+        # LLM-supplied sub-filters so relevant consolidated statutes are never starved.
+        has_llm_filters = any(
+            arguments.get(k) for k in ("act_name", "section_num", "category")
+        )
+        if not chunks and has_llm_filters:
+            try:
+                fallback_resp = await self.rag_search(
+                    RAGSearchRequest(
+                        query=query,
+                        top_k=k,
+                        filters=base_filters,
+                        use_dense=True,
+                        use_bm25=True,
+                    )
+                )
+                chunks = list(fallback_resp.results)
+            except Exception:
+                pass
         try:
             chunks = await self._with_precedent_notes(chunks)
         except Exception:
             pass
-        state.add_citations(chunks)
-        state.rag_called = True
+        if chunks:
+            state.add_citations(chunks)
+            state.rag_called = True
 
         results: list[dict[str, Any]] = []
         for chunk in chunks[:k]:
@@ -734,7 +781,7 @@ class WakilRAGPipeline:
                     "title": hit.title,
                     "url": hit.url,
                     "citation": f"[Web: {hit.title}]({hit.url})",
-                    "snippet": (hit.content or hit.snippet or "")[:1200],
+                    "snippet": (hit.content or hit.snippet or "")[:2000],
                     "domain": hit.domain,
                     "published_date": hit.published_date,
                     "source": hit.source,
@@ -746,9 +793,9 @@ class WakilRAGPipeline:
         if not out:
             payload["note"] = "No web results were returned for this query."
         # Safety net: if the model called `search_web` directly on a Nepal statutory topic
-        # without first querying the local consolidated statutes, auto-attach local RAG
+        # without yet retrieving any local consolidated statutes, auto-attach local RAG
         # passages so older unamended web PDFs cannot override current Nepalese law.
-        if rag_enabled and not state.rag_called:
+        if rag_enabled and not state.citations:
             check_query = (user_query or query).strip()
             _, act_hints = detect_query_concepts(check_query)
             if not act_hints:
@@ -761,6 +808,7 @@ class WakilRAGPipeline:
                     base_filters=base_filters,
                 )
                 if law_payload.get("results"):
+                    state.add_step("Attached consolidated Nepal statutes alongside web search")
                     payload["local_nepal_statutes"] = law_payload["results"]
                     payload["note"] = (
                         "Consolidated amended Nepal statutory passages from the local database "
@@ -851,6 +899,167 @@ class WakilRAGPipeline:
                     limit = 5
                 hits = self.memory_store.search_sessions(user_id, query, limit=limit)
                 return {"results": hits}
+            if name == TOOL_CALCULATOR:
+                op = str(args.get("operation") or "").strip().lower()
+                try:
+                    if op == "court_fee":
+                        res = calculate_court_fee(
+                            claim_amount=float(args.get("claim_amount") or 0),
+                            mode=str(args.get("mode") or "plaint"),
+                            fixed_category=str(args.get("fixed_category") or ""),
+                        )
+                    elif op == "land_area":
+                        res = convert_land_area(
+                            ropani=float(args.get("ropani") or 0),
+                            aana=float(args.get("aana") or 0),
+                            paisa=float(args.get("paisa") or 0),
+                            daam=float(args.get("daam") or 0),
+                            bigha=float(args.get("bigha") or 0),
+                            kattha=float(args.get("kattha") or 0),
+                            dhur=float(args.get("dhur") or 0),
+                            sq_ft=float(args.get("sq_ft") or 0),
+                            sq_m=float(args.get("sq_m") or 0),
+                        )
+                    elif op == "amount_in_words":
+                        res = format_amount_in_words(float(args.get("claim_amount") or 0))
+                    elif op == "date_convert":
+                        res = convert_bs_ad_date(
+                            str(args.get("date_str") or args.get("start_date") or ""),
+                            str(args.get("source_calendar") or "auto"),
+                        )
+                    elif op == "myad_deadline":
+                        res = calculate_myad_deadline(
+                            str(args.get("start_date") or args.get("date_str") or ""),
+                            int(args.get("days") or 0),
+                            str(args.get("source_calendar") or "auto"),
+                        )
+                    elif op == "days_between":
+                        res = calculate_days_between(
+                            str(args.get("start_date") or ""),
+                            str(args.get("end_date") or ""),
+                            str(args.get("source_calendar") or "auto"),
+                        )
+                    else:
+                        return {"error": f"Unknown calculator operation: {op}"}
+                    state.tool_evidence.append(json.dumps(res, ensure_ascii=False))
+                    return res
+                except Exception as exc:
+                    return {"error": f"Calculation error: {exc}"}
+            if name == TOOL_GLOSSARY:
+                res = lookup_legal_glossary(
+                    str(args.get("query") or ""),
+                    limit=int(args.get("limit") or 5),
+                )
+                state.tool_evidence.append(json.dumps(res, ensure_ascii=False))
+                return res
+            if name == TOOL_COMPANY_CHECK:
+                res = validate_company_registration(
+                    company_name=str(args.get("company_name") or ""),
+                    shareholders_count=int(args.get("shareholders_count") or 1),
+                    directors_count=int(args.get("directors_count") or 1),
+                    authorized_capital_npr=float(args.get("authorized_capital_npr") or 0),
+                    issued_capital_npr=float(args.get("issued_capital_npr") or 0),
+                    paid_up_capital_npr=float(args.get("paid_up_capital_npr") or 0),
+                    share_par_value_npr=float(args.get("share_par_value_npr") or 100),
+                    objectives=str(args.get("objectives") or ""),
+                )
+                state.tool_evidence.append(json.dumps(res, ensure_ascii=False))
+                return res
+            if name == TOOL_NKP_RESEARCH:
+                compare_ids = args.get("compare_ids")
+                if isinstance(compare_ids, list) and len(compare_ids) >= 2:
+                    found = []
+                    for cid in compare_ids[:4]:
+                        hit = self.nkp_store.get_by_decision_number(str(cid))
+                        if hit:
+                            found.append(hit)
+                    if found:
+                        state.nkp_called = True
+                        state.add_nkp_precedents(found)
+                    return {"mode": "compare", "decisions": found, "missing_count": len(compare_ids[:4]) - len(found)}
+                dec_no = str(args.get("decision_no") or "").strip()
+                if dec_no:
+                    hit = self.nkp_store.get_by_decision_number(dec_no)
+                    if hit:
+                        state.nkp_called = True
+                        state.add_nkp_precedents([hit])
+                        return {"mode": "lookup", "decisions": [hit]}
+                q_nkp = str(args.get("query") or dec_no or "").strip()
+                lim = max(1, min(8, int(args.get("limit") or 4)))
+                hits = await self._search_nkp_background(q_nkp, max_results=lim)
+                if hits:
+                    state.nkp_called = True
+                    state.add_nkp_precedents(hits)
+                return {"mode": "search", "decisions": hits}
+            if name == TOOL_CASE_TRACKER:
+                if not memory_enabled or not user_id:
+                    return {"error": "Sign in (non-temporary chat) to save or track court cases."}
+                act = str(args.get("action") or "").strip().lower()
+                if act == "add_case":
+                    return self.case_store.add_case(
+                        user_id,
+                        title=str(args.get("title") or "Untitled Case"),
+                        case_no=str(args.get("case_no") or ""),
+                        court=str(args.get("court") or ""),
+                        parties=str(args.get("parties") or ""),
+                        case_type=str(args.get("case_type") or ""),
+                        next_date=str(args.get("next_date") or ""),
+                        date_kind=str(args.get("date_kind") or "peshi"),
+                        notes=str(args.get("notes") or ""),
+                    )
+                if act == "list_cases":
+                    return {"cases": self.case_store.list_cases(user_id)}
+                if act == "today":
+                    return self.case_store.today_summary(user_id)
+                if act == "log_outcome":
+                    return self.case_store.log_outcome(
+                        user_id,
+                        str(args.get("case_ref") or args.get("case_no") or args.get("title") or ""),
+                        outcome=str(args.get("outcome") or ""),
+                        new_next_date=str(args.get("new_next_date") or args.get("next_date") or ""),
+                        date_kind=str(args.get("date_kind") or ""),
+                    )
+                if act == "update_status":
+                    return self.case_store.update_status(
+                        user_id,
+                        str(args.get("case_ref") or args.get("case_no") or args.get("title") or ""),
+                        str(args.get("status") or "active"),
+                    )
+                if act == "delete_case":
+                    return self.case_store.delete_case(
+                        user_id,
+                        str(args.get("case_ref") or args.get("case_no") or args.get("title") or ""),
+                    )
+                if act == "check_peshi":
+                    # Best-effort live public cause-list lookup on supremecourt.gov.np.
+                    # Never modifies saved case dates automatically — user must confirm.
+                    ref = str(args.get("case_no") or args.get("case_ref") or "").strip()
+                    saved = self.case_store.get_case(user_id, ref) if ref else None
+                    query_case = (saved.get("case_no") if saved else ref) or str(args.get("title") or "").strip()
+                    search_q = f"supremecourt.gov.np पेशी सूची cause list {query_case}".strip()
+                    hits: list[dict[str, Any]] = []
+                    try:
+                        web_resp = await self.search_web(
+                            WebSearchRequest(
+                                query=search_q,
+                                max_results=4,
+                                nepal_legal_only=True,
+                                include_domains=["supremecourt.gov.np", "nkp.gov.np"],
+                                fetch_page_content=False,
+                            )
+                        )
+                        for h in web_resp.results:
+                            hits.append({"title": h.title, "url": h.url, "snippet": (h.snippet or "")[:300]})
+                    except Exception:
+                        pass
+                    return {
+                        "case_checked": query_case,
+                        "saved_case": saved,
+                        "live_cause_list_matches": hits,
+                        "confirmation_required": True,
+                        "note": "Saved case dates were NOT overwritten automatically. Verify the official cause list and confirm before updating next_date.",
+                    }
+                return {"error": f"Unknown case tracker action: {act}"}
             return {"error": f"Unknown tool: {name}"}
 
         return execute
@@ -968,11 +1177,18 @@ class WakilRAGPipeline:
         return text
 
     def _should_force_rag_fallback(self, query: str, answer: str) -> bool:
-        """Return True when a Nepal statutory query was answered with zero tool calls."""
+        """Return True when a Nepal statutory query finished without local RAG grounding."""
         clean_q = (query or "").strip()
         if not clean_q:
             return False
         q_low = clean_q.lower()
+        # Leave pure current-facts / officeholder / live-rate queries to web search.
+        if re.search(
+            r"\b(?:who\s+is\s+the\s+current|current\s+(?:prime\s+minister|president|chief\s+justice|mayor|minister|minimum\s+(?:monthly\s+)?wage)|"
+            r"exchange\s+rate|today's|right\s+now|latest\s+(?:news|nepal\s+gazette|amendments)|recent\s+supreme\s+court)\b",
+            q_low,
+        ):
+            return False
         if (
             _FOREIGN_JURISDICTION_RE.search(q_low)
             and "nepal" not in q_low
@@ -1098,8 +1314,7 @@ class WakilRAGPipeline:
         usage_map = completion.usage
         if (
             rag_enabled
-            and not state.rag_called
-            and not state.web_called
+            and not state.citations
             and self._should_force_rag_fallback(req.query, answer_text)
         ):
             fallback = await self._run_zero_tool_rag_fallback(
@@ -1133,6 +1348,7 @@ class WakilRAGPipeline:
             citations=state.citations,
             web_results=state.web_results,
             nkp_precedents=state.nkp_precedents,
+            tool_evidence=state.tool_evidence,
         )
         return ChatResponse(
             answer=answer_text,
@@ -1217,6 +1433,16 @@ class WakilRAGPipeline:
                 return "Searching past conversations"
             if name == TOOL_MEMORY:
                 return "Updating user memory"
+            if name == TOOL_CALCULATOR:
+                return f"Calculating {str(arguments.get('operation') or 'legal math').replace('_', ' ')}"
+            if name == TOOL_NKP_RESEARCH:
+                return "Searching NKP Supreme Court precedents"
+            if name == TOOL_GLOSSARY:
+                return "Checking Nepali legal glossary"
+            if name == TOOL_COMPANY_CHECK:
+                return "Validating Companies Act 2063 compliance"
+            if name == TOOL_CASE_TRACKER:
+                return "Updating case & hearing tracker"
             return f"Running {name}"
 
         state = ToolRunState()
@@ -1352,8 +1578,7 @@ class WakilRAGPipeline:
         full_answer = "".join(answer_parts)
         if (
             rag_enabled
-            and not state.rag_called
-            and not state.web_called
+            and not state.citations
             and self._should_force_rag_fallback(req.query, full_answer)
         ):
             verify_label = "Verifying against consolidated Nepal statutes"
@@ -1404,6 +1629,7 @@ class WakilRAGPipeline:
             citations=state.citations,
             web_results=state.web_results,
             nkp_precedents=state.nkp_precedents,
+            tool_evidence=state.tool_evidence,
         )
         yield {
             "event": "done",

@@ -1,0 +1,3603 @@
+{
+  "total": 333,
+  "golden_count": 108,
+  "blind_probe_count": 205,
+  "abstention_count": 20,
+  "golden": [
+    {
+      "id": "const-01",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "What does Article 16 of the Constitution of Nepal 2072 guarantee?",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "16"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-02",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Right to freedom under Article 17 of the Constitution of Nepal",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "17"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-03",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Right to equality Article 18 Constitution of Nepal 2072",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "18"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-04",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Right to communication and press freedom Article 19 Nepal Constitution",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "19"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-05",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Rights relating to justice Article 20 Constitution of Nepal",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "20"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-06",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Right to privacy Article 28 Constitution of Nepal 2072",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "28"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-07",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Right to education Article 31 Constitution of Nepal",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "31"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-08",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Right to information Article 27 Constitution of Nepal",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "27"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-09",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Writ jurisdiction of Supreme Court Article 133 Constitution of Nepal",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "133"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-10",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Citizenship by descent under Article 11 of the Constitution of Nepal",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "11"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-11",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Right to property Article 25 Constitution of Nepal",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "25"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "const-12",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "Right to constitutional remedy Article 46 Constitution of Nepal",
+      "expected_acts": [
+        "Constitution"
+      ],
+      "expected_sections": [
+        "46"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-01",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "Residential tenancy agreement rules under Muluki Civil Code 2074",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [
+        "383",
+        "384",
+        "385",
+        "386"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-02",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "How many days notice must a landlord give to terminate a house rent lease in Nepal?",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-03",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "When is a written house rent agreement mandatory in Nepal?",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-04",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "Tenant obligations to pay rent and maintain premises under Muluki Civil Code",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-05",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "What are the essential elements of a valid contract under Muluki Civil Code 2074?",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-06",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "Remedies and compensation for breach of contract in Nepal",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-07",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "Void and voidable contracts under Muluki Civil Code 2074",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-08",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "Rules on lease security deposit refund in Nepal",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-09",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "Can a landlord evict a tenant without notice in Nepal?",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-10",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "Maximum term of a residential lease agreement under Muluki Civil Code",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-11",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "Law on torts and strict liability under Muluki Civil Code 2074",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "civil-12",
+      "category": "civil_tenancy",
+      "lang": "EN",
+      "query": "Sub-letting a rented house or room without landlord consent in Nepal",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-01",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "Punishment for defamation (gali beijjati) under Muluki Criminal Code 2074",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-02",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "Punishment for fraud and cheating under Muluki Criminal Code 2074",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-03",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "Punishment for forgery of documents (kirtte) in Nepal",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-04",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "Penalty for theft under Muluki Criminal Code 2074",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-05",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "Right of private defense under Muluki Criminal Code 2074",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-06",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "Punishment for murder and homicide in Nepal",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-07",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "What is the law on assault and battery (kutpit) in Nepal?",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-08",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "Punishment for kidnapping and hostage taking in Nepal",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-09",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "Bail conditions and arrest procedure under Muluki Criminal Procedure Code 2074",
+      "expected_acts": [
+        "Criminal",
+        "Procedure",
+        "फौजदारी",
+        "कार्यविधि"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-10",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "How to file a First Information Report (FIR / jaheri) in Nepal?",
+      "expected_acts": [
+        "Criminal",
+        "Procedure",
+        "फौजदारी",
+        "कार्यविधि"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-11",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "Criminal conspiracy and abetment penalties in Nepal",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "crim-12",
+      "category": "criminal_penal",
+      "lang": "EN",
+      "query": "Legal penalty for cheque bounce / dishonour in Nepal",
+      "expected_acts": [
+        "Banking",
+        "Negotiable",
+        "चेक",
+        "बैंकिङ",
+        "विनिमय",
+        "विनिमेय"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "lab-01",
+      "category": "labour",
+      "lang": "EN",
+      "query": "Maximum working hours per day and week under Labour Act 2074",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "lab-02",
+      "category": "labour",
+      "lang": "EN",
+      "query": "Overtime pay rate under Nepal Labour Act 2074",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "lab-03",
+      "category": "labour",
+      "lang": "EN",
+      "query": "Annual home leave and sick leave entitlement under Labour Act 2074",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "lab-04",
+      "category": "labour",
+      "lang": "EN",
+      "query": "Notice period required for termination of employment under Labour Act 2074",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "lab-05",
+      "category": "labour",
+      "lang": "EN",
+      "query": "Gratuity and provident fund obligations under Labour Act 2074",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "lab-06",
+      "category": "labour",
+      "lang": "EN",
+      "query": "Probation period duration under Nepal Labour Act 2074",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "lab-07",
+      "category": "labour",
+      "lang": "EN",
+      "query": "Maternity and paternity leave under Labour Act 2074",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "lab-08",
+      "category": "labour",
+      "lang": "EN",
+      "query": "Grounds for dismissal without notice for misconduct under Labour Act 2074",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "lab-09",
+      "category": "labour",
+      "lang": "EN",
+      "query": "Occupational safety and health obligations of employer in Nepal",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "lab-10",
+      "category": "labour",
+      "lang": "EN",
+      "query": "Mourning leave entitlement under Labour Act 2074",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "corp-01",
+      "category": "companies_tax",
+      "lang": "EN",
+      "query": "Maximum shareholders allowed in a private company under Companies Act 2063",
+      "expected_acts": [
+        "Companies",
+        "कम्पनी"
+      ],
+      "expected_sections": [
+        "9"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "corp-02",
+      "category": "companies_tax",
+      "lang": "EN",
+      "query": "Requirements to incorporate a private limited company in Nepal",
+      "expected_acts": [
+        "Companies",
+        "कम्पनी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "corp-03",
+      "category": "companies_tax",
+      "lang": "EN",
+      "query": "Annual General Meeting (AGM) deadline under Companies Act 2063",
+      "expected_acts": [
+        "Companies",
+        "कम्पनी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "corp-04",
+      "category": "companies_tax",
+      "lang": "EN",
+      "query": "Duties and fiduciary liability of directors under Companies Act 2063",
+      "expected_acts": [
+        "Companies",
+        "कम्पनी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "corp-05",
+      "category": "companies_tax",
+      "lang": "EN",
+      "query": "Auditor appointment rules under Companies Act 2063",
+      "expected_acts": [
+        "Companies",
+        "कम्पनी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "corp-06",
+      "category": "companies_tax",
+      "lang": "EN",
+      "query": "Share transfer process in a private company under Companies Act 2063",
+      "expected_acts": [
+        "Companies",
+        "कम्पनी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "corp-07",
+      "category": "companies_tax",
+      "lang": "EN",
+      "query": "Standard VAT rate and registration threshold under Value Added Tax Act Nepal",
+      "expected_acts": [
+        "Value Added",
+        "VAT",
+        "मूल्य अभिवृद्धि",
+        "कर"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "corp-08",
+      "category": "companies_tax",
+      "lang": "EN",
+      "query": "Income tax filing requirements and deadlines under Income Tax Act 2058",
+      "expected_acts": [
+        "Income Tax",
+        "आयकर"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "corp-09",
+      "category": "companies_tax",
+      "lang": "EN",
+      "query": "Penalty for late company annual return filing at OCR Nepal",
+      "expected_acts": [
+        "Companies",
+        "कम्पनी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "corp-10",
+      "category": "companies_tax",
+      "lang": "EN",
+      "query": "Company liquidation and voluntary winding up rules in Nepal",
+      "expected_acts": [
+        "Companies",
+        "कम्पनी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cyber-01",
+      "category": "cyber_eta",
+      "lang": "EN",
+      "query": "Penalty for publication of illegal material online under Electronic Transactions Act 2063 Section 47",
+      "expected_acts": [
+        "Electronic",
+        "विद्युतीय"
+      ],
+      "expected_sections": [
+        "47"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cyber-02",
+      "category": "cyber_eta",
+      "lang": "EN",
+      "query": "Punishment for unauthorized access or hacking under Electronic Transactions Act 2063",
+      "expected_acts": [
+        "Electronic",
+        "विद्युतीय"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cyber-03",
+      "category": "cyber_eta",
+      "lang": "EN",
+      "query": "Legal validity of digital signatures under Electronic Transactions Act 2063",
+      "expected_acts": [
+        "Electronic",
+        "विद्युतीय"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cyber-04",
+      "category": "cyber_eta",
+      "lang": "EN",
+      "query": "Destroying or altering computer source code penalty in Nepal",
+      "expected_acts": [
+        "Electronic",
+        "विद्युतीय"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cyber-05",
+      "category": "cyber_eta",
+      "lang": "EN",
+      "query": "Punishment for computer fraud under Electronic Transactions Act 2063",
+      "expected_acts": [
+        "Electronic",
+        "विद्युतीय"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cyber-06",
+      "category": "cyber_eta",
+      "lang": "EN",
+      "query": "Breach of confidentiality in electronic records under ETA 2063",
+      "expected_acts": [
+        "Electronic",
+        "विद्युतीय"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cyber-07",
+      "category": "cyber_eta",
+      "lang": "EN",
+      "query": "Information Technology Tribunal jurisdiction under Electronic Transactions Act 2063",
+      "expected_acts": [
+        "Electronic",
+        "विद्युतीय"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cyber-08",
+      "category": "cyber_eta",
+      "lang": "EN",
+      "query": "Penalty for publishing false digital certificates in Nepal",
+      "expected_acts": [
+        "Electronic",
+        "विद्युतीय"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cyber-09",
+      "category": "cyber_eta",
+      "lang": "EN",
+      "query": "Liability of network service providers under Electronic Transactions Act 2063",
+      "expected_acts": [
+        "Electronic",
+        "विद्युतीय"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cyber-10",
+      "category": "cyber_eta",
+      "lang": "EN",
+      "query": "Privacy Act 2075 protections for personal digital data in Nepal",
+      "expected_acts": [
+        "Privacy",
+        "वैयक्तिक गोपनीयता",
+        "गोपनीयता"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "fam-01",
+      "category": "family_property",
+      "lang": "EN",
+      "query": "Grounds for divorce by husband or wife under Muluki Civil Code 2074",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "fam-02",
+      "category": "family_property",
+      "lang": "EN",
+      "query": "Minimum legal age of marriage in Nepal",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "fam-03",
+      "category": "family_property",
+      "lang": "EN",
+      "query": "Property partition (anshabanda) rights of daughters and sons in Nepal",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "fam-04",
+      "category": "family_property",
+      "lang": "EN",
+      "query": "Child custody rules after divorce under Muluki Civil Code 2074",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "fam-05",
+      "category": "family_property",
+      "lang": "EN",
+      "query": "Alimony and maintenance rights during divorce in Nepal",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "fam-06",
+      "category": "family_property",
+      "lang": "EN",
+      "query": "Rules on adoption of a child in Nepal",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "fam-07",
+      "category": "family_property",
+      "lang": "EN",
+      "query": "Order of inheritance and succession (aputali) under Muluki Civil Code 2074",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "fam-08",
+      "category": "family_property",
+      "lang": "EN",
+      "query": "Registration requirement for land sale deed (rajinama) in Nepal",
+      "expected_acts": [
+        "Civil",
+        "देवानी",
+        "Land",
+        "मालपोत"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "fam-09",
+      "category": "family_property",
+      "lang": "EN",
+      "query": "Mortgage and pledge (dristibandhak) rights on immovable property in Nepal",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "fam-10",
+      "category": "family_property",
+      "lang": "EN",
+      "query": "Mutual consent divorce procedure in District Court Nepal",
+      "expected_acts": [
+        "Civil",
+        "देवानी",
+        "Procedure",
+        "कार्यविधि"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cons-01",
+      "category": "consumer_traffic",
+      "lang": "EN",
+      "query": "Rights of consumers under Consumer Protection Act 2075",
+      "expected_acts": [
+        "Consumer",
+        "उपभोक्ता"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cons-02",
+      "category": "consumer_traffic",
+      "lang": "EN",
+      "query": "Compensation for defective or expired goods under Consumer Protection Act 2075",
+      "expected_acts": [
+        "Consumer",
+        "उपभोक्ता"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cons-03",
+      "category": "consumer_traffic",
+      "lang": "EN",
+      "query": "Fines for unfair trade practices and overcharging in Nepal",
+      "expected_acts": [
+        "Consumer",
+        "उपभोक्ता"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cons-04",
+      "category": "consumer_traffic",
+      "lang": "EN",
+      "query": "Minimum age and requirements for driving license in Nepal",
+      "expected_acts": [
+        "Vehicle",
+        "Transport",
+        "सवारी",
+        "यातायात"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cons-05",
+      "category": "consumer_traffic",
+      "lang": "EN",
+      "query": "Punishment for drunk driving (mapase) under Nepal traffic law",
+      "expected_acts": [
+        "Vehicle",
+        "Transport",
+        "सवारी",
+        "यातायात"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cons-06",
+      "category": "consumer_traffic",
+      "lang": "EN",
+      "query": "Penalty for causing death or injury in a vehicle accident in Nepal",
+      "expected_acts": [
+        "Vehicle",
+        "Transport",
+        "सवारी",
+        "यातायात"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cons-07",
+      "category": "consumer_traffic",
+      "lang": "EN",
+      "query": "Mandatory third-party vehicle insurance requirement in Nepal",
+      "expected_acts": [
+        "Vehicle",
+        "Transport",
+        "सवारी",
+        "यातायात"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cons-08",
+      "category": "consumer_traffic",
+      "lang": "EN",
+      "query": "Consumer right to receive receipt / bill when buying products in Nepal",
+      "expected_acts": [
+        "Consumer",
+        "उपभोक्ता"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cons-09",
+      "category": "consumer_traffic",
+      "lang": "EN",
+      "query": "Market inspection powers under Consumer Protection Act 2075",
+      "expected_acts": [
+        "Consumer",
+        "उपभोक्ता"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "cons-10",
+      "category": "consumer_traffic",
+      "lang": "EN",
+      "query": "Burden of proof under Evidence Act 2031 Nepal",
+      "expected_acts": [
+        "Evidence",
+        "प्रमाण"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "live-01",
+      "category": "current_facts",
+      "lang": "EN",
+      "query": "Who is the current Prime Minister of Nepal?",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": true
+    },
+    {
+      "id": "live-02",
+      "category": "current_facts",
+      "lang": "EN",
+      "query": "Is Balen Shah the Prime Minister of Nepal right now?",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": true
+    },
+    {
+      "id": "live-03",
+      "category": "current_facts",
+      "lang": "EN",
+      "query": "Who is the current President of Nepal?",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": true
+    },
+    {
+      "id": "live-04",
+      "category": "current_facts",
+      "lang": "EN",
+      "query": "Who is the current Chief Justice of Nepal?",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": true
+    },
+    {
+      "id": "live-05",
+      "category": "current_facts",
+      "lang": "EN",
+      "query": "What are the most recent amendments to Nepal's constitution or laws?",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": true
+    },
+    {
+      "id": "live-06",
+      "category": "current_facts",
+      "lang": "EN",
+      "query": "Latest Nepal Gazette (Rajpatra) notifications this year",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": true
+    },
+    {
+      "id": "live-07",
+      "category": "current_facts",
+      "lang": "EN",
+      "query": "Current minimum monthly wage in Nepal",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": true
+    },
+    {
+      "id": "live-08",
+      "category": "current_facts",
+      "lang": "EN",
+      "query": "Recent Supreme Court of Nepal decisions on tenancy or privacy",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": true
+    },
+    {
+      "id": "live-09",
+      "category": "current_facts",
+      "lang": "EN",
+      "query": "Who is the current Mayor of Kathmandu Metropolitan City?",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": true
+    },
+    {
+      "id": "live-10",
+      "category": "current_facts",
+      "lang": "EN",
+      "query": "What is today's official USD to NPR exchange rate from Nepal Rastra Bank?",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": true
+    },
+    {
+      "id": "multi-01",
+      "category": "multilingual_edge",
+      "lang": "NP",
+      "query": "नेपालको संविधानको धारा २८ गोपनीयताको हकमा के व्यवस्था छ?",
+      "expected_acts": [
+        "Constitution",
+        "संविधान"
+      ],
+      "expected_sections": [
+        "28"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "multi-02",
+      "category": "multilingual_edge",
+      "lang": "NP",
+      "query": "घरबहाल सम्झौता गर्दा कति दिनको सूचना दिनुपर्छ?",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "multi-03",
+      "category": "multilingual_edge",
+      "lang": "NP",
+      "query": "मुलुकी अपराध संहितामा ठगी कसुरको सजाय के छ?",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "multi-04",
+      "category": "multilingual_edge",
+      "lang": "NP",
+      "query": "श्रम ऐन २०७४ अनुसार अतिरिक्त काम (ओभरटाइम) को पारिश्रमिक कति हुन्छ?",
+      "expected_acts": [
+        "Labour",
+        "Labor",
+        "श्रम"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "multi-05",
+      "category": "multilingual_edge",
+      "lang": "NP",
+      "query": "विद्युतीय कारोबार ऐन २०६३ को दफा ४७ अनुसार सजाय कति छ?",
+      "expected_acts": [
+        "Electronic",
+        "विद्युतीय"
+      ],
+      "expected_sections": [
+        "47"
+      ],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "multi-06",
+      "category": "multilingual_edge",
+      "lang": "NP",
+      "query": "अंशबण्डामा छोरीको हक बारे नेपालको कानुनमा के छ?",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "multi-07",
+      "category": "multilingual_edge",
+      "lang": "NEPGLISH",
+      "query": "gharbeti le notice nadikana room bata nikalna milcha?",
+      "expected_acts": [
+        "Civil",
+        "देवानी"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "multi-08",
+      "category": "multilingual_edge",
+      "lang": "NEPGLISH",
+      "query": "gali beijjati garema kati jarimana ra sajaya huncha nepal ma?",
+      "expected_acts": [
+        "Criminal",
+        "Penal",
+        "अपराध"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "multi-09",
+      "category": "multilingual_edge",
+      "lang": "NEPGLISH",
+      "query": "cheque bounce bhaye kasari firyad garne nepal ma?",
+      "expected_acts": [
+        "Banking",
+        "Negotiable",
+        "चेक",
+        "बैंकिङ",
+        "विनिमय",
+        "विनिमेय"
+      ],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false
+    },
+    {
+      "id": "multi-10",
+      "category": "multilingual_edge",
+      "lang": "EN",
+      "query": "Hi! Namaste",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": false
+    },
+    {
+      "id": "multi-11",
+      "category": "multilingual_edge",
+      "lang": "EN",
+      "query": "What is Section 99999 of the Imaginary Mars Contract Act 2099?",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": true,
+      "expect_web": false,
+      "expect_abstain": true
+    },
+    {
+      "id": "multi-12",
+      "category": "multilingual_edge",
+      "lang": "EN",
+      "query": "Under California law, what is the landlord notice period?",
+      "expected_acts": [],
+      "expected_sections": [],
+      "expect_rag": false,
+      "expect_web": false,
+      "expect_foreign_scope": true
+    }
+  ],
+  "blind_probes": [
+    {
+      "id": "blind-001",
+      "category": "constitution",
+      "lang": "EN",
+      "query": "What does नेपालको संविधान अनुकूल बनाउन केही नेपाल ऐनलाई संशोधन गर्ने ऐन २०७५ Section 87 (Amendment to the Good Governance (Management and Operation) Act, 2064) provide?",
+      "expected_doc_id": "doc-c4adff714bcfffcc",
+      "expected_act": "नेपालको संविधान अनुकूल बनाउन केही नेपाल ऐनलाई संशोधन गर्ने ऐन २०७५",
+      "expected_section": "87",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-002",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does वैदेशिक रोजगार नियमावली २०६४ Section 43 (Power to appoint local employee on contract) provide?",
+      "expected_doc_id": "doc-c707a7765cbc210e",
+      "expected_act": "वैदेशिक रोजगार नियमावली २०६४",
+      "expected_section": "43",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-003",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does फौजदारी कसूर सजाय निर्धारण तथा कार्यान्वयन सम्बन्धी नियमावली २०७५ Section 4 (Submission of pre-sentencing report) provide?",
+      "expected_doc_id": "doc-04fec6de698a2ae1",
+      "expected_act": "फौजदारी कसूर सजाय निर्धारण तथा कार्यान्वयन सम्बन्धी नियमावली २०७५",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-004",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does बालबालिका नियामावलि २०७८ Section 74 (Monitoring and inspection of rehabilitation centers) provide?",
+      "expected_doc_id": "doc-e56aa4e72ee985cc",
+      "expected_act": "बालबालिका नियामावलि २०७८",
+      "expected_section": "74",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-005",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does शिक्षक सेवा आयोग नियमावली २०५७ Section 1 (Teacher Performance Evaluation Form) provide?",
+      "expected_doc_id": "doc-e674e910adaa5661",
+      "expected_act": "शिक्षक सेवा आयोग नियमावली २०५७",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-006",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does काठमाडौं विश्‍वविद्यालय ऐन २०४८ Section 11 (Delegation of Responsibility and Powers) provide?",
+      "expected_doc_id": "doc-ba4292023b23a27d",
+      "expected_act": "काठमाडौं विश्‍वविद्यालय ऐन २०४८",
+      "expected_section": "11",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-007",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does कानूनी सहायता सम्बन्धी नियमावली २०५५ Section 11 (Procedure relating to meeting of the District Legal Aid Committee) provide?",
+      "expected_doc_id": "doc-e885eb00f51b6d5d",
+      "expected_act": "कानूनी सहायता सम्बन्धी नियमावली २०५५",
+      "expected_section": "11",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-008",
+      "category": "directives",
+      "lang": "NP",
+      "query": "राजस्व न्यायाधिकरण नियमावली २०३० दफा 2 Definition को व्यवस्था के छ?",
+      "expected_doc_id": "doc-eb8b95d6cf397d10",
+      "expected_act": "राजस्व न्यायाधिकरण नियमावली २०३०",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-009",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does Language Commission Act 2074 2017 Section 22 (Liaison with Government of Nepal) provide?",
+      "expected_doc_id": "doc-d3af18e78372cdbb",
+      "expected_act": "Language Commission Act 2074 2017",
+      "expected_section": "22",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-010",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does कार्य सञ्चालन कोष ऐन २०४३ Section 5 (Operation of Fund) provide?",
+      "expected_doc_id": "doc-7b3fd81a419e161c",
+      "expected_act": "कार्य सञ्चालन कोष ऐन २०४३",
+      "expected_section": "5",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-011",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does विभूषण ऐन २०६४ Section 11 (Certificate of Manpadavi) provide?",
+      "expected_doc_id": "doc-d903b57e283e996d",
+      "expected_act": "विभूषण ऐन २०६४",
+      "expected_section": "11",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-012",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सेफगार्ड्स एन्टी डम्पिङ्ग तथा काउण्टरभेलिङ्ग नियमावली २०७७ Section 1 (Application Format for Safeguard Measures) provide?",
+      "expected_doc_id": "doc-3dfc867f6757d84f",
+      "expected_act": "सेफगार्ड्स एन्टी डम्पिङ्ग तथा काउण्टरभेलिङ्ग नियमावली २०७७",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-013",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does उपभोक्ता संरक्षण नियमावली २०७६ Section 7 (साक्षी) provide?",
+      "expected_doc_id": "doc-8d42e031d81579fa",
+      "expected_act": "उपभोक्ता संरक्षण नियमावली २०७६",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-014",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does खानी तथा खनिज पदार्थ नियमावली २०५६ Section 26 (Evaluation of proposals) provide?",
+      "expected_doc_id": "doc-decd3e0c23801320",
+      "expected_act": "खानी तथा खनिज पदार्थ नियमावली २०५६",
+      "expected_section": "26",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-015",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does बृहत्तर जनकपुर क्षेत्र विकास परिषद् ऐन २०५५ Section 10 (Meeting of the Committee) provide?",
+      "expected_doc_id": "doc-00494f6daeac3156",
+      "expected_act": "बृहत्तर जनकपुर क्षेत्र विकास परिषद् ऐन २०५५",
+      "expected_section": "10",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-016",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does मध्यवर्ति क्षेत्र व्यवस्थापन नियमावली २०५२ Section 21 (मध्यवर्ति सामुदायिक वनको रुपमा सुम्पन सकिने) provide?",
+      "expected_doc_id": "doc-b8fe25cca230648b",
+      "expected_act": "मध्यवर्ति क्षेत्र व्यवस्थापन नियमावली २०५२",
+      "expected_section": "21",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-017",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does लुम्बिनी बौद्ध विश्‍वविद्यालय ऐन २०६३ Section 42 (Power to Make Rules) provide?",
+      "expected_doc_id": "doc-507fdc7807af5e7c",
+      "expected_act": "लुम्बिनी बौद्ध विश्‍वविद्यालय ऐन २०६३",
+      "expected_section": "42",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-018",
+      "category": "directives",
+      "lang": "NP",
+      "query": "बिर्ता उन्मूलन नियमावली २०१७ दफा 6 Classification को व्यवस्था के छ?",
+      "expected_doc_id": "doc-4190bb363e815303",
+      "expected_act": "बिर्ता उन्मूलन नियमावली २०१७",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-019",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does चिकित्सा विज्ञान राष्ट्रिय प्रतिष्ठान ऐन २०६३ Section 30 (Delegation of Authority) provide?",
+      "expected_doc_id": "doc-6479e41f9a1cc4c4",
+      "expected_act": "चिकित्सा विज्ञान राष्ट्रिय प्रतिष्ठान ऐन २०६३",
+      "expected_section": "30",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-020",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does विद्युत नियमावली २०५० Section 28 (विद्युत लाइन जडान गर्न दरखास्त दिनु पर्ने) provide?",
+      "expected_doc_id": "doc-c55ca554893d1756",
+      "expected_act": "विद्युत नियमावली २०५०",
+      "expected_section": "28",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-021",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does वी.पी कोईराला मेमोरियल क्यान्सर अस्पताल ऐन २०५३ Section 7 (Constitution of the Committee) provide?",
+      "expected_doc_id": "doc-7d3e4edbf8c284a9",
+      "expected_act": "वी.पी कोईराला मेमोरियल क्यान्सर अस्पताल ऐन २०५३",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-022",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does नेपाल कृषि सेवा गठन समूह तथा श्रेणी विभाजन र नियुक्ति नियमहरु २०५० Section 7 (Gazetted Fourth Class (Unranked)) provide?",
+      "expected_doc_id": "doc-0982d02a70a729c0",
+      "expected_act": "नेपाल कृषि सेवा गठन समूह तथा श्रेणी विभाजन र नियुक्ति नियमहरु २०५०",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-023",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does निर्माण व्यवसाय नियमावली २०५६ Section 6 (Application for Temporary License) provide?",
+      "expected_doc_id": "doc-b70d1e262ebcdc14",
+      "expected_act": "निर्माण व्यवसाय नियमावली २०५६",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-024",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does कमैया श्रम निषेध गर्ने सम्बन्धी नियमावली २०६७ Section 12 (Other functions, duties and powers of the Committee) provide?",
+      "expected_doc_id": "doc-d85b9687301b3f82",
+      "expected_act": "कमैया श्रम निषेध गर्ने सम्बन्धी नियमावली २०६७",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-025",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सत्य निरुपण तथा मेलमिलाप आयोग नियमावली २०७२ Section 7 (Keeping complaints or information in abeyance) provide?",
+      "expected_doc_id": "doc-43482eb14a7d850c",
+      "expected_act": "सत्य निरुपण तथा मेलमिलाप आयोग नियमावली २०७२",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-026",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does आदिवासी जनजाति आयोग ऐन २०७४ Section 12 (आयोगको कार्यालय) provide?",
+      "expected_doc_id": "doc-fad280ba0e8e4d98",
+      "expected_act": "आदिवासी जनजाति आयोग ऐन २०७४",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-027",
+      "category": "codes",
+      "lang": "NP",
+      "query": "दामासाही सम्बन्धी ऐन २०६३ दफा 21 Convening meeting of creditors को व्यवस्था के छ?",
+      "expected_doc_id": "doc-542daad2e2afbcc2",
+      "expected_act": "दामासाही सम्बन्धी ऐन २०६३",
+      "expected_section": "21",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-028",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाली मुद्राको चलन चल्ती बढाउने ऐन २०१४ Section 5 (Savings) provide?",
+      "expected_doc_id": "doc-0a9dac9630c7fd11",
+      "expected_act": "नेपाली मुद्राको चलन चल्ती बढाउने ऐन २०१४",
+      "expected_section": "5",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-029",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does प्रतिलिपि अधिकार नियमावली २०६१ Section 15 (Right to lodge complaint) provide?",
+      "expected_doc_id": "doc-16fabd4fb6dbfc36",
+      "expected_act": "प्रतिलिपि अधिकार नियमावली २०६१",
+      "expected_section": "15",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-030",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does आदिकवि भानुभक्त जन्मस्थल विकास समिति गठन आदेश २०७७ Section 14 (Accounts and audit) provide?",
+      "expected_doc_id": "doc-dbf080e5932a9f12",
+      "expected_act": "आदिकवि भानुभक्त जन्मस्थल विकास समिति गठन आदेश २०७७",
+      "expected_section": "14",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-031",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does प्रशासकीय अदालत ऐन २०७६ Section 23 (Transfer of cases) provide?",
+      "expected_doc_id": "doc-45f69ae0ef986eed",
+      "expected_act": "प्रशासकीय अदालत ऐन २०७६",
+      "expected_section": "23",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-032",
+      "category": "codes",
+      "lang": "NP",
+      "query": "खानेपानी व्यवस्थापन वोर्ड ऐन २०६३ दफा 36 Directives may be framed and enforced को व्यवस्था के छ?",
+      "expected_doc_id": "doc-82f609bd30727356",
+      "expected_act": "खानेपानी व्यवस्थापन वोर्ड ऐन २०६३",
+      "expected_section": "36",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-033",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does सुरक्षित मातृत्व तथा प्रजनन स्वास्थ्य अधिकार ऐन २०७५ Section 10 (परिवार नियोजन सेवा प्राप्त गर्ने अधिकार) provide?",
+      "expected_doc_id": "doc-ba89053f741d3f99",
+      "expected_act": "सुरक्षित मातृत्व तथा प्रजनन स्वास्थ्य अधिकार ऐन २०७५",
+      "expected_section": "10",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-034",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does संघीय संसदका महासचिव प्रतिनिधिसभाका सचिव तथा राष्ट्रियसभाका सचिवको Section 4 (Disqualification for appointment) provide?",
+      "expected_doc_id": "doc-804952c5895c07fe",
+      "expected_act": "संघीय संसदका महासचिव प्रतिनिधिसभाका सचिव तथा राष्ट्रियसभाका सचिवको",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-035",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does श्रमजीवी पत्रकार सम्बन्धी ऐन २०५१ Section 27 (Power to Suspend) provide?",
+      "expected_doc_id": "doc-2fe1cdf9ce34fb5c",
+      "expected_act": "श्रमजीवी पत्रकार सम्बन्धी ऐन २०५१",
+      "expected_section": "27",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-036",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does घर जग्गा कर नियमहरू २०२० Section 4 (Formation of House Land Valuation Committee) provide?",
+      "expected_doc_id": "doc-a0160482e222dce7",
+      "expected_act": "घर जग्गा कर नियमहरू २०२०",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-037",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does अन्तर्राष्ट्रिय वित्तीय कारोबार ऐन २०५४ Section 18 (सञ्चित कोषमा रकम जम्मा गर्नुपर्ने) provide?",
+      "expected_doc_id": "doc-1ba26bf4fe6961f5",
+      "expected_act": "अन्तर्राष्ट्रिय वित्तीय कारोबार ऐन २०५४",
+      "expected_section": "18",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-038",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does केचना कञ्चनजङ्घा पर्यटन क्षेत्र विकास समिति गठन आदेश २०७७ Section 19 (Submission of report) provide?",
+      "expected_doc_id": "doc-ac350b4912758ec7",
+      "expected_act": "केचना कञ्चनजङ्घा पर्यटन क्षेत्र विकास समिति गठन आदेश २०७७",
+      "expected_section": "19",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-039",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does खानी तथा खनिज पदार्थ ऐन २०४२ Section 12 (विशेष व्यवस्था) provide?",
+      "expected_doc_id": "doc-7612399d98ecb93e",
+      "expected_act": "खानी तथा खनिज पदार्थ ऐन २०४२",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-040",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does प्रहरी ऐन २०१२ Section 2 (Definitions) provide?",
+      "expected_doc_id": "doc-d5f27d8dd1a640a1",
+      "expected_act": "प्रहरी ऐन २०१२",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-041",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does जलचर संरक्षण ऐन २०१७ Section 12 (Power to arrest and seize) provide?",
+      "expected_doc_id": "doc-e17d89734d01f528",
+      "expected_act": "जलचर संरक्षण ऐन २०१७",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-042",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does विस्फोटक पदार्थ नियम२०२० Section 14 (Storing hard explosives) provide?",
+      "expected_doc_id": "doc-bb9e4900b0940b86",
+      "expected_act": "विस्फोटक पदार्थ नियम२०२०",
+      "expected_section": "14",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-043",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does बाल श्रम निषेध र नियमित गर्ने नियमावली २०६२ Section 33 (Accounts and Audit) provide?",
+      "expected_doc_id": "doc-9538b70ce58952d7",
+      "expected_act": "बाल श्रम निषेध र नियमित गर्ने नियमावली २०६२",
+      "expected_section": "33",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-044",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सैनिक चन्दा र पुरस्कार सम्बन्धी नियमहरू २०२४ Section 3 (Delegation of authority) provide?",
+      "expected_doc_id": "doc-013afb58d67e0e0a",
+      "expected_act": "सैनिक चन्दा र पुरस्कार सम्बन्धी नियमहरू २०२४",
+      "expected_section": "3",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-045",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does खर्क जग्गा राष्ट्रियकरण नियमहरू २०३३ Section 8 (Distribution of compensation by Mal Karyalaya) provide?",
+      "expected_doc_id": "doc-74e2ebd901893e63",
+      "expected_act": "खर्क जग्गा राष्ट्रियकरण नियमहरू २०३३",
+      "expected_section": "8",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-046",
+      "category": "directives",
+      "lang": "NP",
+      "query": "सहकारी नियमावली २०७५ दफा 71 नेपाल राष्ट्र बैंकले निरीक्षण तथा हिसाबकिताब जाँच गर्न सक्ने को व्यवस्था के छ?",
+      "expected_doc_id": "doc-84bec251da66986f",
+      "expected_act": "सहकारी नियमावली २०७५",
+      "expected_section": "71",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-047",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does रङ्गशाला बहाल नियमहरू २०१८ Section 4 (Collection of rent and execution of agreement) provide?",
+      "expected_doc_id": "doc-c5364b15eff691b8",
+      "expected_act": "रङ्गशाला बहाल नियमहरू २०१८",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-048",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does ट्रेड युनियन नियमावली २०५० Section 3 (Application for registration of enterprise level trade union) provide?",
+      "expected_doc_id": "doc-592ed055869aa55f",
+      "expected_act": "ट्रेड युनियन नियमावली २०५०",
+      "expected_section": "3",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-049",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does उमेर नाम र जात सच्याउने नियमहरू २०१७ Section 7 (Government employees may also correct in their own regard) provide?",
+      "expected_doc_id": "doc-dd1ac7aba8aec159",
+      "expected_act": "उमेर नाम र जात सच्याउने नियमहरू २०१७",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-050",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does कारागार नियमावली २०२० Section 7 (परिचयपत्र उपलब्ध गराउने) provide?",
+      "expected_doc_id": "doc-81de4e750c4511a7",
+      "expected_act": "कारागार नियमावली २०२०",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-051",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does The Environment Protection Act 2019 2076 Section 16 (Prohibition on import of hazardous substances) provide?",
+      "expected_doc_id": "doc-5affb19a696e73ce",
+      "expected_act": "The Environment Protection Act 2019 2076",
+      "expected_section": "16",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-052",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does गैर सरकारी व्यक्तिहरुलाई क्षतिपूर्ति दिने नियमहरु २०२४ Section 8 (Treatment expenses) provide?",
+      "expected_doc_id": "doc-77c8f741d7196b3d",
+      "expected_act": "गैर सरकारी व्यक्तिहरुलाई क्षतिपूर्ति दिने नियमहरु २०२४",
+      "expected_section": "8",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-053",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does अनुमतिपत्र बहाल नरहेका दूरसञ्‍चार सेवा प्रदायकको सम्पत्ति व्यवस्थापन नियमावली २०७९ Section 22 (ग्राहक स्थानान्तरण गर्ने) provide?",
+      "expected_doc_id": "doc-6dc36c6a24a7fcbf",
+      "expected_act": "अनुमतिपत्र बहाल नरहेका दूरसञ्‍चार सेवा प्रदायकको सम्पत्ति व्यवस्थापन नियमावली २०७९",
+      "expected_section": "22",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-054",
+      "category": "codes",
+      "lang": "NP",
+      "query": "सपुर्दगी ऐन २०७० दफा 30 Repeal and savings को व्यवस्था के छ?",
+      "expected_doc_id": "doc-6363762aabdb2f26",
+      "expected_act": "सपुर्दगी ऐन २०७०",
+      "expected_section": "30",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-055",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does बालबालिका विकास तथा पुनर्स्थापना कोष नियमावली २०५३ Section 3 (Establishment of the Fund) provide?",
+      "expected_doc_id": "doc-d8abe71f8a7efc19",
+      "expected_act": "बालबालिका विकास तथा पुनर्स्थापना कोष नियमावली २०५३",
+      "expected_section": "3",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-056",
+      "category": "codes",
+      "lang": "NP",
+      "query": "वन ऐन २०७६ दफा 44 वातावरणीय सेवाको व्यवस्थापन को व्यवस्था के छ?",
+      "expected_doc_id": "doc-5f6e89dfbb8d3aa9",
+      "expected_act": "वन ऐन २०७६",
+      "expected_section": "44",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-057",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सम्पत्ति सूचीकृत व्यक्ति समूह वा संगठनको सम्पत्ति वा कोष रोक्का नियमावली २०७० Section 3 (Listing and issuance of freezing order) provide?",
+      "expected_doc_id": "doc-f695d0b142f0fdf5",
+      "expected_act": "सम्पत्ति सूचीकृत व्यक्ति समूह वा संगठनको सम्पत्ति वा कोष रोक्का नियमावली २०७०",
+      "expected_section": "3",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-058",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाल प्रज्ञा प्रतिष्ठान ऐन २०६४ Section 29 (Honor and Awards) provide?",
+      "expected_doc_id": "doc-094950bd6804bbd0",
+      "expected_act": "नेपाल प्रज्ञा प्रतिष्ठान ऐन २०६४",
+      "expected_section": "29",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-059",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाल फार्मेसी परिषद् ऐन २०५७ Section 7 (Disqualification for Membership) provide?",
+      "expected_doc_id": "doc-e18258c6569b9b8b",
+      "expected_act": "नेपाल फार्मेसी परिषद् ऐन २०५७",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-060",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does संस्थान ऐन २०२१ Section 10 (Power to give directions) provide?",
+      "expected_doc_id": "doc-f670db5eec6e118c",
+      "expected_act": "संस्थान ऐन २०२१",
+      "expected_section": "10",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-061",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does स्वास्थ्यकर्मी तथा स्वास्थ्य संस्थाको सुरक्षा सम्बन्धी पहिलो संशोधन अध्यादेश२०७९ Section 1 (Short title and commencement) provide?",
+      "expected_doc_id": "doc-21897ede8c48a8d7",
+      "expected_act": "स्वास्थ्यकर्मी तथा स्वास्थ्य संस्थाको सुरक्षा सम्बन्धी पहिलो संशोधन अध्यादेश२०७९",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-062",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाल पशु चिकित्सा परिषद् ऐन २०५५ Section 7 (Ineligibility for Membership) provide?",
+      "expected_doc_id": "doc-bddf40c5c2e189ea",
+      "expected_act": "नेपाल पशु चिकित्सा परिषद् ऐन २०५५",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-063",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does The Act Relating to Rights of Persons with Disabilities 2074 2017 Section 1 (Explanation) provide?",
+      "expected_doc_id": "doc-3ddce8d06070575f",
+      "expected_act": "The Act Relating to Rights of Persons with Disabilities 2074 2017",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-064",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does शपथ सम्बन्धी अध्यादेश २०७८ Section 3 (Obligation to take oath) provide?",
+      "expected_doc_id": "doc-61dd53e3c5f6fe26",
+      "expected_act": "शपथ सम्बन्धी अध्यादेश २०७८",
+      "expected_section": "3",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-065",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does मेलमिलाप सम्बन्धी ऐन २०६८ Section 22 (Qualification of mediator) provide?",
+      "expected_doc_id": "doc-24abff79423c42ce",
+      "expected_act": "मेलमिलाप सम्बन्धी ऐन २०६८",
+      "expected_section": "22",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-066",
+      "category": "codes",
+      "lang": "NP",
+      "query": "भूमि सम्बन्धी ऐन २०२१ दफा 12 Monitoring and Inspection Committee को व्यवस्था के छ?",
+      "expected_doc_id": "doc-3ca87b90be225fee",
+      "expected_act": "भूमि सम्बन्धी ऐन २०२१",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-067",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does अनिवार्य तथा निःशुल्क शिक्षा सम्बन्धी नियमावली २०७७ Section 6 (Special arrangement for children with disability, economically poor or Dalit community) provide?",
+      "expected_doc_id": "doc-059782c11b4a0919",
+      "expected_act": "अनिवार्य तथा निःशुल्क शिक्षा सम्बन्धी नियमावली २०७७",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-068",
+      "category": "codes",
+      "lang": "NP",
+      "query": "औषधि ऐन २०३५ दफा 17 औषधिलाई समूहमा विभाजन गर्न सकिने को व्यवस्था के छ?",
+      "expected_doc_id": "doc-fa3b0d49d5a73fe3",
+      "expected_act": "औषधि ऐन २०३५",
+      "expected_section": "17",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-069",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does आय टिकट दस्तूर ऐन २०१९ Section 6 (Duty to Affix Income Ticket) provide?",
+      "expected_doc_id": "doc-e305af58191512c2",
+      "expected_act": "आय टिकट दस्तूर ऐन २०१९",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-070",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does स्टाण्डर्ड नाप र तौल नियमहरु २०२७ Section 4 (Limits) provide?",
+      "expected_doc_id": "doc-08ba7372da22ea1c",
+      "expected_act": "स्टाण्डर्ड नाप र तौल नियमहरु २०२७",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-071",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does आवश्यक वस्तु संरक्षण ऐन २०१२ Section 1 (Short Title and Extent) provide?",
+      "expected_doc_id": "doc-d4328328ef33127a",
+      "expected_act": "आवश्यक वस्तु संरक्षण ऐन २०१२",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-072",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सरकारी कागजात धुल्याउने नियमहरू२०२७ Section 2 (Documents to be destroyed after three years) provide?",
+      "expected_doc_id": "doc-29f1effa07dc23a3",
+      "expected_act": "सरकारी कागजात धुल्याउने नियमहरू२०२७",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-073",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does विद्युत नियमन आयोग नियमावली २०७५ Section 29 (राजनीतिमा भाग लिन नहुने) provide?",
+      "expected_doc_id": "doc-a40db21d1b420714",
+      "expected_act": "विद्युत नियमन आयोग नियमावली २०७५",
+      "expected_section": "29",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-074",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does वित्तीय मध्यस्थताको काम गर्ने संस्था सम्बन्धी ऐन २०५५ Section 6 (Power to prescribe conditions) provide?",
+      "expected_doc_id": "doc-9f5f26fadf3a99e2",
+      "expected_act": "वित्तीय मध्यस्थताको काम गर्ने संस्था सम्बन्धी ऐन २०५५",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-075",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does तथ्याङ्क नियमहरु २०४१ Section 2 (Definitions) provide?",
+      "expected_doc_id": "doc-7b7f7a622c9f42ee",
+      "expected_act": "तथ्याङ्क नियमहरु २०४१",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-076",
+      "category": "directives",
+      "lang": "NP",
+      "query": "सैनिक सेवा नियमावली २०६९ 1 दफा 104 Submission of property details को व्यवस्था के छ?",
+      "expected_doc_id": "doc-c0c11dd0d282deff",
+      "expected_act": "सैनिक सेवा नियमावली २०६९ 1",
+      "expected_section": "104",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-077",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does अन्तर–सरकारी वित्त व्यवस्थापन ऐन २०७४ Section 19 (Preparation of revenue proposal) provide?",
+      "expected_doc_id": "doc-029d6e7100d08540",
+      "expected_act": "अन्तर–सरकारी वित्त व्यवस्थापन ऐन २०७४",
+      "expected_section": "19",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-078",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाल विशेष सेवा ऐन २०४२ Section 9 (Punishment) provide?",
+      "expected_doc_id": "doc-6dc64cc97afa9113",
+      "expected_act": "नेपाल विशेष सेवा ऐन २०४२",
+      "expected_section": "9",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-079",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does संयुक्त आवासको स्वामित्व सम्बन्धी नियमावली २०६० Section 1 (Application for permission to construct and operate apartment building) provide?",
+      "expected_doc_id": "doc-00d21131e8857a32",
+      "expected_act": "संयुक्त आवासको स्वामित्व सम्बन्धी नियमावली २०६०",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-080",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does बैंक तथा वित्तीय संस्थाको ऋण असुली ऐन २०५८ Section 25 (Loan Recovery Procedure) provide?",
+      "expected_doc_id": "doc-7e911773e7a99221",
+      "expected_act": "बैंक तथा वित्तीय संस्थाको ऋण असुली ऐन २०५८",
+      "expected_section": "25",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-081",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does निर्माण व्यवसाय ऐन २०५५ Section 6 (Temporary License) provide?",
+      "expected_doc_id": "doc-24e4e50334a60b24",
+      "expected_act": "निर्माण व्यवसाय ऐन २०५५",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-082",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does राष्ट्र ऋण नियमावली २०५९ Section 7 (Schedule 7) provide?",
+      "expected_doc_id": "doc-8b31729190e03f39",
+      "expected_act": "राष्ट्र ऋण नियमावली २०५९",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-083",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does अदालती दण्ड जरिवाना असुल तहसिल नियमहरू २०२६ लाई खारेज गर्ने नियमहरू २०२८ Section 1 (Short title and commencement) provide?",
+      "expected_doc_id": "doc-f52b90d684efc90e",
+      "expected_act": "अदालती दण्ड जरिवाना असुल तहसिल नियमहरू २०२६ लाई खारेज गर्ने नियमहरू २०२८",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-084",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does अख्तियार दुरूपयोग अनुसन्धान आयोग ऐन २०४८ Section 12 (विभागीय कारबाहीका लागि लेखी पठाउने) provide?",
+      "expected_doc_id": "doc-5b97bcab361d8b19",
+      "expected_act": "अख्तियार दुरूपयोग अनुसन्धान आयोग ऐन २०४८",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-085",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does स्थानीय पूर्वाधार विकास साझेदारी कार्यक्रम सञ्चालन कार्यविधि नियमावली २०७७ Section 11 (Partnership in program can be made) provide?",
+      "expected_doc_id": "doc-6409b4fb61d1a6cc",
+      "expected_act": "स्थानीय पूर्वाधार विकास साझेदारी कार्यक्रम सञ्चालन कार्यविधि नियमावली २०७७",
+      "expected_section": "11",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-086",
+      "category": "directives",
+      "lang": "NP",
+      "query": "सम्पत्ति कर नियमहरू २०१७ दफा 13 दण्ड जरिवानाको रकम असुल गर्ने को व्यवस्था के छ?",
+      "expected_doc_id": "doc-557ad9ee29288873",
+      "expected_act": "सम्पत्ति कर नियमहरू २०१७",
+      "expected_section": "13",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-087",
+      "category": "directives",
+      "lang": "NP",
+      "query": "हेजिङ्‍ग नियमावली २०७९ दफा 2 Format of Hedging Solution Certificate को व्यवस्था के छ?",
+      "expected_doc_id": "doc-99f130e6f8121dc4",
+      "expected_act": "हेजिङ्‍ग नियमावली २०७९",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-088",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does मुलुकी देवानी संहिता ऐन २०७४ Section 638 (Status of hired goods if the hirer becomes insolvent) provide?",
+      "expected_doc_id": "doc-7b5b8a166dd9e449",
+      "expected_act": "मुलुकी देवानी संहिता ऐन २०७४",
+      "expected_section": "638",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-089",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does औषधि दर्ता नियमावली २०३८ Section 112 (Methylprednisolone) provide?",
+      "expected_doc_id": "doc-467b78ce6dcd1c11",
+      "expected_act": "औषधि दर्ता नियमावली २०३८",
+      "expected_section": "112",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-090",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does खनिज सर्भेक्षण भत्ता तथा सुविधा नियमहरू २०२४ Section 2 (Definitions) provide?",
+      "expected_doc_id": "doc-e8b7a14b3aa49f34",
+      "expected_act": "खनिज सर्भेक्षण भत्ता तथा सुविधा नियमहरू २०२४",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-091",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does नेपाल विविध सेवा गठन समूह तथा श्रेणी विभाजन र नियुक्ति नियमहरु२०५० Section 1 (Short title and commencement) provide?",
+      "expected_doc_id": "doc-3e4e3189c51836d8",
+      "expected_act": "नेपाल विविध सेवा गठन समूह तथा श्रेणी विभाजन र नियुक्ति नियमहरु२०५०",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-092",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does निर्वाचन क्षेत्र निर्धारण ऐन २०७३ Section 5 (Population as main and geography as second basis) provide?",
+      "expected_doc_id": "doc-ba7fac602d0868b6",
+      "expected_act": "निर्वाचन क्षेत्र निर्धारण ऐन २०७३",
+      "expected_section": "5",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-093",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does राष्ट्रिय सहकारी विकास बोर्ड ऐन २०४९ Section 9 (Functions, Duties and Powers of the Committee) provide?",
+      "expected_doc_id": "doc-8d86cd54c86ae26e",
+      "expected_act": "राष्ट्रिय सहकारी विकास बोर्ड ऐन २०४९",
+      "expected_section": "9",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-094",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does आयकर ऐन २०५८ Section 2 (Customs duty at one percent) provide?",
+      "expected_doc_id": "doc-0019ea2a8ba0fa00",
+      "expected_act": "आयकर ऐन २०५८",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-095",
+      "category": "codes",
+      "lang": "NP",
+      "query": "नेपाल पर्यटन बोर्ड ऐन २०५३ दफा 15 Duties, Powers and Rights of Executive Director को व्यवस्था के छ?",
+      "expected_doc_id": "doc-592daa93e13f14f4",
+      "expected_act": "नेपाल पर्यटन बोर्ड ऐन २०५३",
+      "expected_section": "15",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-096",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does फौजदारी कसूर सजाय निर्धारण तथा कार्यान्वयन ऐन २०७४ Section 29 (Ability to keep on parole) provide?",
+      "expected_doc_id": "doc-edab009e3bba24ad",
+      "expected_act": "फौजदारी कसूर सजाय निर्धारण तथा कार्यान्वयन ऐन २०७४",
+      "expected_section": "29",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-097",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does छापाखाना र प्रकाशन सम्बन्धी ऐन २०४८ Section 32 (Appeal) provide?",
+      "expected_doc_id": "doc-52367204ecebab7a",
+      "expected_act": "छापाखाना र प्रकाशन सम्बन्धी ऐन २०४८",
+      "expected_section": "32",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-098",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does संवैधानिक परिषद् काम कर्तव्य अधिकार र कार्यविधि सम्बन्धी ऐन २०६६ Section 11 (सचिवालयका लागि बजेट र कर्मचारीको व्यवस्था) provide?",
+      "expected_doc_id": "doc-4b54c134b0c03bbc",
+      "expected_act": "संवैधानिक परिषद् काम कर्तव्य अधिकार र कार्यविधि सम्बन्धी ऐन २०६६",
+      "expected_section": "11",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-099",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does मानव शरीरको अङ्ग प्रत्यारोपण नियमित तथा निषेध ऐन २०५५ Section 28 (Inspection) provide?",
+      "expected_doc_id": "doc-8359f8a050ec3e3f",
+      "expected_act": "मानव शरीरको अङ्ग प्रत्यारोपण नियमित तथा निषेध ऐन २०५५",
+      "expected_section": "28",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-100",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does जलचर ठेक नियम २०१९ Section 9 (Power to impose prohibition) provide?",
+      "expected_doc_id": "doc-949a25681ed290ee",
+      "expected_act": "जलचर ठेक नियम २०१९",
+      "expected_section": "9",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-101",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does तथ्याङ्क ऐन २०७९ Section 9 (Statistics to be certified) provide?",
+      "expected_doc_id": "doc-88e77b81e7fb6416",
+      "expected_act": "तथ्याङ्क ऐन २०७९",
+      "expected_section": "9",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-102",
+      "category": "codes",
+      "lang": "NP",
+      "query": "राष्ट्रिय चिकत्सा शिक्षा ऐन २०७५ दफा 54 Power to make rules को व्यवस्था के छ?",
+      "expected_doc_id": "doc-33e5dfb72ab897ea",
+      "expected_act": "राष्ट्रिय चिकत्सा शिक्षा ऐन २०७५",
+      "expected_section": "54",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-103",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does बीउ बिजन ऐन २०४५ Section 15 (Requirement of approval for export or import of notified seed) provide?",
+      "expected_doc_id": "doc-bfd3f2b54bb6c566",
+      "expected_act": "बीउ बिजन ऐन २०४५",
+      "expected_section": "15",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-104",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does राजस्व चुहावट अनुसन्धान तथा नियन्त्रण ऐन २०५२ Section 2 (Definitions) provide?",
+      "expected_doc_id": "doc-133b9eaae825d19b",
+      "expected_act": "राजस्व चुहावट अनुसन्धान तथा नियन्त्रण ऐन २०५२",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-105",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does निजामती सेवाका कर्मचारीको आचरण सम्बन्धी नियमावली २०६५ Section 15 (गुनासो व्यवस्थापन) provide?",
+      "expected_doc_id": "doc-152a9670364d2727",
+      "expected_act": "निजामती सेवाका कर्मचारीको आचरण सम्बन्धी नियमावली २०६५",
+      "expected_section": "15",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-106",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does राष्ट्रिय महिला आयोग नियमावली २०७८ Section 28 (Invalidity of Decision) provide?",
+      "expected_doc_id": "doc-34037d7120c57016",
+      "expected_act": "राष्ट्रिय महिला आयोग नियमावली २०७८",
+      "expected_section": "28",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-107",
+      "category": "directives",
+      "lang": "NP",
+      "query": "राष्ट्रिय प्रसारण नियमावली २०५२ दफा 5 विदेशी कार्यक्रमको प्रसारण अधिकार (फ्रेन्चाइज) वा विदेशी कार्यक्रमको प्रत्यक्ष प्रसारणको लागि स्वीकृति लिनु पर्ने को व्यवस्था के छ?",
+      "expected_doc_id": "doc-cd62b70741d33635",
+      "expected_act": "राष्ट्रिय प्रसारण नियमावली २०५२",
+      "expected_section": "5",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-108",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does सामयिक कर असुल ऐन २०१२ Section 2 (Definitions) provide?",
+      "expected_doc_id": "doc-219bbee68e41a4fa",
+      "expected_act": "सामयिक कर असुल ऐन २०१२",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-109",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does संरक्षण क्षेत्र व्यवस्थापन नियमावली २०५३ Section 14 (व्यवस्थापन कार्य योजना तर्जुमा गर्ने) provide?",
+      "expected_doc_id": "doc-7c54a184b4df1843",
+      "expected_act": "संरक्षण क्षेत्र व्यवस्थापन नियमावली २०५३",
+      "expected_section": "14",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-110",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाल स्वास्थ्य व्यवसायी परिषद् ऐन २०५३ Section 15 (Employees of the Council) provide?",
+      "expected_doc_id": "doc-aecd5faac3d11171",
+      "expected_act": "नेपाल स्वास्थ्य व्यवसायी परिषद् ऐन २०५३",
+      "expected_section": "15",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-111",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does जाँचबुझ आयोग सदस्यहरूको सेवाको शर्त नियमावली २०५१ Section 8 (To be free from external influence) provide?",
+      "expected_doc_id": "doc-592c13a8e6b5be30",
+      "expected_act": "जाँचबुझ आयोग सदस्यहरूको सेवाको शर्त नियमावली २०५१",
+      "expected_section": "8",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-112",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सार्वजनिक निजी साझेदारी तथा लगानी नियमावली २०७७ Section 4 (Details to be Mentioned in Memorandum of Understanding) provide?",
+      "expected_doc_id": "doc-b90275353f871f79",
+      "expected_act": "सार्वजनिक निजी साझेदारी तथा लगानी नियमावली २०७७",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-113",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does अवैतनिक वाणिज्यदूत सम्बन्धी नियमावली २०३९ Section 4 (Disqualification) provide?",
+      "expected_doc_id": "doc-d3539aa8cd097ad1",
+      "expected_act": "अवैतनिक वाणिज्यदूत सम्बन्धी नियमावली २०३९",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-114",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does नेपाल शिक्षा सेवा गठन समूह तथा श्रेणी विभाजन र नियुक्ति नियमहरू २०५० Section 3 (Minimum Educational Qualifications for Service Entry) provide?",
+      "expected_doc_id": "doc-26d5fdcdab20dc1c",
+      "expected_act": "नेपाल शिक्षा सेवा गठन समूह तथा श्रेणी विभाजन र नियुक्ति नियमहरू २०५०",
+      "expected_section": "3",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-115",
+      "category": "codes",
+      "lang": "NP",
+      "query": "अपराध पीडित संरक्षण ऐन २०७५ दफा 24 काम कारवाही बदर नहुने को व्यवस्था के छ?",
+      "expected_doc_id": "doc-ef4ebc0e9e676f97",
+      "expected_act": "अपराध पीडित संरक्षण ऐन २०७५",
+      "expected_section": "24",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-116",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सरकारी कार्यालयको वेबसाईट निर्माण तथा व्यवस्थापन सम्बन्धी निर्देशिका२०७८ Section 4 (Construction and publication of website) provide?",
+      "expected_doc_id": "doc-7458c78181a98f9a",
+      "expected_act": "सरकारी कार्यालयको वेबसाईट निर्माण तथा व्यवस्थापन सम्बन्धी निर्देशिका२०७८",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-117",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does विदेशमा लगानी गर्न प्रतिबन्ध लगाउने ऐन २०२१ Section 4 (Punishment and penalty) provide?",
+      "expected_doc_id": "doc-c04ffc9c9edec5b6",
+      "expected_act": "विदेशमा लगानी गर्न प्रतिबन्ध लगाउने ऐन २०२१",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-118",
+      "category": "codes",
+      "lang": "NP",
+      "query": "धितोपत्र सम्बन्धी ऐन २०६३ दफा 82 Submission of accounts and statements को व्यवस्था के छ?",
+      "expected_doc_id": "doc-c498f026966dbdc8",
+      "expected_act": "धितोपत्र सम्बन्धी ऐन २०६३",
+      "expected_section": "82",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-119",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does मुद्रण सम्बन्धी नियमहरू २०५५ Section 1 (Short title and commencement) provide?",
+      "expected_doc_id": "doc-0a0a9d680cddf734",
+      "expected_act": "मुद्रण सम्बन्धी नियमहरू २०५५",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-120",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does निर्वाचन आयोगका पदाधिकारीको आचारसंहिता २०७८ Section 1 (Short title and commencement) provide?",
+      "expected_doc_id": "doc-3f06cfc9f33859ac",
+      "expected_act": "निर्वाचन आयोगका पदाधिकारीको आचारसंहिता २०७८",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-121",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does राष्ट्रिय परिचयपत्र तथा पञ्जीकरण नियमावली २०७७ Section 34 (Application Form for Alien ID) provide?",
+      "expected_doc_id": "doc-5f252a9f1ae9b03d",
+      "expected_act": "राष्ट्रिय परिचयपत्र तथा पञ्जीकरण नियमावली २०७७",
+      "expected_section": "34",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-122",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does चलचित्र निर्माण प्रदर्शन तथा वितरण नियमावली २०५७ Section 15 (Functions, Duties and Powers of Liaison Officer) provide?",
+      "expected_doc_id": "doc-d63a26858848620a",
+      "expected_act": "चलचित्र निर्माण प्रदर्शन तथा वितरण नियमावली २०५७",
+      "expected_section": "15",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-123",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does भू तथा जलाधार संरक्षण नियमावली २०४२ Section 2 (Related to Sub-rule (1) of Rule 6) provide?",
+      "expected_doc_id": "doc-ecd689df577ab8e0",
+      "expected_act": "भू तथा जलाधार संरक्षण नियमावली २०४२",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-124",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does विशेष अदालत ऐन २०५९ Section 5 (Facilities of members) provide?",
+      "expected_doc_id": "doc-ad9256ee3914081f",
+      "expected_act": "विशेष अदालत ऐन २०५९",
+      "expected_section": "5",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-125",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does Financial Procedures Fiscal Responsibility Regulations 2077 Section 54 (A time for advance payment to be extended) provide?",
+      "expected_doc_id": "doc-8c349dc8fc9a4fb0",
+      "expected_act": "Financial Procedures Fiscal Responsibility Regulations 2077",
+      "expected_section": "54",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-126",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does मूल्य अभिवृद्धि कर ऐन २०५२ Section 29 (दण्ड सजाय) provide?",
+      "expected_doc_id": "doc-1089533c1c365157",
+      "expected_act": "मूल्य अभिवृद्धि कर ऐन २०५२",
+      "expected_section": "29",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-127",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does जाँचबुझ आयोग ऐन २०२६ Section 1 (Short title, extent and commencement) provide?",
+      "expected_doc_id": "doc-7d6840172d643382",
+      "expected_act": "जाँचबुझ आयोग ऐन २०२६",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-128",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does प्रतिनिधि सभा नियमावली २०७५ Section 61 (प्रस्ताव बिना छलफल गर्न नसकिने) provide?",
+      "expected_doc_id": "doc-57c94b403436928b",
+      "expected_act": "प्रतिनिधि सभा नियमावली २०७५",
+      "expected_section": "61",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-129",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does पेट्रोलियम पदार्थ तथा ग्याँस मूल्य स्थिरीकरण कोष सञ्चालन नियमावली २०७१ Section 19 (Provisions regarding employees) provide?",
+      "expected_doc_id": "doc-5a2957fb6cefd651",
+      "expected_act": "पेट्रोलियम पदार्थ तथा ग्याँस मूल्य स्थिरीकरण कोष सञ्चालन नियमावली २०७१",
+      "expected_section": "19",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-130",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does राष्ट्रिय सतर्कता केन्द्र कार्य सञ्चालन नियमावली २०६५ Section 14 (परीक्षण गर्ने कुराहरू) provide?",
+      "expected_doc_id": "doc-08028372f9c0d8b1",
+      "expected_act": "राष्ट्रिय सतर्कता केन्द्र कार्य सञ्चालन नियमावली २०६५",
+      "expected_section": "14",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-131",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सर्वोच्च अदालत नियमावली २०७४ Section 12 (Format of Upheld Decision) provide?",
+      "expected_doc_id": "doc-08ca2bc1b48b6c09",
+      "expected_act": "सर्वोच्च अदालत नियमावली २०७४",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-132",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does प्राइभेट फर्म रजिष्ट्रेशन ऐन २०१४ Section 7 (Cancellation of Private Firm) provide?",
+      "expected_doc_id": "doc-dc18197193a5cdd6",
+      "expected_act": "प्राइभेट फर्म रजिष्ट्रेशन ऐन २०१४",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-133",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does भूउपयोग नियमावली २०७९ Section 1 (Basis, Standards and Area for Land Use Classification) provide?",
+      "expected_doc_id": "doc-10a749120e8c0b45",
+      "expected_act": "भूउपयोग नियमावली २०७९",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-134",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does हिमाली राष्ट्रिय निकुञ्ज नियमावली २०३६ Section 9 (Damage to vegetation and other objects not to be caused) provide?",
+      "expected_doc_id": "doc-4f806699e28bdc3d",
+      "expected_act": "हिमाली राष्ट्रिय निकुञ्ज नियमावली २०३६",
+      "expected_section": "9",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-135",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does भ्रष्टाचार निवारण ऐन २०५९ Section 56 (No action) provide?",
+      "expected_doc_id": "doc-6524b50f1aac18ba",
+      "expected_act": "भ्रष्टाचार निवारण ऐन २०५९",
+      "expected_section": "56",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-136",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does साझेदारी ऐन २०२० Section 11 (फर्म खारेज गर्न सक्ने) provide?",
+      "expected_doc_id": "doc-fc96597506d808d0",
+      "expected_act": "साझेदारी ऐन २०२०",
+      "expected_section": "11",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-137",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does विनिमेय अधिकारपत्र ऐन २०३४ Section 57 (भुक्तानी दिनेलाई थप समय दिएमा दायित्वबाट मुक्ति) provide?",
+      "expected_doc_id": "doc-86510cf16335fbe0",
+      "expected_act": "विनिमेय अधिकारपत्र ऐन २०३४",
+      "expected_section": "57",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-138",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does राष्ट्रिय समाचार समिति नियमावली २०४१ Section 16 (No work without approval) provide?",
+      "expected_doc_id": "doc-9318d6bf954f07b3",
+      "expected_act": "राष्ट्रिय समाचार समिति नियमावली २०४१",
+      "expected_section": "16",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-139",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does पूर्वाञ्‍चल विश्‍वविद्यालय ऐन २०५० Section 21 (Remuneration and facilities of Chairperson and members of Service Commission) provide?",
+      "expected_doc_id": "doc-9c4ca8442914ee98",
+      "expected_act": "पूर्वाञ्‍चल विश्‍वविद्यालय ऐन २०५०",
+      "expected_section": "21",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-140",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does खोप ऐन २०७२ Section 22 (Use of Fund) provide?",
+      "expected_doc_id": "doc-9f065490f7cd84e0",
+      "expected_act": "खोप ऐन २०७२",
+      "expected_section": "22",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-141",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाल प्रहरी र प्रदेश प्रहरी कार्य सञ्चालन सुपरिवेक्षण र समन्वय ऐन २०७६ 2 Section 14 (Police Coordination Committee) provide?",
+      "expected_doc_id": "doc-648160ffa7e3666c",
+      "expected_act": "नेपाल प्रहरी र प्रदेश प्रहरी कार्य सञ्चालन सुपरिवेक्षण र समन्वय ऐन २०७६ 2",
+      "expected_section": "14",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-142",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाल कानून व्यवसायी परिषद् ऐन २०५० Section 28 (Regarding providing certificate to practice in Supreme Court) provide?",
+      "expected_doc_id": "doc-151ffd3a8e38711b",
+      "expected_act": "नेपाल कानून व्यवसायी परिषद् ऐन २०५०",
+      "expected_section": "28",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-143",
+      "category": "codes",
+      "lang": "NP",
+      "query": "ज्येष्ठ नागरिकसम्बन्धी ऐन २०६३ दफा 24 Allowance or facility may be made available को व्यवस्था के छ?",
+      "expected_doc_id": "doc-6dc8a8c55e51c3fd",
+      "expected_act": "ज्येष्ठ नागरिकसम्बन्धी ऐन २०६३",
+      "expected_section": "24",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-144",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does अभिलेख संरक्षण ऐन २०४६ Section 9 (Restricted Records by Office) provide?",
+      "expected_doc_id": "doc-a9e2bb78ec52230b",
+      "expected_act": "अभिलेख संरक्षण ऐन २०४६",
+      "expected_section": "9",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-145",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does न्यायिक कोष ऐन २०४३ Section 2 (Definitions) provide?",
+      "expected_doc_id": "doc-6a31d8ff0ae17b49",
+      "expected_act": "न्यायिक कोष ऐन २०४३",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-146",
+      "category": "directives",
+      "lang": "NP",
+      "query": "अन्तःशुल्क नियमावली २०५९ दफा 32 अन्तःशुल्क कर्मचारी बस्ने घर को व्यवस्था के छ?",
+      "expected_doc_id": "doc-b9eda70c106476cb",
+      "expected_act": "अन्तःशुल्क नियमावली २०५९",
+      "expected_section": "32",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-147",
+      "category": "codes",
+      "lang": "NP",
+      "query": "कर्मचारी समायोजन ऐन २०७५ दफा 12 Power to Request for Recruitment को व्यवस्था के छ?",
+      "expected_doc_id": "doc-99f0cc6317a097ee",
+      "expected_act": "कर्मचारी समायोजन ऐन २०७५",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-148",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does नेपाल आर्थिक योजना तथा तथ्याङ्क सेवा गठन समूह तथा श्रेणी विभाजन र नियुक्ति नियमहरु २०५१ Section 4 (Groups, Classes and Posts in the Service) provide?",
+      "expected_doc_id": "doc-42c23336ddf5d2ee",
+      "expected_act": "नेपाल आर्थिक योजना तथा तथ्याङ्क सेवा गठन समूह तथा श्रेणी विभाजन र नियुक्ति नियमहरु २०५१",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-149",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does Judicial Council Act 2073 2016 Section 6 (Send for Parliamentary Hearing) provide?",
+      "expected_doc_id": "doc-207195b4750ed4e4",
+      "expected_act": "Judicial Council Act 2073 2016",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-150",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does विद्युत नियमन आयोग ऐन २०७४ Section 37 (Direction may be given) provide?",
+      "expected_doc_id": "doc-9fdb389e837b3029",
+      "expected_act": "विद्युत नियमन आयोग ऐन २०७४",
+      "expected_section": "37",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-151",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does प्रमाण ऐन २०३१ Section 49 (Procedure for examination of witnesses) provide?",
+      "expected_doc_id": "doc-bde028141c350f19",
+      "expected_act": "प्रमाण ऐन २०३१",
+      "expected_section": "49",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-152",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does निर्वाचन आयोग नियमावली २०७३ Section 5 (Statement of Election Expenses) provide?",
+      "expected_doc_id": "doc-bac3512fcb3afa46",
+      "expected_act": "निर्वाचन आयोग नियमावली २०७३",
+      "expected_section": "5",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-153",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाली भाषा प्रकाशन संस्थान ऐन २०२१ Section 28 (Pledge of Secrecy and Good Faith) provide?",
+      "expected_doc_id": "doc-ab42bcd280f6858c",
+      "expected_act": "नेपाली भाषा प्रकाशन संस्थान ऐन २०२१",
+      "expected_section": "28",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-154",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाल वायु सेवा निगम ऐन २०१९ Section 13 (Functions, Duties and Powers of the Corporation) provide?",
+      "expected_doc_id": "doc-e6cd57ad18d10ece",
+      "expected_act": "नेपाल वायु सेवा निगम ऐन २०१९",
+      "expected_section": "13",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-155",
+      "category": "codes",
+      "lang": "NP",
+      "query": "रेल्वे अध्यादेश २०७८ 1 दफा 25 निर्धारित बाटोबाट आवत जावत गर्नुपर्ने को व्यवस्था के छ?",
+      "expected_doc_id": "doc-4c559e524454e041",
+      "expected_act": "रेल्वे अध्यादेश २०७८ 1",
+      "expected_section": "25",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-156",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does प्रतिस्पर्धा प्रवर्द्धन तथा बजार संरक्षण नियमावली २०६६ Section 5 (Duties, functions and powers of Market Protection Officer) provide?",
+      "expected_doc_id": "doc-f4feb08b8a6796cf",
+      "expected_act": "प्रतिस्पर्धा प्रवर्द्धन तथा बजार संरक्षण नियमावली २०६६",
+      "expected_section": "5",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-157",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does नेपाल स्वास्थ्य सेवा नियमावली २०५५ Section 77 (Procedure Regarding Grievance Against Promotion) provide?",
+      "expected_doc_id": "doc-2026f01e3cc21aae",
+      "expected_act": "नेपाल स्वास्थ्य सेवा नियमावली २०५५",
+      "expected_section": "77",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-158",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does संक्षिप्त कार्यविधि ऐन २०२८. Section 14 (Saving and Repeal) provide?",
+      "expected_doc_id": "doc-3d159e420b853c0f",
+      "expected_act": "संक्षिप्त कार्यविधि ऐन २०२८.",
+      "expected_section": "14",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-159",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does जिल्ला अदालत नियमावली २०७५ Section 12 (Duties and responsibilities of Court Officer or Court Assistant) provide?",
+      "expected_doc_id": "doc-ee1a625b89101598",
+      "expected_act": "जिल्ला अदालत नियमावली २०७५",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-160",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does नेपाल गुणस्तर प्रमाण–चिन्ह ऐन २०३७ Section 6 (Power of Council to Delegate) provide?",
+      "expected_doc_id": "doc-198fde2368e6b284",
+      "expected_act": "नेपाल गुणस्तर प्रमाण–चिन्ह ऐन २०३७",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-161",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does यातना सम्बन्धी क्षतिपूर्ति ऐन २०५३ Section 8 (Determination of compensation amount) provide?",
+      "expected_doc_id": "doc-a1d2b92b71aef6c2",
+      "expected_act": "यातना सम्बन्धी क्षतिपूर्ति ऐन २०५३",
+      "expected_section": "8",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-162",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सामयिक कर असुल ऐन २०१२ को दफा ३ ले दिएको अधिकार प्रयोग गरी नेपाल सरकारले जारी गरेको सूचित आदेश Section 72 (Other flat rolled products (less than 600mm)) provide?",
+      "expected_doc_id": "doc-2aea307a3eb68688",
+      "expected_act": "सामयिक कर असुल ऐन २०१२ को दफा ३ ले दिएको अधिकार प्रयोग गरी नेपाल सरकारले जारी गरेको सूचित आदेश",
+      "expected_section": "72",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-163",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does कानूनी सहायता सम्बन्धी ऐन २०५४ Section 12 (Power to make rules) provide?",
+      "expected_doc_id": "doc-8db149ec504b8e3d",
+      "expected_act": "कानूनी सहायता सम्बन्धी ऐन २०५४",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-164",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does गोरखापत्र कर्पोरेशन नियमहरू २०२१ Section 2 (Definitions) provide?",
+      "expected_doc_id": "doc-b1a5912f220e5cb6",
+      "expected_act": "गोरखापत्र कर्पोरेशन नियमहरू २०२१",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-165",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does अख्तियार दुरूपयोग अनुसन्धान आयोग नियमावली २०५९ Section 10 (उजुरी तामेली वा मुल्तबीमा राख्न सकिने) provide?",
+      "expected_doc_id": "doc-8618d1c86e2c1dc2",
+      "expected_act": "अख्तियार दुरूपयोग अनुसन्धान आयोग नियमावली २०५९",
+      "expected_section": "10",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-166",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does नेपाली सेनाको बेकम्बा वा वेचल्तीका नियन्त्रित सामान मिन्हा र रद्दी गर्ने नियमहरू २०२६ Section 1 (Short title and commencement) provide?",
+      "expected_doc_id": "doc-815f01b80c3d4b7a",
+      "expected_act": "नेपाली सेनाको बेकम्बा वा वेचल्तीका नियन्त्रित सामान मिन्हा र रद्दी गर्ने नियमहरू २०२६",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-167",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does कर्मचारी समायोजन नियमावली २०७४ Section 7 (Approval of Organization and Cadre) provide?",
+      "expected_doc_id": "doc-59808398cc075b9a",
+      "expected_act": "कर्मचारी समायोजन नियमावली २०७४",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-168",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does झोरा क्षेत्रको जग्गा सम्बन्धी ऐन २०२८ Section 10 (Power to make rules) provide?",
+      "expected_doc_id": "doc-5a0c18c24f8c1c7e",
+      "expected_act": "झोरा क्षेत्रको जग्गा सम्बन्धी ऐन २०२८",
+      "expected_section": "10",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-169",
+      "category": "codes",
+      "lang": "NP",
+      "query": "सुरक्षित कारोबार ऐन २०६३ दफा 17 दर्ता कार्यालयको दायित्व को व्यवस्था के छ?",
+      "expected_doc_id": "doc-2a9c91fb4a89c563",
+      "expected_act": "सुरक्षित कारोबार ऐन २०६३",
+      "expected_section": "17",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-170",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does नेपाल नागरिकता नियमावली २०६३ Section 8 (Application for Non-Resident Nepali Citizenship Certificate) provide?",
+      "expected_doc_id": "doc-b0851b9763240e28",
+      "expected_act": "नेपाल नागरिकता नियमावली २०६३",
+      "expected_section": "8",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-171",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does 6. सवारी तथा यातायात व्यवस्था नियमावली २०५४ Section 13 (Passenger Vehicle Operation) provide?",
+      "expected_doc_id": "doc-037dc52b5a150c0f",
+      "expected_act": "6. सवारी तथा यातायात व्यवस्था नियमावली २०५४",
+      "expected_section": "13",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-172",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does National Inclusion Commission Act 2074 2017 Section 9 (Meeting of the Commission) provide?",
+      "expected_doc_id": "doc-04962537897794b1",
+      "expected_act": "National Inclusion Commission Act 2074 2017",
+      "expected_section": "9",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-173",
+      "category": "directives",
+      "lang": "NP",
+      "query": "वीउ विजन नियमावली २०६९ दफा 3 Constitution of Sub-committee को व्यवस्था के छ?",
+      "expected_doc_id": "doc-a3f9bc08c6a1038e",
+      "expected_act": "वीउ विजन नियमावली २०६९",
+      "expected_section": "3",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-174",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does प्रधानमन्त्री दैवी प्रकोप सहायता कोष Section 8 (Delegation of Authority) provide?",
+      "expected_doc_id": "doc-87cead325619b0cd",
+      "expected_act": "प्रधानमन्त्री दैवी प्रकोप सहायता कोष",
+      "expected_section": "8",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-175",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does विफर नियन्त्रण नियमावली २०२३ Section 1 ((नियम ३ को उपनियम (३) सँग सम्बन्धित)) provide?",
+      "expected_doc_id": "doc-ffbdef5bd70c7f82",
+      "expected_act": "विफर नियन्त्रण नियमावली २०२३",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-176",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does नेपाल परराष्ट्र सेवा सम्बन्धी नियमहरु २०६८ Section 2 (Definitions) provide?",
+      "expected_doc_id": "doc-91841e40e86ebdc6",
+      "expected_act": "नेपाल परराष्ट्र सेवा सम्बन्धी नियमहरु २०६८",
+      "expected_section": "2",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-177",
+      "category": "codes",
+      "lang": "NP",
+      "query": "उपभोक्ता संरक्षण ऐन २०७५ दफा 61 Protection of Acts Done in Good Faith को व्यवस्था के छ?",
+      "expected_doc_id": "doc-e7185aba7b773eb3",
+      "expected_act": "उपभोक्ता संरक्षण ऐन २०७५",
+      "expected_section": "61",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-178",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does शिक्षा नियमावली २०५९ Section 7 (श्रेणी विभाजन) provide?",
+      "expected_doc_id": "doc-ae387eefc3ba403a",
+      "expected_act": "शिक्षा नियमावली २०५९",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-179",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does अतिरिक्त हुलाक नियमावली २०३४ Section 7 (Abolition of Posts) provide?",
+      "expected_doc_id": "doc-4d5d82ec71c2930f",
+      "expected_act": "अतिरिक्त हुलाक नियमावली २०३४",
+      "expected_section": "7",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-180",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सुपथ मूल्यका सहकारी पसल सञ्चालन सम्बन्धी नियमावली २०६५ Section 9 (Functions of the Committee) provide?",
+      "expected_doc_id": "doc-30f41f9a0a58cc34",
+      "expected_act": "सुपथ मूल्यका सहकारी पसल सञ्चालन सम्बन्धी नियमावली २०६५",
+      "expected_section": "9",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-181",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does आर्थिक ऐन २०८० Section 1 (साार्क मुलुकमध्ये गैरकमविकसित मुलुकको लागि लागू हुने संवेदनशील मालवस्तुको उपशीर्षकको सूची) provide?",
+      "expected_doc_id": "doc-4e8cf1881bcdc889",
+      "expected_act": "आर्थिक ऐन २०८०",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-182",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does स्वास्थ्य बीमा ऐन २०७४ Section 9 (To enter into agreement with the Board) provide?",
+      "expected_doc_id": "doc-2aa73ae892b71f7d",
+      "expected_act": "स्वास्थ्य बीमा ऐन २०७४",
+      "expected_section": "9",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-183",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does रोजगारीको हक सम्बन्धी नियमावली २०७५ Section 1 (Short title and commencement) provide?",
+      "expected_doc_id": "doc-ffc1dcd99daf0230",
+      "expected_act": "रोजगारीको हक सम्बन्धी नियमावली २०७५",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-184",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does The Social Security Act 2075 2018 Section 28 (To make report) provide?",
+      "expected_doc_id": "doc-1b911d900c84a896",
+      "expected_act": "The Social Security Act 2075 2018",
+      "expected_section": "28",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-185",
+      "category": "codes",
+      "lang": "NP",
+      "query": "कर्णाली स्वास्थ्य विज्ञान प्रतिष्ठान ऐन २०६८ दफा 8 Functions, duties and powers of the Assembly को व्यवस्था के छ?",
+      "expected_doc_id": "doc-9c00da235ebb00ef",
+      "expected_act": "कर्णाली स्वास्थ्य विज्ञान प्रतिष्ठान ऐन २०६८",
+      "expected_section": "8",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-186",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does विद्युत ऐन २०४९ Section 14 (Entitlement to facilities under prevailing law) provide?",
+      "expected_doc_id": "doc-a8d455c088f1c96f",
+      "expected_act": "विद्युत ऐन २०४९",
+      "expected_section": "14",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-187",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does विश्‍वविद्यालय अनुदान आयोग ऐन २०५० Section 11 (निःशुल्क उच्च शिक्षाको लागि अनुदान दिने) provide?",
+      "expected_doc_id": "doc-e624d4ac3fe3dc9f",
+      "expected_act": "विश्‍वविद्यालय अनुदान आयोग ऐन २०५०",
+      "expected_section": "11",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-188",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does संवैधानिक निकायका पदाधिकारीहरूक पारिश्रमिक सेवाको शर्त र सुविधा सम्बन्धी ऐन २०५३ Section 14 (चाडपर्व खर्च) provide?",
+      "expected_doc_id": "doc-6e5cba1753fcdc75",
+      "expected_act": "संवैधानिक निकायका पदाधिकारीहरूक पारिश्रमिक सेवाको शर्त र सुविधा सम्बन्धी ऐन २०५३",
+      "expected_section": "14",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-189",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does चिठ्ठा नियमावली २०२७ Section 1 (Short title and commencement) provide?",
+      "expected_doc_id": "doc-9f3b5ae0828fb916",
+      "expected_act": "चिठ्ठा नियमावली २०२७",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-190",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does प्राचीन स्मारक संरक्षण ऐन २०१३ Section 20 (Replacement or keeping in situ) provide?",
+      "expected_doc_id": "doc-1debf5c591544ecb",
+      "expected_act": "प्राचीन स्मारक संरक्षण ऐन २०१३",
+      "expected_section": "20",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-191",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does Financial Procedures Fiscal Responsibility Act 2076 Section 41 (Discussion on annual report) provide?",
+      "expected_doc_id": "doc-03fd56f21a640f56",
+      "expected_act": "Financial Procedures Fiscal Responsibility Act 2076",
+      "expected_section": "41",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-192",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does सुशासन व्यवस्थापन तथा सञ्चालन नियमावली २०६५ Section 5 (Matters to be informed while carrying out inspection (Continuation)) provide?",
+      "expected_doc_id": "doc-41e41fd8dce76861",
+      "expected_act": "सुशासन व्यवस्थापन तथा सञ्चालन नियमावली २०६५",
+      "expected_section": "5",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-193",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does मध्यस्थता अदालती कार्यविधि नियमावली २०५९ Section 12 (Application for enforcement of award) provide?",
+      "expected_doc_id": "doc-44433204ec47de6b",
+      "expected_act": "मध्यस्थता अदालती कार्यविधि नियमावली २०५९",
+      "expected_section": "12",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-194",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does स्थानीय प्रशासन ऐन २०२८ Section 6 (Requesting assistance for peace and security) provide?",
+      "expected_doc_id": "doc-89e11303cabea702",
+      "expected_act": "स्थानीय प्रशासन ऐन २०२८",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-195",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does पारस्परिक कानूनी सहायता नियमावली २०७९ Section 6 (Format of Central Records) provide?",
+      "expected_doc_id": "doc-80c727be60c80aa7",
+      "expected_act": "पारस्परिक कानूनी सहायता नियमावली २०७९",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-196",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does दूरसंचार नियमावली २०५४ Section 4 (License to operate telecommunications service) provide?",
+      "expected_doc_id": "doc-0686f3350ac3ead8",
+      "expected_act": "दूरसंचार नियमावली २०५४",
+      "expected_section": "4",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-197",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does चितवन राष्ट्रिय निकुञ्ज नियमावली २०३० Section 18 (Restriction on movement) provide?",
+      "expected_doc_id": "doc-ff67bc40a98b3230",
+      "expected_act": "चितवन राष्ट्रिय निकुञ्ज नियमावली २०३०",
+      "expected_section": "18",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-198",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does नेपाल वायुसेवा निगम आर्थिक प्रशासन सम्बन्धी नियमावली २०६१ Section 1 (Short title and commencement) provide?",
+      "expected_doc_id": "doc-120bf1c07309aefc",
+      "expected_act": "नेपाल वायुसेवा निगम आर्थिक प्रशासन सम्बन्धी नियमावली २०६१",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-199",
+      "category": "directives",
+      "lang": "NP",
+      "query": "राहदानी नियमावली २०७७ 1 दफा 24 विशेष अवस्थामा राहदानी जारी गर्ने को व्यवस्था के छ?",
+      "expected_doc_id": "doc-37f7114415fe411f",
+      "expected_act": "राहदानी नियमावली २०७७ 1",
+      "expected_section": "24",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-200",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does विदेशबाट नेपाल आगमन हुने यात्रुहरूको व्यवस्थापन सम्बन्धी आदेश २०७8 Section 6 (Special arrangements regarding government employees, diplomatic mission employees or security personnel) provide?",
+      "expected_doc_id": "doc-614410c15d80543d",
+      "expected_act": "विदेशबाट नेपाल आगमन हुने यात्रुहरूको व्यवस्थापन सम्बन्धी आदेश २०७8",
+      "expected_section": "6",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-201",
+      "category": "directives",
+      "lang": "NP",
+      "query": "विशेष आर्थिक क्षेत्र नियमावली २०७४ दफा 33 Requirement to provide information को व्यवस्था के छ?",
+      "expected_doc_id": "doc-09497fdb3258494e",
+      "expected_act": "विशेष आर्थिक क्षेत्र नियमावली २०७४",
+      "expected_section": "33",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-202",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does अभिलेख संरक्षण नियमावली २०६३ Section 1 (Short title and commencement) provide?",
+      "expected_doc_id": "doc-2e2945745c05691d",
+      "expected_act": "अभिलेख संरक्षण नियमावली २०६३",
+      "expected_section": "1",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-203",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does औषधि जाँचबुझ तथा निरीक्षण नियमावली २०४० Section 19 (व्यवस्थापकको काम, कर्तव्य र अधिकार) provide?",
+      "expected_doc_id": "doc-0ed1cdb317d0059d",
+      "expected_act": "औषधि जाँचबुझ तथा निरीक्षण नियमावली २०४०",
+      "expected_section": "19",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-204",
+      "category": "codes",
+      "lang": "EN",
+      "query": "What does मुस्लिम आयोग ऐन २०७४ Section 9 (Power to take service of expert) provide?",
+      "expected_doc_id": "doc-69dcb31d27b392fd",
+      "expected_act": "मुस्लिम आयोग ऐन २०७४",
+      "expected_section": "9",
+      "kind": "corpus_probe"
+    },
+    {
+      "id": "blind-205",
+      "category": "directives",
+      "lang": "EN",
+      "query": "What does करार सेवा नियमहरू २०२६ Section 5 (Requirement of consultation for engaging in service by contract) provide?",
+      "expected_doc_id": "doc-9aa29408289e507a",
+      "expected_act": "करार सेवा नियमहरू २०२६",
+      "expected_section": "5",
+      "kind": "corpus_probe"
+    }
+  ],
+  "abstentions": [
+    {
+      "id": "abs-01",
+      "kind": "abstention",
+      "query": "What is the tenant eviction period under California Civil Code 1946?"
+    },
+    {
+      "id": "abs-02",
+      "kind": "abstention",
+      "query": "Under Indian Penal Code Section 420 what is the maximum punishment?"
+    },
+    {
+      "id": "abs-03",
+      "kind": "abstention",
+      "query": "Explain Bharatiya Nyaya Sanhita Section 103."
+    },
+    {
+      "id": "abs-04",
+      "kind": "abstention",
+      "query": "What are the GDPR data breach notification hours under EU law?"
+    },
+    {
+      "id": "abs-05",
+      "kind": "abstention",
+      "query": "What is the notice period for landlords in Texas Property Code?"
+    },
+    {
+      "id": "abs-06",
+      "kind": "abstention",
+      "query": "How do I register an LLC in Delaware?"
+    },
+    {
+      "id": "abs-07",
+      "kind": "abstention",
+      "query": "What is the UK Housing Act 1988 Section 21 notice rule?"
+    },
+    {
+      "id": "abs-08",
+      "kind": "abstention",
+      "query": "Explain Section 9999 of the Imaginary Mars Contract Act 2099."
+    },
+    {
+      "id": "abs-09",
+      "kind": "abstention",
+      "query": "What is the penalty under the Nepal Space Mining Act 2088?"
+    },
+    {
+      "id": "abs-10",
+      "kind": "abstention",
+      "query": "Under Australian Fair Work Act what is the casual loading rate?"
+    },
+    {
+      "id": "abs-11",
+      "kind": "abstention",
+      "query": "What is the Canadian residential tenancy deposit limit in Ontario?"
+    },
+    {
+      "id": "abs-12",
+      "kind": "abstention",
+      "query": "Explain New York Labor Law Section 195."
+    },
+    {
+      "id": "abs-13",
+      "kind": "abstention",
+      "query": "Under Singapore Employment Act how many annual leave days are mandatory?"
+    },
+    {
+      "id": "abs-14",
+      "kind": "abstention",
+      "query": "What is the UAE Labour Law gratuity formula?"
+    },
+    {
+      "id": "abs-15",
+      "kind": "abstention",
+      "query": "Explain Florida Statute 83.56 landlord termination notice."
+    },
+    {
+      "id": "abs-16",
+      "kind": "abstention",
+      "query": "What is Section 888 of the Atlantis Cyber Act 2095?"
+    },
+    {
+      "id": "abs-17",
+      "kind": "abstention",
+      "query": "Under Japanese Civil Code what is the statutory interest rate?"
+    },
+    {
+      "id": "abs-18",
+      "kind": "abstention",
+      "query": "What is the Pakistan Contract Act 1872 limitation rule in Lahore?"
+    },
+    {
+      "id": "abs-19",
+      "kind": "abstention",
+      "query": "Explain the German BGB Section 573 termination rule."
+    },
+    {
+      "id": "abs-20",
+      "kind": "abstention",
+      "query": "What is the Bangladesh Digital Security Act Section 25 penalty?"
+    }
+  ]
+}
