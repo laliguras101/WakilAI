@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import '../models/prompt_models.dart' show NkpPrecedentItem, parseNkpPrecedents;
 import '../models/statute_citation.dart';
 import '../models/statutory_takeaway.dart';
 import 'backend_discovery.dart';
@@ -182,6 +183,13 @@ class ChatMessage {
   /// [toJson]; never part of the 9-field Firestore create payload.
   final List<StatuteCitationDetail> citationDetails;
 
+  /// Transient real Gemini reasoning, tool steps, grounding flags, and NKP precedents.
+  final String thinking;
+  final List<String> toolSteps;
+  final bool usedRag;
+  final bool usedNkp;
+  final List<NkpPrecedentItem> nkpPrecedents;
+
   final bool hasCanvasDoc;
   final String canvasDocId;
   final bool flagged;
@@ -209,9 +217,16 @@ class ChatMessage {
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail> citationDetails =
         const <StatuteCitationDetail>[],
+    this.thinking = '',
+    List<String> toolSteps = const <String>[],
+    this.usedRag = false,
+    this.usedNkp = false,
+    List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
   }) : citationDetails = List<StatuteCitationDetail>.unmodifiable(
          citationDetails,
        ),
+       toolSteps = List<String>.unmodifiable(toolSteps),
+       nkpPrecedents = List<NkpPrecedentItem>.unmodifiable(nkpPrecedents),
        takeaways = List<StatutoryTakeaway>.unmodifiable(
           takeaways ??
               (ChatHistoryService.normalizeSender(sender) == 'ASSISTANT'
@@ -235,6 +250,11 @@ class ChatMessage {
     DateTime? createdAt,
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail>? citationDetails,
+    String? thinking,
+    List<String>? toolSteps,
+    bool? usedRag,
+    bool? usedNkp,
+    List<NkpPrecedentItem>? nkpPrecedents,
   }) {
     final nextSender = sender ?? this.sender;
     final nextContent = content ?? this.content;
@@ -264,6 +284,11 @@ class ChatMessage {
       createdAt: createdAt ?? this.createdAt,
       takeaways: nextTakeaways,
       citationDetails: citationDetails ?? this.citationDetails,
+      thinking: thinking ?? this.thinking,
+      toolSteps: toolSteps ?? this.toolSteps,
+      usedRag: usedRag ?? this.usedRag,
+      usedNkp: usedNkp ?? this.usedNkp,
+      nkpPrecedents: nkpPrecedents ?? this.nkpPrecedents,
     );
   }
 
@@ -286,6 +311,12 @@ class ChatMessage {
         'citationDetails': citationDetails
             .map((item) => item.toJson())
             .toList(),
+      if (thinking.isNotEmpty) 'thinking': thinking,
+      if (toolSteps.isNotEmpty) 'toolSteps': toolSteps,
+      if (usedRag) 'usedRag': true,
+      if (usedNkp) 'usedNkp': true,
+      if (nkpPrecedents.isNotEmpty)
+        'nkpPrecedents': nkpPrecedents.map((item) => item.toJson()).toList(),
     };
   }
 
@@ -392,6 +423,13 @@ class ChatMessage {
       createdAt: ChatHistoryService.parseDateTime(json['createdAt']),
       takeaways: hydratedTakeaways,
       citationDetails: parseStatuteCitationDetails(json['citationDetails']),
+      thinking: (json['thinking'] as String?) ?? '',
+      toolSteps: (json['toolSteps'] is List)
+          ? (json['toolSteps'] as List).map((e) => e.toString()).toList()
+          : const <String>[],
+      usedRag: json['usedRag'] == true,
+      usedNkp: json['usedNkp'] == true,
+      nkpPrecedents: parseNkpPrecedents(json['nkpPrecedents']),
     );
   }
 }
@@ -422,6 +460,15 @@ class _UserChatCache {
 /// `US-19`, `US-20`, `US-21`) with Cloud Firestore synchronization, encrypted
 /// local fallback persistence, and optional FastAPI `/api/v1/chat` integration.
 class ChatHistoryService {
+  /// Optional hook notified when `/api/v1/chat` emits Hermes memory audit events.
+  void Function(List<Map<String, dynamic>> events)? onMemoryEvents;
+
+  /// Optional per-turn user/chat metadata passed to `/api/v1/chat`.
+  String? activeMemoryUserId;
+  String? activeMemoryChatId;
+  bool activeTemporaryChat = false;
+  List<Map<String, String>> pendingAttachments = const <Map<String, String>>[];
+
   static const String _defaultSystemPrompt =
       'You are Wakil, an AI legal intelligence assistant grounded exclusively in the Constitution of Nepal and Muluki Codes.';
   static const String _defaultFoundationModel = 'gemini-2.5-flash';
@@ -983,6 +1030,186 @@ class ChatHistoryService {
       query,
       sender: sender,
       language: language,
+    );
+  }
+
+  /// Appends a completed turn directly (e.g. from Gemini Live voice/video or
+  /// Canvas extraction) without calling `/api/v1/chat`, preserving Firestore
+  /// parent-existence gating and local encrypted caching.
+  Future<ChatTurnResult> recordCompletedTurn(
+    String userId,
+    String threadId, {
+    required String userText,
+    required String assistantText,
+    String sender = 'VOICE',
+    String language = 'EN',
+    List<String> citations = const <String>[],
+    bool hasCanvasDoc = false,
+    String canvasDocId = '',
+  }) async {
+    final safeUid = sanitizeId(userId);
+    final normalizedLang = normalizeLanguageCode(language);
+    final safeSender = normalizeSender(sender);
+    final cache = await _readCache(safeUid);
+    final firestore = _liveFirestore;
+    final safeChatId = threadId.trim().isNotEmpty
+        ? sanitizeId(threadId, fallback: _generateId('chat'))
+        : _generateId('chat');
+
+    ChatThread? parentThread;
+    for (final item in cache.threads) {
+      if (item.id == safeChatId) {
+        parentThread = item;
+        break;
+      }
+    }
+    final now = DateTime.now().toUtc();
+    final isNewParent = parentThread == null;
+    final fallbackTitle = userText.trim().isNotEmpty
+        ? userText.trim()
+        : assistantText.trim();
+    parentThread ??= ChatThread(
+      id: safeChatId,
+      userId: safeUid,
+      title: clampTitle(fallbackTitle, language: normalizedLang),
+      lastMessage: '',
+      pinned: false,
+      language: normalizedLang,
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    final priorMessages = List<ChatMessage>.from(
+      cache.messagesByThread[safeChatId] ?? const <ChatMessage>[],
+    );
+
+    DocumentReference<Map<String, dynamic>>? chatDocRef;
+    if (firestore != null) {
+      chatDocRef = firestore
+          .collection('users')
+          .doc(safeUid)
+          .collection('chats')
+          .doc(safeChatId);
+      try {
+        if (isNewParent) {
+          await chatDocRef
+              .set(parentThread.toFirestoreCreate())
+              .timeout(_operationTimeout);
+        } else {
+          final existingDoc = await chatDocRef.get().timeout(_operationTimeout);
+          if (!existingDoc.exists) {
+            await chatDocRef
+                .set(parentThread.toFirestoreCreate())
+                .timeout(_operationTimeout);
+          }
+        }
+      } catch (error) {
+        debugPrint('Wakil recordCompletedTurn parent warning: $error');
+      }
+    }
+
+    final cleanUser = userText.trim();
+    final cleanAssistant = assistantText.trim();
+    final userMsgObj = ChatMessage(
+      id: _generateId('msg_u'),
+      userId: safeUid,
+      chatId: safeChatId,
+      sender: safeSender,
+      content: clampContent(cleanUser.isNotEmpty ? cleanUser : 'Voice inquiry'),
+      citations: const <String>[],
+      hasCanvasDoc: false,
+      canvasDocId: '',
+      flagged: false,
+      createdAt: now,
+    );
+    final assistantCreatedAt = now.add(const Duration(milliseconds: 1));
+    final clampedCitations = clampCitations(citations);
+    final assistantMsgObj = ChatMessage(
+      id: _generateId('msg_a'),
+      userId: safeUid,
+      chatId: safeChatId,
+      sender: 'ASSISTANT',
+      content: clampContent(
+        cleanAssistant.isNotEmpty ? cleanAssistant : 'Completed.',
+      ),
+      citations: clampedCitations,
+      hasCanvasDoc: hasCanvasDoc,
+      canvasDocId: hasCanvasDoc ? clampCanvasDocId(canvasDocId) : '',
+      flagged: false,
+      createdAt: assistantCreatedAt,
+    );
+
+    if (chatDocRef != null) {
+      try {
+        if (cleanUser.isNotEmpty) {
+          await chatDocRef
+              .collection('messages')
+              .doc(userMsgObj.id)
+              .set(userMsgObj.toFirestoreCreate())
+              .timeout(_operationTimeout);
+        }
+        if (cleanAssistant.isNotEmpty) {
+          await chatDocRef
+              .collection('messages')
+              .doc(assistantMsgObj.id)
+              .set(assistantMsgObj.toFirestoreCreate())
+              .timeout(_operationTimeout);
+        }
+      } catch (error) {
+        debugPrint('Wakil recordCompletedTurn message warning: $error');
+      }
+    }
+
+    final isDefaultTitle =
+        parentThread.title == 'New Legal Inquiry' ||
+        parentThread.title == 'नयाँ कानुनी जिज्ञासा';
+    final updatedThread = parentThread.copyWith(
+      title: isDefaultTitle
+          ? clampTitle(fallbackTitle, language: normalizedLang)
+          : parentThread.title,
+      lastMessage: clampLastMessage(
+        cleanAssistant.isNotEmpty ? cleanAssistant : cleanUser,
+      ),
+      language: normalizedLang,
+      updatedAt: assistantCreatedAt,
+    );
+    if (chatDocRef != null) {
+      try {
+        await chatDocRef
+            .update(
+              updatedThread.toFirestoreUpdate(
+                title: updatedThread.title,
+                lastMessage: updatedThread.lastMessage,
+                language: updatedThread.language,
+              ),
+            )
+            .timeout(_operationTimeout);
+      } catch (error) {
+        debugPrint('Wakil recordCompletedTurn thread update warning: $error');
+      }
+    }
+
+    final latestCache = await _readCache(safeUid);
+    final updatedThreads = <ChatThread>[
+      updatedThread,
+      ...latestCache.threads.where((t) => t.id != safeChatId),
+    ];
+    final nextMessages = Map<String, List<ChatMessage>>.from(
+      latestCache.messagesByThread,
+    );
+    nextMessages[safeChatId] = _sortMessages(<ChatMessage>[
+      ...priorMessages,
+      if (cleanUser.isNotEmpty) userMsgObj,
+      if (cleanAssistant.isNotEmpty) assistantMsgObj,
+    ]);
+    await _writeCache(
+      safeUid,
+      _UserChatCache(threads: updatedThreads, messagesByThread: nextMessages),
+    );
+    return ChatTurnResult(
+      thread: updatedThread,
+      userMessage: userMsgObj,
+      assistantMessage: assistantMsgObj,
     );
   }
 
@@ -1617,6 +1844,12 @@ class ChatHistoryService {
         'language': normalizeLanguageCode(language),
         'use_rag': true,
         'web_search': 'auto',
+        if (activeMemoryUserId != null && activeMemoryUserId!.trim().isNotEmpty)
+          'user_id': activeMemoryUserId!.trim(),
+        if (activeMemoryChatId != null && activeMemoryChatId!.trim().isNotEmpty)
+          'chat_id': activeMemoryChatId!.trim(),
+        if (activeTemporaryChat) 'temporary_chat': true,
+        if (pendingAttachments.isNotEmpty) 'attachments': pendingAttachments,
       });
       // `request.headers.contentType` is already set above; assigning
       // `request.encoding` here throws "IOSink encoding is not mutable" and
@@ -1646,6 +1879,17 @@ class ChatHistoryService {
         return null;
       }
 
+      final memEventsRaw = decoded['memory_events'];
+      if (memEventsRaw is List && memEventsRaw.isNotEmpty) {
+        final events = memEventsRaw
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false);
+        if (events.isNotEmpty) {
+          onMemoryEvents?.call(events);
+        }
+      }
+
       final responseLang = normalizeLanguageCode(
         decoded['language'] as String? ?? language,
       );
@@ -1672,19 +1916,28 @@ class ChatHistoryService {
       }
 
       final clampedCitations = clampCitations(extractedCitations);
-      final jsonTakeaways = StatutoryTakeawayParser.fromJsonList(
-        decoded['takeaways'],
-        citations: clampedCitations,
-      );
-      final inlineTakeaways = StatutoryTakeawayParser.parse(
-        answer,
-        citations: clampedCitations,
-      );
-      final resolvedTakeaways = jsonTakeaways.isNotEmpty
-          ? jsonTakeaways
-          : inlineTakeaways;
+      final hasCanvasTag =
+          answer.toLowerCase().contains('<canvas-doc') ||
+          answer.toLowerCase().contains('</canvas-doc');
+      final jsonTakeaways = hasCanvasTag
+          ? const <StatutoryTakeaway>[]
+          : StatutoryTakeawayParser.fromJsonList(
+              decoded['takeaways'],
+              citations: clampedCitations,
+            );
+      final inlineTakeaways = hasCanvasTag
+          ? const <StatutoryTakeaway>[]
+          : StatutoryTakeawayParser.parse(
+              answer,
+              citations: clampedCitations,
+            );
+      final resolvedTakeaways = hasCanvasTag
+          ? const <StatutoryTakeaway>[]
+          : (jsonTakeaways.isNotEmpty ? jsonTakeaways : inlineTakeaways);
       var resolvedAnswer = answer;
-      if (jsonTakeaways.isNotEmpty && inlineTakeaways.isEmpty) {
+      if (!hasCanvasTag &&
+          jsonTakeaways.isNotEmpty &&
+          inlineTakeaways.isEmpty) {
         final split = StatutoryTakeawayParser.splitContent(
           answer,
           citations: clampedCitations,
