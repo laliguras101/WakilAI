@@ -7,17 +7,31 @@ import json
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
-from typing import Any, AsyncIterator, Literal, Mapping, Optional, Sequence
+from typing import Any, AsyncIterator, Callable, Literal, Mapping, Optional, Sequence
 
 from app.config import Settings, get_settings
 from app.ingestion.pipeline import IngestionPipeline
-from app.llm.prompts import build_rag_messages, extract_statutory_takeaways
+from app.llm.prompts import (
+    build_rag_messages,
+    build_wakil_system_prompt,
+    detect_query_language,
+    extract_statutory_takeaways,
+    is_nepglish,
+    trim_history,
+)
 from app.llm.providers import (
     LLMConfigurationError,
     LLMProviderError,
     LLMRouter,
     sanitize_error_message,
+)
+from app.llm.tools import (
+    TOOL_SEARCH_LAW,
+    TOOL_SEARCH_WEB,
+    ToolRunState,
+    openai_tool_specs,
 )
 from app.rag.hybrid_retriever import HybridRetriever
 from app.schemas import (
@@ -492,79 +506,343 @@ class WakilRAGPipeline:
             web_results=web_results,
         )
 
+    # ------------------------------------------------------------------
+    # Wakil Agentic Chat (model-driven tool calls: RAG + web search)
+    # ------------------------------------------------------------------
+
+    def build_wakil_messages(
+        self,
+        *,
+        query: str,
+        history: Sequence[ChatMessageItem | OpenAIChatMessage | Mapping[str, str]] = (),
+        language: Literal["auto", "EN", "NP"] = "auto",
+        has_rag_tool: bool = True,
+        has_web_tool: bool = True,
+        web_mode: str = "auto",
+        extra_system_instruction: Optional[str] = None,
+        max_history_tokens: int = 2000,
+    ) -> tuple[list[dict[str, Any]], Literal["EN", "NP"]]:
+        """Build Wakil's identity system prompt + trimmed history + raw user query.
+
+        No keyword/intent classification happens here: the model itself decides
+        whether to greet, chat, or call the law/web tools.
+        """
+        resolved_lang = detect_query_language(query, preferred=language)
+        nepglish = resolved_lang == "EN" and is_nepglish(query)
+        system_prompt = build_wakil_system_prompt(
+            resolved_lang,
+            has_rag_tool=has_rag_tool,
+            has_web_tool=has_web_tool,
+            web_mode=web_mode,
+            nepglish_detected=nepglish,
+            extra_instruction=extra_system_instruction,
+            today=date.today().isoformat(),
+        )
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        messages.extend(trim_history(history, max_history_tokens=max_history_tokens))
+        messages.append({"role": "user", "content": query.strip()})
+        return messages, resolved_lang
+
+    async def _execute_law_tool(
+        self,
+        state: ToolRunState,
+        arguments: Mapping[str, Any],
+        *,
+        top_k: int,
+        base_filters: Optional[SearchFilter],
+    ) -> dict[str, Any]:
+        query = str(arguments.get("query") or "").strip()
+        if not query:
+            return {"error": "Missing required 'query' argument."}
+        try:
+            k = int(arguments.get("top_k") or top_k)
+        except (TypeError, ValueError):
+            k = top_k
+        k = max(1, min(10, k))
+
+        filter_data: dict[str, Any] = {}
+        if base_filters is not None:
+            filter_data.update(base_filters.model_dump(exclude_none=True))
+        if arguments.get("act_name"):
+            filter_data["act_name"] = str(arguments["act_name"]).strip()
+        if arguments.get("section_num") is not None and str(arguments["section_num"]).strip():
+            filter_data["section_num"] = str(arguments["section_num"]).strip()
+        if arguments.get("category"):
+            try:
+                filter_data["category"] = CategoryEnum(str(arguments["category"]))
+            except Exception:
+                filter_data.pop("category", None)
+        tool_filters = SearchFilter(**filter_data) if filter_data else None
+
+        try:
+            rag_resp = await self.rag_search(
+                RAGSearchRequest(
+                    query=query,
+                    top_k=k,
+                    filters=tool_filters,
+                    use_dense=True,
+                    use_bm25=True,
+                )
+            )
+        except Exception as exc:
+            return {"error": f"Nepal law database search failed ({type(exc).__name__})."}
+
+        chunks = list(rag_resp.results)
+        try:
+            chunks = await self._with_precedent_notes(chunks)
+        except Exception:
+            pass
+        state.add_citations(chunks)
+        state.rag_called = True
+
+        results: list[dict[str, Any]] = []
+        for chunk in chunks[:k]:
+            label = chunk.citation_label or chunk.act_name or chunk.doc_id
+            item: dict[str, Any] = {
+                "citation": label,
+                "act_name": chunk.act_name,
+                "section_num": chunk.section_num,
+                "section_title": chunk.section_title,
+                "category": chunk.category.value,
+                "language": chunk.language,
+                "text": chunk.text[:2000],
+                "source_url": chunk.source_url,
+                "relevance": round(float(chunk.score or 0.0), 4),
+            }
+            if chunk.precedent_notes:
+                item["precedent_notes"] = [
+                    note.model_dump(mode="json") for note in chunk.precedent_notes
+                ]
+            results.append(item)
+
+        payload: dict[str, Any] = {"results": results}
+        if not results:
+            payload["note"] = (
+                "No relevant passages were found in the Nepal law database for this query. "
+                "You may retry with a shorter or differently-phrased query."
+            )
+        return payload
+
+    async def _execute_web_tool(
+        self,
+        state: ToolRunState,
+        arguments: Mapping[str, Any],
+        *,
+        web_max_results: int,
+        nepal_legal_web_only: bool,
+    ) -> dict[str, Any]:
+        query = str(arguments.get("query") or "").strip()
+        if not query:
+            return {"error": "Missing required 'query' argument."}
+        try:
+            k = int(arguments.get("max_results") or web_max_results)
+        except (TypeError, ValueError):
+            k = web_max_results
+        k = max(1, min(8, k))
+        try:
+            web_resp = await self.search_web(
+                WebSearchRequest(
+                    query=query,
+                    max_results=k,
+                    nepal_legal_only=nepal_legal_web_only,
+                    fetch_page_content=False,
+                )
+            )
+        except Exception as exc:
+            return {"error": f"Web search failed ({type(exc).__name__})."}
+
+        results = list(web_resp.results)
+        state.add_web_results(results)
+        state.web_called = True
+        out: list[dict[str, Any]] = []
+        for hit in results[:k]:
+            out.append(
+                {
+                    "title": hit.title,
+                    "url": hit.url,
+                    "citation": f"[Web: {hit.title}]({hit.url})",
+                    "snippet": (hit.content or hit.snippet or "")[:1200],
+                    "domain": hit.domain,
+                    "published_date": hit.published_date,
+                    "source": hit.source,
+                }
+            )
+        payload: dict[str, Any] = {"results": out}
+        if getattr(web_resp, "error", None):
+            payload["warning"] = web_resp.error
+        if not out:
+            payload["note"] = "No web results were returned for this query."
+        return payload
+
+    def _make_tool_executor(
+        self,
+        *,
+        state: ToolRunState,
+        top_k: int = 6,
+        filters: Optional[SearchFilter] = None,
+        web_max_results: int = 4,
+        nepal_legal_web_only: bool = True,
+        rag_enabled: bool = True,
+        web_enabled: bool = True,
+    ) -> Callable[[str, dict[str, Any]], Any]:
+        async def execute(name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+            args = dict(arguments or {})
+            state.record_call(name, args)
+            if name == TOOL_SEARCH_LAW:
+                if not rag_enabled:
+                    return {"error": "The Nepal law database tool is disabled for this request."}
+                return await self._execute_law_tool(
+                    state,
+                    args,
+                    top_k=top_k,
+                    base_filters=filters,
+                )
+            if name == TOOL_SEARCH_WEB:
+                if not web_enabled:
+                    return {"error": "Live web search is disabled for this request."}
+                return await self._execute_web_tool(
+                    state,
+                    args,
+                    web_max_results=web_max_results,
+                    nepal_legal_web_only=nepal_legal_web_only,
+                )
+            return {"error": f"Unknown tool: {name}"}
+
+        return execute
+
+    async def run_agent_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, Any],
+        state: ToolRunState,
+        *,
+        top_k: int = 6,
+        filters: Optional[SearchFilter] = None,
+        web_max_results: int = 4,
+        nepal_legal_web_only: bool = True,
+        rag_enabled: bool = True,
+        web_enabled: bool = True,
+    ) -> dict[str, Any]:
+        """Public entry point for executing a single Wakil tool call (used by the Live relay)."""
+        executor = self._make_tool_executor(
+            state=state,
+            top_k=top_k,
+            filters=filters,
+            web_max_results=web_max_results,
+            nepal_legal_web_only=nepal_legal_web_only,
+            rag_enabled=rag_enabled,
+            web_enabled=web_enabled,
+        )
+        return await executor(name, arguments)
+
     async def chat(self, req: ChatRequest) -> ChatResponse:
-        """Execute full grounded RAG + optional web search + LLM completion."""
+        """Answer via Wakil's identity prompt with model-decided RAG/web tool calls."""
         t0 = time.perf_counter()
-        ctx = await self._prepare_chat_context(
+        rag_enabled = req.use_rag
+        web_enabled = req.web_search != WebSearchMode.OFF
+        messages, resolved_lang = self.build_wakil_messages(
             query=req.query,
             history=req.history,
             language=req.language,
+            has_rag_tool=rag_enabled,
+            has_web_tool=web_enabled,
+            web_mode=req.web_search.value,
+        )
+        state = ToolRunState()
+        executor = self._make_tool_executor(
+            state=state,
             top_k=req.top_k,
             filters=req.filters,
-            use_rag=req.use_rag,
-            web_search=req.web_search,
             web_max_results=req.web_max_results,
             nepal_legal_web_only=req.nepal_legal_web_only,
+            rag_enabled=rag_enabled,
+            web_enabled=web_enabled,
         )
-        completion = await self.llm_router.complete(ctx.messages, llm=req.llm)
+        completion = await self.llm_router.complete_with_tools(
+            messages,
+            tool_executor=executor,
+            tools=openai_tool_specs(include_rag=rag_enabled, include_web=web_enabled),
+            llm=req.llm,
+        )
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-        takeaways = extract_statutory_takeaways(completion.content, ctx.citations)
+        takeaways = extract_statutory_takeaways(completion.content, state.citations)
         return ChatResponse(
             answer=completion.content,
-            language=ctx.resolved_language,
+            language=resolved_lang,
             provider=completion.provider,
             model=completion.model,
-            used_rag=ctx.used_rag,
-            used_web_search=ctx.used_web_search,
-            citations=ctx.citations,
-            web_results=ctx.web_results,
+            used_rag=state.rag_called,
+            used_web_search=state.web_called,
+            citations=state.citations,
+            web_results=state.web_results,
             takeaways=takeaways,
             usage=completion.usage,
             latency_ms=latency_ms,
         )
 
     async def chat_stream(self, req: ChatRequest) -> AsyncIterator[dict[str, Any]]:
-        """Yield SSE event dictionaries (`meta`, `token`, `done`, or `error`) for `/api/v1/chat/stream`."""
+        """Yield SSE event dictionaries (`meta`, `token`, `done`, `error`) for the agentic chat stream."""
         t0 = time.perf_counter()
-        ctx = await self._prepare_chat_context(
+        rag_enabled = req.use_rag
+        web_enabled = req.web_search != WebSearchMode.OFF
+        messages, resolved_lang = self.build_wakil_messages(
             query=req.query,
             history=req.history,
             language=req.language,
-            top_k=req.top_k,
-            filters=req.filters,
-            use_rag=req.use_rag,
-            web_search=req.web_search,
-            web_max_results=req.web_max_results,
-            nepal_legal_web_only=req.nepal_legal_web_only,
+            has_rag_tool=rag_enabled,
+            has_web_tool=web_enabled,
+            web_mode=req.web_search.value,
         )
         route = self.llm_router.resolve_route(req.llm)
         # Validate credentials before emitting `meta` so missing key errors fail cleanly with HTTP status.
         self.llm_router._validate_route_credentials(route)
 
-        yield {
-            "event": "meta",
-            "data": json.dumps(
-                {
-                    "language": ctx.resolved_language,
-                    "provider": route.provider,
-                    "model": route.model,
-                    "used_rag": ctx.used_rag,
-                    "used_web_search": ctx.used_web_search,
-                    "citations": [c.model_dump(mode="json") for c in ctx.citations],
-                    "web_results": [w.model_dump(mode="json") for w in ctx.web_results],
-                },
-                ensure_ascii=False,
-            ),
-        }
+        def _meta_event(provider: str, model: str) -> dict[str, Any]:
+            return {
+                "event": "meta",
+                "data": json.dumps(
+                    {
+                        "language": resolved_lang,
+                        "provider": provider,
+                        "model": model,
+                        "used_rag": state.rag_called,
+                        "used_web_search": state.web_called,
+                        "citations": [c.model_dump(mode="json") for c in state.citations],
+                        "web_results": [w.model_dump(mode="json") for w in state.web_results],
+                    },
+                    ensure_ascii=False,
+                ),
+            }
+
+        state = ToolRunState()
+        yield _meta_event(route.provider, route.model)
+
+        executor = self._make_tool_executor(
+            state=state,
+            top_k=req.top_k,
+            filters=req.filters,
+            web_max_results=req.web_max_results,
+            nepal_legal_web_only=req.nepal_legal_web_only,
+            rag_enabled=rag_enabled,
+            web_enabled=web_enabled,
+        )
 
         answer_parts: list[str] = []
         last_usage: dict[str, int] = {}
         actual_provider = route.provider
         actual_model = route.model
         try:
-            async for chunk in self.llm_router.stream(ctx.messages, llm=req.llm):
+            async for chunk in self.llm_router.stream_with_tools(
+                messages,
+                tool_executor=executor,
+                tools=openai_tool_specs(include_rag=rag_enabled, include_web=web_enabled),
+                llm=req.llm,
+            ):
                 actual_provider = chunk.provider or actual_provider
                 actual_model = chunk.model or actual_model
+                if chunk.tool_event:
+                    # Re-emit meta with freshly gathered citations/web results.
+                    yield _meta_event(actual_provider, actual_model)
                 if chunk.delta:
                     answer_parts.append(chunk.delta)
                     yield {
@@ -589,17 +867,19 @@ class WakilRAGPipeline:
 
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
         full_answer = "".join(answer_parts)
-        takeaways = extract_statutory_takeaways(full_answer, ctx.citations)
+        takeaways = extract_statutory_takeaways(full_answer, state.citations)
         yield {
             "event": "done",
             "data": json.dumps(
                 {
                     "answer": full_answer,
-                    "language": ctx.resolved_language,
+                    "language": resolved_lang,
                     "provider": actual_provider,
                     "model": actual_model,
-                    "used_rag": ctx.used_rag,
-                    "used_web_search": ctx.used_web_search,
+                    "used_rag": state.rag_called,
+                    "used_web_search": state.web_called,
+                    "citations": [c.model_dump(mode="json") for c in state.citations],
+                    "web_results": [w.model_dump(mode="json") for w in state.web_results],
                     "takeaways": [t.model_dump(mode="json") for t in takeaways],
                     "usage": last_usage,
                     "latency_ms": latency_ms,

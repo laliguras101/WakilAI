@@ -69,16 +69,71 @@ def _install_fake_openai_chat(
     stream_pieces: list[str],
 ) -> None:
     class FakeCompletion:
-        def __init__(self, text: str) -> None:
+        def __init__(self, text: str, tool_calls: list[Any] | None = None) -> None:
             self.choices = [
                 types.SimpleNamespace(
-                    message=types.SimpleNamespace(content=text),
-                    finish_reason="stop",
+                    message=types.SimpleNamespace(content=text, tool_calls=tool_calls),
+                    finish_reason="tool_calls" if tool_calls else "stop",
                 )
             ]
             self.usage = types.SimpleNamespace(
                 prompt_tokens=24, completion_tokens=18, total_tokens=42
             )
+
+    def _needs_tool_round(kwargs: dict[str, Any]) -> bool:
+        if not kwargs.get("tools"):
+            return False
+        messages = kwargs.get("messages") or []
+        return not any(isinstance(m, dict) and m.get("role") == "tool" for m in messages)
+
+    def _tool_calls_for(kwargs: dict[str, Any]) -> list[Any]:
+        calls: list[Any] = []
+        for idx, spec in enumerate(kwargs.get("tools") or []):
+            name = str((spec.get("function") or {}).get("name") or "")
+            if not name:
+                continue
+            calls.append(
+                types.SimpleNamespace(
+                    id=f"call_{idx}",
+                    type="function",
+                    function=types.SimpleNamespace(
+                        name=name,
+                        arguments='{"query": "house rent termination notice Section 392"}',
+                    ),
+                )
+            )
+        return calls
+
+    async def _fake_tool_stream(calls: list[Any]) -> AsyncIterator[Any]:
+        for idx, call in enumerate(calls):
+            yield types.SimpleNamespace(
+                choices=[
+                    types.SimpleNamespace(
+                        delta=types.SimpleNamespace(
+                            content=None,
+                            tool_calls=[
+                                types.SimpleNamespace(
+                                    index=idx,
+                                    id=call.id,
+                                    function=types.SimpleNamespace(
+                                        name=call.function.name,
+                                        arguments=call.function.arguments,
+                                    ),
+                                )
+                            ],
+                        ),
+                        finish_reason=None,
+                    )
+                ]
+            )
+        yield types.SimpleNamespace(
+            choices=[
+                types.SimpleNamespace(
+                    delta=types.SimpleNamespace(content=None, tool_calls=None),
+                    finish_reason="tool_calls",
+                )
+            ]
+        )
 
     async def _fake_stream(pieces: list[str]) -> AsyncIterator[Any]:
         for piece in pieces:
@@ -106,6 +161,11 @@ def _install_fake_openai_chat(
             )
 
         async def _create(self, **kwargs: Any) -> Any:
+            if _needs_tool_round(kwargs):
+                calls = _tool_calls_for(kwargs)
+                if kwargs.get("stream"):
+                    return _fake_tool_stream(calls)
+                return FakeCompletion("", tool_calls=calls)
             if kwargs.get("stream"):
                 return _fake_stream(stream_pieces)
             return FakeCompletion(reply_text)
