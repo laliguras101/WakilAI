@@ -176,6 +176,19 @@ class SplashScreen extends StatelessWidget {
                                       ),
                                     ),
                                   ),
+                                  const SizedBox(height: 8),
+                                  TextButton(
+                                    key: const Key('skip_to_test_mode'),
+                                    onPressed: onSkipAuth,
+                                    child: const Text(
+                                      'Explore in Test Mode',
+                                      style: TextStyle(
+                                        color: AppColors.textSecondary,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
                                 ],
                               ),
                             ),
