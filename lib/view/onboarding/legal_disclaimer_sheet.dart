@@ -149,10 +149,54 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
                           ],
                         ),
                       ),
+                    ),
+                    if (_isScopeExpanded)
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(14, 0, 14, 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Divider(
+                              color: AppColors.surfaceHighest,
+                              height: 1,
+                              thickness: 1,
+                            ),
+                            SizedBox(height: 8),
+                            Text(
+                              '• Grounded exclusively in Constitution of Nepal & Muluki Codes (मुलुकी संहिता).\n• Under the Legal Practitioners Act 2050 (नेपाल कानुन व्यवसायी परिषद ऐन, २०५०), this AI provides statutory legal reference, not certified courtroom advocacy.\n• Real-time advocate consultation required for official court proceedings.\n• All communications are encrypted.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.35,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 8),
+              // US-03: Mandatory Agreement Checkbox
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton(
+                  key: const Key('accept_continue_button'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primaryBlack,
+                    foregroundColor: AppColors.surfacePure,
+                    elevation: 0,
+                    shape: const StadiumBorder(),
+                  ),
+                  onPressed: widget.onAccepted,
+                  child: const Text(
+                    'Accept & Continue',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
