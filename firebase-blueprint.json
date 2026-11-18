@@ -1,0 +1,74 @@
+{
+  "entities": {
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "RAG pipeline hyperparameters, system prompt directives, and user preferences.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated user."
+        },
+        "systemPrompt": {
+          "type": "string",
+          "description": "Master legal system prompt injected into Gemini calls."
+        },
+        "foundationModel": {
+          "type": "string",
+          "description": "Selected Gemini model display label."
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Generation temperature between 0.0 and 1.0."
+        },
+        "maxOutputTokens": {
+          "type": "integer",
+          "description": "Maximum output token limit."
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["EN", "NP"],
+          "description": "UI and statutory response language preference."
+        },
+        "disclaimerAccepted": {
+          "type": "boolean",
+          "description": "Whether the user accepted the statutory legal disclaimer."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "systemPrompt",
+        "foundationModel",
+        "temperature",
+        "maxOutputTokens",
+        "preferredLanguage",
+        "disclaimerAccepted",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "User-scoped legal inquiry chat threads."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+  },
+  "firestore": {
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemConfig" },
+      "description": "User-scoped system prompt and disclaimer acceptance configuration."
+    }
+  }
+}
