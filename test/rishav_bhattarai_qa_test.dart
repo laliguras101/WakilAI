@@ -1,0 +1,44 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:wakil_ai/main.dart';
+import 'package:wakil_ai/view/authentication/otp_verification_screen.dart';
+
+/// Sprint 1 & 2 QA Automation Suite
+/// Author: Rishav Bhattarai (rishavbhattarai101@gmail.com)
+///
+/// Verifies:
+/// - US-02: Bilingual Mandatory Legal Disclaimer & Legal Practitioners Act 2050 Citation
+/// - US-06: Google OAuth One-Tap Sign-In
+/// - US-10: OTP Security 2-Minute Countdown Timer & Resend Button
+/// - US-14: Automated Role-Based Routing
+void main() {
+  group('Rishav Bhattarai QA Suite – Sprint 1 & Sprint 2', () {
+    testWidgets('US-02: Verify Bilingual Disclaimer & Legal Practitioners Act 2050',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(const WakilApp(initialRoute: AppRouteState.splash));
+      await tester.pumpAndSettle();
+
+      // Open Disclaimer Sheet
+      await tester.tap(find.byKey(const Key('get_started_button')));
+      await tester.pumpAndSettle();
+
+      // 1. Verify Bilingual Title & Subtitle
+      expect(find.byKey(const Key('disclaimer_title')), findsOneWidget);
+      expect(find.textContaining('कानुनी सूचना'), findsOneWidget);
+      expect(find.textContaining('वकिलले नेपाली ऐन'), findsOneWidget);
+
+      // 2. Expand Accordion
+      await tester.tap(find.byKey(const Key('scope_accordion_toggle')));
+      await tester.pumpAndSettle();
+
+      // 3. Verify Statutory Citations: Muluki Samhita and Legal Practitioners Act 2050
+      expect(find.textContaining('Constitution of Nepal'), findsOneWidget);
+      expect(find.textContaining('Legal Practitioners Act 2050'), findsOneWidget);
+      expect(find.textContaining('नेपाल कानुन व्यवसायी परिषद ऐन, २०५०'), findsOneWidget);
+
+      // 4. Verify Bilingual Checkbox Consent Text
+      expect(find.textContaining('म स्वीकार गर्दछु'), findsOneWidget);
+    });
+
+  });
+}

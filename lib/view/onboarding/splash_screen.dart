@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
+import 'legal_disclaimer_sheet.dart';
 
 /// US-01: Onboarding Splash Screen & Emblem Branding
 class SplashScreen extends StatelessWidget {
@@ -12,6 +13,23 @@ class SplashScreen extends StatelessWidget {
     required this.onSkipAuth,
   });
 
+  void _showDisclaimer(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => LegalDisclaimerSheet(
+        onAccepted: () {
+          Navigator.pop(ctx);
+          onContinueToAuth();
+        },
+        onSkip: () {
+          Navigator.pop(ctx);
+          onSkipAuth();
+        },
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -157,7 +175,7 @@ class SplashScreen extends StatelessWidget {
                                         elevation: 0,
                                         shape: const StadiumBorder(),
                                       ),
-                                      onPressed: onContinueToAuth,
+                                      onPressed: () => _showDisclaimer(context),
                                       child: const Row(
                                         mainAxisAlignment:
                                             MainAxisAlignment.center,

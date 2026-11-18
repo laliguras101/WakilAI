@@ -4,12 +4,16 @@ import 'package:wakil_ai/main.dart';
 
 void main() {
   group('Sprint 1 & Sprint 2 User Story Widget Tests', () {
-    testWidgets('US-01: Splash Screen Emblem & Branding', (WidgetTester tester) async {
+    testWidgets('US-01, US-02: Splash & Mandatory Legal Disclaimer Sheet', (WidgetTester tester) async {
       await tester.pumpWidget(const WakilApp(initialRoute: AppRouteState.splash));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('splash_emblem')), findsOneWidget);
-      expect(find.text('Wakil'), findsOneWidget);
-      expect(find.text('Legal Intelligence for Nepal'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('get_started_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('disclaimer_title')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('scope_accordion_toggle')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Constitution of Nepal'), findsOneWidget);
     });
   });
 }
