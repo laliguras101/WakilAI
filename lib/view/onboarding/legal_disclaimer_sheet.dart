@@ -178,7 +178,42 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
               ),
               const SizedBox(height: 8),
               // US-03: Mandatory Agreement Checkbox
-              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Checkbox(
+                    key: const Key('consent_checkbox'),
+                    value: _hasAgreed,
+                    activeColor: AppColors.primaryBlack,
+                    checkColor: AppColors.surfacePure,
+                    side: const BorderSide(
+                      color: AppColors.textMuted,
+                      width: 1.5,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    onChanged: _toggleAgreement,
+                  ),
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => _toggleAgreement(!_hasAgreed),
+                      child: const Padding(
+                        padding: EdgeInsets.only(top: 6.0),
+                        child: Text(
+                          'I understand Wakil provides legal information, not formal legal counsel. (म स्वीकार गर्दछु कि वकिलले कानुनी जानकारी मात्र प्रदान गर्दछ।)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.35,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_errorMessage != null)
               SizedBox(
                 width: double.infinity,
                 height: 48,
@@ -190,10 +225,13 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
                     elevation: 0,
                     shape: const StadiumBorder(),
                   ),
-                  onPressed: widget.onAccepted,
+                  onPressed: _validateAndProceed,
                   child: const Text(
                     'Accept & Continue',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
