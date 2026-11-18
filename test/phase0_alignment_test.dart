@@ -4,6 +4,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wakil_ai/constants/app_colors.dart';
 import 'package:wakil_ai/main.dart';
+import 'package:wakil_ai/services/session_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -116,4 +117,85 @@ void main() {
       expect(theme.bottomSheetTheme.backgroundColor?.toARGB32(), 0xFFFFFFFF);
     });
   });
+  group('Phase 0 — SessionService', () {
+    test(
+      'ResilientSecureStorage falls back cleanly when platform channel fails',
+      () async {
+        final failingStorage = _ThrowingSecureStorage();
+        final resilientStore = ResilientSecureStorage(storage: failingStorage);
+        final service = SessionService(store: resilientStore);
+        addTearDown(service.dispose);
+
+        expect(service.isUsingMemoryFallback, isFalse);
+
+        final saved = await service.saveSession(
+          userId: 'uid_fallback',
+          identifier: 'fallback@wakil.ai',
+          role: WakilUserRole.citizen,
+          rememberDevice: true,
+        );
+
+        expect(service.isUsingMemoryFallback, isTrue);
+        expect(saved.identifier, 'fallback@wakil.ai');
+
+        final restored = await service.restoreRememberedSession();
+        expect(restored, isNotNull);
+        expect(restored!.userId, 'uid_fallback');
+      },
+    );
+  });
+}
+
+class _ThrowingSecureStorage extends FlutterSecureStorage {
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    throw MissingPluginException('No platform channel in headless test');
+  }
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    throw MissingPluginException('No platform channel in headless test');
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    throw MissingPluginException('No platform channel in headless test');
+  }
+
+  @override
+  Future<void> deleteAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    throw MissingPluginException('No platform channel in headless test');
+  }
 }
