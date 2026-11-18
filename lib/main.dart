@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'constants/app_colors.dart';
+import 'services/session_service.dart';
 import 'view/onboarding/splash_screen.dart';
 
 void main() {
@@ -18,12 +20,19 @@ class WakilApp extends StatefulWidget {
 }
 
 class _WakilAppState extends State<WakilApp> {
+  final SessionService _sessionService = SessionService();
   late AppRouteState _currentRoute;
 
   @override
   void initState() {
     super.initState();
     _currentRoute = widget.initialRoute;
+  }
+
+  @override
+  void dispose() {
+    unawaited(_sessionService.dispose());
+    super.dispose();
   }
 
   ThemeData _buildLightMonochromeTheme() {
@@ -169,10 +178,15 @@ class _WakilAppState extends State<WakilApp> {
       debugShowCheckedModeBanner: false,
       title: 'Wakil - Legal Intelligence',
       theme: _buildLightMonochromeTheme(),
-      home: SplashScreen(
-        onContinueToAuth: () => setState(() => _currentRoute = AppRouteState.login),
-        onSkipAuth: () => setState(() => _currentRoute = AppRouteState.login),
-      ),
+      home: _currentRoute == AppRouteState.splash
+          ? SplashScreen(
+              onContinueToAuth: () {
+                setState(() => _currentRoute = AppRouteState.login);
+                unawaited(_sessionService.setDisclaimerAccepted(true));
+              },
+              onSkipAuth: () => setState(() => _currentRoute = AppRouteState.login),
+            )
+          : const Scaffold(body: Center(child: Text('Welcome to Wakil'))),
     );
   }
 }
