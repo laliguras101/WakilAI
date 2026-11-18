@@ -139,3 +139,23 @@ class InMemoryKeyValueStore implements SecureKeyValueStore {
 }
 
 /// Immutable representation of an active or remembered Wakil user session.
+
+/// Manages disclaimer consent state (`US-03`) and secure persistence.
+class SessionService {
+  static const String disclaimerAcceptedKey = 'wakil.onboarding.disclaimer_ok';
+  final SecureKeyValueStore _store;
+
+  SessionService({SecureKeyValueStore? store})
+      : _store = store ?? ResilientSecureStorage();
+
+  Future<bool> hasAcceptedDisclaimer() async {
+    final raw = await _store.read(disclaimerAcceptedKey);
+    return raw == 'true';
+  }
+
+  Future<void> setDisclaimerAccepted(bool accepted) async {
+    await _store.write(disclaimerAcceptedKey, accepted ? 'true' : 'false');
+  }
+
+  Future<void> dispose() async {}
+}
