@@ -1,0 +1,162 @@
+import 'package:flutter/material.dart';
+import '../../constants/app_colors.dart';
+
+/// US-02 & US-03: Mandatory Legal Disclaimer Bottom Sheet with Consent Validation
+class LegalDisclaimerSheet extends StatefulWidget {
+  final VoidCallback onAccepted;
+  final VoidCallback onSkip;
+
+  const LegalDisclaimerSheet({
+    super.key,
+    required this.onAccepted,
+    required this.onSkip,
+  });
+
+  @override
+  State<LegalDisclaimerSheet> createState() => _LegalDisclaimerSheetState();
+}
+
+class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
+  bool _isScopeExpanded = false;
+  bool _hasAgreed = false;
+  String? _errorMessage;
+
+  void _validateAndProceed() {
+    if (!_hasAgreed) {
+      setState(() {
+        _errorMessage =
+            'You must agree to the Terms & Legal Disclaimer to continue.';
+      });
+      return;
+    }
+    setState(() {
+      _errorMessage = null;
+    });
+    widget.onAccepted();
+  }
+
+  void _toggleAgreement(bool? value) {
+    setState(() {
+      _hasAgreed = value ?? false;
+      if (_hasAgreed) {
+        _errorMessage = null;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surfacePure,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primaryBlack.withValues(alpha: 0.10),
+            blurRadius: 25,
+            spreadRadius: -5,
+            offset: const Offset(0, 20),
+          ),
+          BoxShadow(
+            color: AppColors.primaryBlack.withValues(alpha: 0.10),
+            blurRadius: 10,
+            spreadRadius: -6,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.outlineVariant.withValues(alpha: 0.60),
+                    borderRadius: BorderRadius.circular(9999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'AI Legal Information • कानुनी सूचना',
+                key: Key('disclaimer_title'),
+                style: TextStyle(
+                  fontSize: 19,
+                  height: 24 / 19,
+                  fontWeight: FontWeight.w500,
+                  letterSpacing: -0.3,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Wakil uses advanced AI to help navigate Nepali legal statutes, court procedures, and legal documents. It is provided strictly for informational purposes and does not constitute formal legal counsel. (वकिलले नेपाली ऐन, नियम र कार्यविधि बुझ्न सहयोग गर्दछ।)',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 19 / 13,
+                  fontWeight: FontWeight.w400,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              // Collapsible Terms Accordion
+              Container(
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceLow,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    InkWell(
+                      key: const Key('scope_accordion_toggle'),
+                      onTap: () {
+                        setState(() {
+                          _isScopeExpanded = !_isScopeExpanded;
+                        });
+                      },
+                      borderRadius: BorderRadius.circular(16),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Coverage & Statutory Scope',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w500,
+                                  fontSize: 13,
+                                  height: 18 / 13,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                            Icon(
+                              _isScopeExpanded
+                                  ? Icons.expand_less
+                                  : Icons.expand_more,
+                              size: 20,
+                              color: AppColors.textSecondary,
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
