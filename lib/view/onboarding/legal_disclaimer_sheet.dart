@@ -197,6 +197,19 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
                   ),
                 ),
               ),
+              const SizedBox(height: 8),
+              TextButton(
+                key: const Key('skip_auth_button'),
+                onPressed: widget.onSkip,
+                child: const Text(
+                  'Skip Auth (Test Mode)',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ),
             ],
           ),
         ),
