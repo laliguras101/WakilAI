@@ -235,8 +235,24 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     decoration: _buildFieldDecoration(
                       hintText: '••••••••',
+                      suffixIcon: IconButton(
+                        key: const Key('password_visibility_toggle'),
+                        icon: Icon(
+                          _isPasswordVisible
+                              ? Icons.visibility
+                              : Icons.visibility_off,
+                          size: 20,
+                          color: AppColors.textSecondary,
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _isPasswordVisible = !_isPasswordVisible;
+                          });
+                        },
+                      ),
                     ),
                   ),
+                  const SizedBox(height: 8),
                   const SizedBox(height: 16),
                     Container(
                       margin: const EdgeInsets.only(top: 6, bottom: 4),
