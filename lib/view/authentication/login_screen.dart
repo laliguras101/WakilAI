@@ -1,0 +1,246 @@
+import 'package:flutter/material.dart';
+import '../../constants/app_colors.dart';
+
+/// US-04, US-05, US-06, US-07: Authentication Sign-In Screen
+class LoginScreen extends StatefulWidget {
+  final VoidCallback onToRegistration;
+  final VoidCallback onToForgotPassword;
+  final Function(String email) onLoginSuccess;
+  final VoidCallback onSkipAuth;
+  final bool initialRememberDevice;
+  final ValueChanged<bool>? onRememberDeviceChanged;
+
+  const LoginScreen({
+    super.key,
+    required this.onToRegistration,
+    required this.onToForgotPassword,
+    required this.onLoginSuccess,
+    required this.onSkipAuth,
+    this.initialRememberDevice = true,
+    this.onRememberDeviceChanged,
+  });
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final TextEditingController _identifierController = TextEditingController();
+  final TextEditingController _passwordController = TextEditingController();
+  bool _isPasswordVisible = false;
+  late bool _rememberDevice;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _rememberDevice = widget.initialRememberDevice;
+  }
+
+  @override
+  void didUpdateWidget(covariant LoginScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialRememberDevice != widget.initialRememberDevice) {
+      _rememberDevice = widget.initialRememberDevice;
+    }
+  }
+
+  void _handleSignIn() {
+    final input = _identifierController.text.trim();
+    if (input.isNotEmpty) {
+      widget.onLoginSuccess(input);
+    }
+  }
+
+  void _handleGoogleSignIn() {
+    widget.onRememberDeviceChanged?.call(_rememberDevice);
+    widget.onLoginSuccess('citizen.google@wakil.ai');
+  }
+
+  void _toggleRememberDevice(bool? value) {
+    final nextValue = value ?? widget.initialRememberDevice;
+    setState(() {
+      _rememberDevice = nextValue;
+    });
+    widget.onRememberDeviceChanged?.call(nextValue);
+  }
+
+  InputDecoration _buildFieldDecoration({
+    required String hintText,
+    Widget? suffixIcon,
+  }) {
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide.none,
+    );
+
+    return InputDecoration(
+      hintText: hintText,
+      hintStyle: const TextStyle(
+        fontSize: 14,
+        color: AppColors.textMuted,
+      ),
+      filled: true,
+      fillColor: AppColors.surfaceLow,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      suffixIcon: suffixIcon,
+      border: border,
+      enabledBorder: border,
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(
+          color: AppColors.primaryBlack,
+          width: 1.5,
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _identifierController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.surfacePure,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        leading: IconButton(
+          key: const Key('login_back_button'),
+          icon: const Icon(Icons.arrow_back, color: AppColors.textPrimary),
+          onPressed: () => Navigator.maybePop(context),
+        ),
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 8.0),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 4),
+                  Center(
+                    child: Container(
+                      width: 48,
+                      height: 48,
+                      decoration: const BoxDecoration(
+                        color: AppColors.primaryBlack,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.balance,
+                        color: AppColors.surfacePure,
+                        size: 24,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Welcome to Wakil',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 24,
+                      height: 30 / 24,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.6,
+                      color: AppColors.primaryBlack,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Sign in to access your legal queries and saved statutes',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 21 / 14,
+                      fontWeight: FontWeight.w400,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+
+                  // US-04: Email / Phone Input
+                  const Text(
+                    'Email or Mobile (+977)',
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 18 / 13,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.primaryBlack,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    key: const Key('email_phone_input'),
+                    controller: _identifierController,
+                    keyboardType: TextInputType.emailAddress,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      color: AppColors.textPrimary,
+                    ),
+                    decoration: _buildFieldDecoration(
+                      hintText: 'name@example.com or 98XXXXXXXX',
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  // US-04 & US-05: Password Input with Toggle
+                  const Text(
+                    'Password',
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 18 / 13,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.primaryBlack,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    key: const Key('password_input'),
+                    controller: _passwordController,
+                    obscureText: !_isPasswordVisible,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      color: AppColors.textPrimary,
+                    ),
+                    decoration: _buildFieldDecoration(
+                      hintText: '••••••••',
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    height: 50,
+                    child: ElevatedButton(
+                      key: const Key('sign_in_submit_button'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryBlack,
+                        foregroundColor: AppColors.surfacePure,
+                        elevation: 0,
+                        shape: const StadiumBorder(),
+                      ),
+                      onPressed: _handleSignIn,
+                      child: const Text(
+                        'Sign In',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
