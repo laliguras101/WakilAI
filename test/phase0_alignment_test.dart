@@ -4,7 +4,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wakil_ai/constants/app_colors.dart';
 import 'package:wakil_ai/main.dart';
-import 'package:wakil_ai/services/session_service.dart';
+import 'package:wakil_ai/services/services.dart';
+import 'package:wakil_ai/view/authentication/login_screen.dart';
+import 'package:wakil_ai/view/onboarding/legal_disclaimer_sheet.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -117,6 +119,48 @@ void main() {
       expect(theme.bottomSheetTheme.backgroundColor?.toARGB32(), 0xFFFFFFFF);
     });
   });
+  group('Phase 0 — FirebaseBootstrap', () {
+    setUp(FirebaseBootstrap.resetForTesting);
+    tearDown(FirebaseBootstrap.resetForTesting);
+
+    test(
+      'starts uninitialized and safely falls back when forced or unconfigured',
+      () async {
+        expect(FirebaseBootstrap.isLive, isFalse);
+        expect(
+          FirebaseBootstrap.currentState.mode,
+          FirebaseBackendMode.localFallback,
+        );
+        expect(FirebaseBootstrap.authOrNull, isNull);
+        expect(FirebaseBootstrap.firestoreOrNull(), isNull);
+
+        final forcedState = await FirebaseBootstrap.initializeSafely(
+          forceLocalFallback: true,
+        );
+        expect(forcedState.isInitialized, isFalse);
+        expect(forcedState.isLive, isFalse);
+        expect(forcedState.mode, FirebaseBackendMode.localFallback);
+        expect(
+          forcedState.firestoreDatabaseId,
+          FirebaseBootstrap.defaultFirestoreDatabaseId,
+        );
+        expect(FirebaseBootstrap.authOrNull, isNull);
+        expect(FirebaseBootstrap.firestoreOrNull(), isNull);
+
+        FirebaseBootstrap.resetForTesting();
+
+        // Unconfigured / headless test environment without google-services.json
+        // must never throw and must remain in localFallback mode.
+        final unconfiguredState = await FirebaseBootstrap.initializeSafely();
+        expect(unconfiguredState.isInitialized, isFalse);
+        expect(unconfiguredState.isLive, isFalse);
+        expect(unconfiguredState.mode, FirebaseBackendMode.localFallback);
+        expect(unconfiguredState.failureReason, isNotNull);
+        expect(FirebaseBootstrap.authOrNull, isNull);
+        expect(FirebaseBootstrap.firestoreOrNull(), isNull);
+      },
+    );
+  });
   group('Phase 0 — SessionService', () {
     test(
       'ResilientSecureStorage falls back cleanly when platform channel fails',
@@ -141,6 +185,93 @@ void main() {
         final restored = await service.restoreRememberedSession();
         expect(restored, isNotNull);
         expect(restored!.userId, 'uid_fallback');
+      },
+    );
+  });
+  group('Phase 0 — AuthService.localFallback', () {
+    test('validates emails, Nepali phone numbers, and password strength', () {
+      expect(AuthService.isValidEmail('bhugol.gautam1@gmail.com'), isTrue);
+      expect(AuthService.isValidEmail('invalid-email'), isFalse);
+      expect(AuthService.isValidEmail('   '), isFalse);
+
+      expect(AuthService.normalizeNepaliPhone('9841234567'), '+9779841234567');
+      expect(
+        AuthService.normalizeNepaliPhone('+977 984-1234567'),
+        '+9779841234567',
+      );
+      expect(
+        AuthService.normalizeNepaliPhone('009779712345678'),
+        '+9779712345678',
+      );
+      expect(
+        AuthService.normalizeNepaliPhone('9779812345678'),
+        '+9779812345678',
+      );
+      expect(AuthService.normalizeNepaliPhone('9612345678'), isNull);
+      expect(AuthService.normalizeNepaliPhone('12345'), isNull);
+
+      expect(AuthService.evaluatePasswordStrength(''), 0);
+      expect(AuthService.evaluatePasswordStrength('abc'), 1);
+      expect(AuthService.evaluatePasswordStrength('abcdefg1'), 2);
+      expect(AuthService.evaluatePasswordStrength('Abcdefg1'), 3);
+      expect(AuthService.evaluatePasswordStrength('StrongPass2026!'), 4);
+    });
+
+    test(
+      'sign-in validates email & Nepali phone and routes Admin vs Citizen',
+      () async {
+        final auth = AuthService.localFallback();
+        addTearDown(auth.dispose);
+        expect(auth.isLiveBackend, isFalse);
+
+        final emptyId = await auth.signInWithIdentifierAndPassword(
+          identifier: '  ',
+          password: 'Password123',
+        );
+        expect(emptyId.isSuccess, isFalse);
+        expect(emptyId.errorCode, 'empty-identifier');
+
+        final badPhone = await auth.signInWithIdentifierAndPassword(
+          identifier: '12345',
+          password: 'Password123',
+        );
+        expect(badPhone.isSuccess, isFalse);
+        expect(badPhone.errorCode, 'invalid-phone-number');
+
+        final badEmail = await auth.signInWithIdentifierAndPassword(
+          identifier: 'not-an-email',
+          password: 'Password123',
+        );
+        expect(badEmail.isSuccess, isFalse);
+        expect(badEmail.errorCode, 'invalid-identifier');
+
+        final shortPass = await auth.signInWithIdentifierAndPassword(
+          identifier: 'citizen@gmail.com',
+          password: '123',
+        );
+        expect(shortPass.isSuccess, isFalse);
+        expect(shortPass.errorCode, 'weak-password');
+
+        final adminSignIn = await auth.signInWithIdentifierAndPassword(
+          identifier: 'admin@wakil.gov.np',
+          password: 'AdminPassword123',
+          rememberDevice: true,
+        );
+        expect(adminSignIn.isSuccess, isTrue);
+        expect(adminSignIn.isFallbackMode, isTrue);
+        expect(adminSignIn.user!.isAdmin, isTrue);
+        expect(adminSignIn.destination, WorkspaceDestination.adminWorkspace);
+
+        final phoneSignIn = await auth.signInWithIdentifierAndPassword(
+          identifier: '9841234567',
+          password: 'CitizenPass123',
+          rememberDevice: true,
+        );
+        expect(phoneSignIn.isSuccess, isTrue);
+        expect(phoneSignIn.user!.identifier, '+9779841234567');
+        expect(phoneSignIn.user!.phoneNumber, '+9779841234567');
+        expect(phoneSignIn.user!.isAdmin, isFalse);
+        expect(phoneSignIn.destination, WorkspaceDestination.mainWorkspace);
       },
     );
   });
