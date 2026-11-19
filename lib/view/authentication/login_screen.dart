@@ -253,7 +253,23 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  const SizedBox(height: 16),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      key: const Key('forgot_password_button'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.primaryBlack,
+                      ),
+                      onPressed: widget.onToForgotPassword,
+                      child: const Text(
+                        'Forgot Password?',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w500,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
                     Container(
                       margin: const EdgeInsets.only(top: 6, bottom: 4),
                       padding: const EdgeInsets.symmetric(
