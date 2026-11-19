@@ -275,6 +275,84 @@ void main() {
       },
     );
   });
+  group('Phase 0 — Widget & Responsive Flows (390x844 & 800x600)', () {
+    for (final vp in viewports) {
+      testWidgets(
+        'LegalDisclaimerSheet Skip Auth path without overflow (${vp.label})',
+        (WidgetTester tester) async {
+          configureViewport(tester, vp.size);
+          final authService = AuthService.localFallback();
+          addTearDown(authService.dispose);
+
+          await pumpAndVerifyNoOverflow(
+            tester,
+            WakilApp(
+              initialRoute: AppRouteState.splash,
+              authService: authService,
+            ),
+          );
+
+          await tester.tap(find.byKey(const Key('get_started_button')));
+          await tester.pumpAndSettle();
+
+          expect(find.byKey(const Key('disclaimer_title')), findsOneWidget);
+          final checkbox = tester.widget<Checkbox>(
+            find.byKey(const Key('consent_checkbox')),
+          );
+          expect(checkbox.value, isFalse);
+
+          // Skip Auth works directly without checking consent box.
+          final skipFinder = find.byKey(const Key('skip_auth_button'));
+          await tester.ensureVisible(skipFinder);
+          await tester.tap(skipFinder);
+          await tester.pumpAndSettle();
+
+          expect(
+            find.byKey(const Key('citizen_workspace_screen')),
+            findsOneWidget,
+          );
+          expect(authService.currentUser?.isTestMode, isTrue);
+          expect(authService.sessionService.activeSession?.isTestMode, isTrue);
+        },
+      );
+    }
+
+    testWidgets(
+      'LegalDisclaimerSheet standalone validates consent & triggers onSkip',
+      (WidgetTester tester) async {
+        configureViewport(tester, mobileViewport);
+        var acceptedCount = 0;
+        var skippedCount = 0;
+
+        await pumpAndVerifyNoOverflow(
+          tester,
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.bottomCenter,
+                child: LegalDisclaimerSheet(
+                  onAccepted: () => acceptedCount++,
+                  onSkip: () => skippedCount++,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('accept_continue_button')));
+        await tester.pumpAndSettle();
+        expect(acceptedCount, 0);
+        expect(
+          find.textContaining('You must agree to the Terms'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const Key('skip_auth_button')));
+        await tester.pumpAndSettle();
+        expect(skippedCount, 1);
+      },
+    );
+  });
 }
 
 class _ThrowingSecureStorage extends FlutterSecureStorage {

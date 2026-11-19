@@ -734,7 +734,7 @@ class AuthService implements WakilAuthRepository {
         return 'This Wakil account has been suspended or disabled.';
       case 'user-not-found':
       case 'wrong-password':
-      case 'wrong-password':
+      case 'invalid-credential':
       case 'invalid-login-credentials':
         return 'Invalid email or password. Please verify your credentials.';
       case 'email-already-in-use':
