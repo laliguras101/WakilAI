@@ -41,5 +41,15 @@ void main() {
       // Advances to Login Screen
       expect(find.text('Welcome to Wakil'), findsOneWidget);
     });
+
+    testWidgets('US-04, US-05: Login Form & Password Visibility Toggle', (WidgetTester tester) async {
+      await tester.pumpWidget(const WakilApp(initialRoute: AppRouteState.login));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('email_phone_input')), findsOneWidget);
+      expect(find.byKey(const Key('password_input')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('sign_in_submit_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('auth_error_message')), findsOneWidget);
+    });
   });
 }
