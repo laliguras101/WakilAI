@@ -1,38 +1,150 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'constants/app_colors.dart';
-import 'services/session_service.dart';
+import 'services/services.dart';
+import 'view/authentication/login_screen.dart';
 import 'view/onboarding/splash_screen.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await FirebaseBootstrap.initializeSafely();
   runApp(const WakilApp());
 }
 
-enum AppRouteState { splash, login }
+enum AppRouteState {
+  splash,
+  login,
+  registration,
+  otpVerification,
+  passwordRecovery,
+  adminWorkspace,
+  mainWorkspace,
+}
 
 class WakilApp extends StatefulWidget {
   final AppRouteState initialRoute;
-  const WakilApp({super.key, this.initialRoute = AppRouteState.splash});
+  final AuthService? authService;
+
+  const WakilApp({
+    super.key,
+    this.initialRoute = AppRouteState.splash,
+    this.authService,
+  });
 
   @override
   State<WakilApp> createState() => _WakilAppState();
 }
 
 class _WakilAppState extends State<WakilApp> {
-  final SessionService _sessionService = SessionService();
+  late final AuthService _authService;
+  late final bool _ownsAuthService;
   late AppRouteState _currentRoute;
+  late bool _rememberDevice;
+  String _userIdentifier = 'citizen@wakil.gov.np';
+  String _registeredPhone = '+977 9841234567';
+  Future<void> _pendingAuthTask = Future<void>.value();
 
   @override
   void initState() {
     super.initState();
+    _ownsAuthService = widget.authService == null;
+    _authService = widget.authService ?? AuthService();
     _currentRoute = widget.initialRoute;
+    _rememberDevice = _authService.sessionService.rememberDeviceEnabled;
+    // Startup session restore enabled in US-07
   }
 
   @override
   void dispose() {
-    unawaited(_sessionService.dispose());
+    if (_ownsAuthService) {
+      unawaited(
+        _pendingAuthTask.whenComplete(() => _authService.dispose()),
+      );
+    }
     super.dispose();
+  }
+
+  void _runBackground(Future<void> Function() action) {
+    _pendingAuthTask = _pendingAuthTask.then((_) async {
+      try {
+        await action();
+      } catch (error) {
+        debugPrint('Wakil background auth/session task warning: $error');
+      }
+    });
+    unawaited(_pendingAuthTask);
+  }
+
+  Future<void> _restoreRememberedSessionIfSplash() async {
+    final restored = await _authService.restoreSession();
+    if (!mounted) {
+      return;
+    }
+    final record = restored?.session;
+    final syncedRememberDevice =
+        _authService.sessionService.rememberDeviceEnabled;
+    if (record != null &&
+        record.rememberDevice &&
+        _currentRoute == AppRouteState.splash) {
+      setState(() {
+        _rememberDevice = record.rememberDevice;
+      });
+      _routeToWorkspace(record.identifier);
+    } else if (_rememberDevice != syncedRememberDevice &&
+        _currentRoute != AppRouteState.login) {
+      setState(() {
+        _rememberDevice = syncedRememberDevice;
+      });
+    }
+  }
+
+  void _routeToWorkspace(String identifier) {
+    final isAdmin =
+        _authService.roleRoutingService.isAdminIdentifier(identifier);
+    setState(() {
+      _userIdentifier = identifier;
+      _currentRoute = isAdmin
+          ? AppRouteState.adminWorkspace
+          : AppRouteState.mainWorkspace;
+    });
+  }
+
+  void _handleAuthenticatedNavigation(
+    String identifier, {
+    required String authProvider,
+  }) {
+    final rememberDevice = _rememberDevice;
+    _routeToWorkspace(identifier);
+    final cleanId = identifier.trim();
+    if (cleanId.isEmpty) {
+      return;
+    }
+    _runBackground(() async {
+      if (_authService.currentUser?.identifier.toLowerCase() ==
+              cleanId.toLowerCase() &&
+          _authService.sessionService.isAuthenticated &&
+          _authService.sessionService.activeSession?.rememberDevice ==
+              rememberDevice) {
+        return;
+      }
+      final role = _authService.roleRoutingService.resolveRoleSync(cleanId);
+      final isEmail = AuthService.isValidEmail(cleanId);
+      final normalizedPhone = AuthService.normalizeNepaliPhone(cleanId);
+      await _authService.sessionService.saveSession(
+        userId: 'wakil_${cleanId.toLowerCase()}',
+        identifier: cleanId,
+        email: isEmail ? cleanId : null,
+        phoneNumber: normalizedPhone,
+        role: role,
+        authProvider: authProvider,
+        rememberDevice: rememberDevice,
+      );
+    });
+  }
+
+  void _enterTestMode([String identifier = 'test_mode_user']) {
+    _routeToWorkspace(identifier);
+    _runBackground(() => _authService.enterTestMode(identifier: identifier));
   }
 
   ThemeData _buildLightMonochromeTheme() {
@@ -178,15 +290,62 @@ class _WakilAppState extends State<WakilApp> {
       debugShowCheckedModeBanner: false,
       title: 'Wakil - Legal Intelligence',
       theme: _buildLightMonochromeTheme(),
-      home: _currentRoute == AppRouteState.splash
-          ? SplashScreen(
-              onContinueToAuth: () {
-                setState(() => _currentRoute = AppRouteState.login);
-                unawaited(_sessionService.setDisclaimerAccepted(true));
-              },
-              onSkipAuth: () => setState(() => _currentRoute = AppRouteState.login),
-            )
-          : const Scaffold(body: Center(child: Text('Welcome to Wakil'))),
+      home: _buildCurrentScreen(),
     );
+  }
+  Widget _buildCurrentScreen() {
+    switch (_currentRoute) {
+      case AppRouteState.splash:
+        return SplashScreen(
+          onContinueToAuth: () {
+            setState(() {
+              _currentRoute = AppRouteState.login;
+            });
+            _runBackground(
+              () => _authService.sessionService.setDisclaimerAccepted(true),
+            );
+          },
+          onSkipAuth: () {
+            _enterTestMode();
+          },
+        );
+      case AppRouteState.login:
+        return LoginScreen(
+                              onToRegistration: () {
+            setState(() {
+              _currentRoute = AppRouteState.registration;
+            });
+          },
+          onToForgotPassword: () {
+            setState(() => _currentRoute = AppRouteState.login);
+          },
+          onLoginSuccess: (email) {
+            _handleAuthenticatedNavigation(
+              email,
+              authProvider:
+                  'password',
+            );
+          },
+          onSkipAuth: () {
+            _enterTestMode();
+          },
+        );
+      case AppRouteState.registration:
+        return const Scaffold(body: Center(child: Text('Registration')));
+      case AppRouteState.otpVerification:
+        return const Scaffold(body: Center(child: Text('OTP')));
+      case AppRouteState.passwordRecovery:
+        return const Scaffold(body: Center(child: Text('Recovery')));
+      case AppRouteState.adminWorkspace:
+        return Scaffold(
+          key: const Key('admin_workspace_screen'),
+          body: Center(child: Text('Admin Console Workspace - $_userIdentifier')),
+        );
+      case AppRouteState.mainWorkspace:
+        return Scaffold(
+          key: const Key('citizen_workspace_screen'),
+          body: Center(child: Text('Main Legal Workspace - $_userIdentifier')),
+        );
+    }
   }
 }
