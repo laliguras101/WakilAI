@@ -317,7 +317,9 @@ class _WakilAppState extends State<WakilApp> {
             });
           },
           onToForgotPassword: () {
-            setState(() => _currentRoute = AppRouteState.login);
+            setState(() {
+              _currentRoute = AppRouteState.passwordRecovery;
+            });
           },
           onLoginSuccess: (email) {
             _handleAuthenticatedNavigation(

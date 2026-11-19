@@ -235,9 +235,41 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     decoration: _buildFieldDecoration(
                       hintText: '••••••••',
+                      suffixIcon: IconButton(
+                        key: const Key('password_visibility_toggle'),
+                        icon: Icon(
+                          _isPasswordVisible
+                              ? Icons.visibility
+                              : Icons.visibility_off,
+                          size: 20,
+                          color: AppColors.textSecondary,
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _isPasswordVisible = !_isPasswordVisible;
+                          });
+                        },
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      key: const Key('forgot_password_button'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.primaryBlack,
+                      ),
+                      onPressed: widget.onToForgotPassword,
+                      child: const Text(
+                        'Forgot Password?',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w500,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
                     Container(
                       margin: const EdgeInsets.only(top: 6, bottom: 4),
                       padding: const EdgeInsets.symmetric(
