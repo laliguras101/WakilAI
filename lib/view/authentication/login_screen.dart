@@ -47,9 +47,30 @@ class _LoginScreenState extends State<LoginScreen> {
 
   void _handleSignIn() {
     final input = _identifierController.text.trim();
-    if (input.isNotEmpty) {
-      widget.onLoginSuccess(input);
+    final password = _passwordController.text;
+
+    if (input.isEmpty) {
+      setState(() {
+        _errorMessage = 'Please enter your email or Nepali mobile number.';
+      });
+      return;
     }
+
+    if (password.length < 6) {
+      setState(() {
+        _errorMessage = 'Password must be at least 6 characters.';
+      });
+      return;
+    }
+
+    if (_errorMessage != null) {
+      setState(() {
+        _errorMessage = null;
+      });
+    }
+
+    widget.onRememberDeviceChanged?.call(_rememberDevice);
+    widget.onLoginSuccess(input);
   }
 
   void _handleGoogleSignIn() {
@@ -217,8 +238,44 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                   const SizedBox(height: 16),
+                    Container(
+                      margin: const EdgeInsets.only(top: 6, bottom: 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.errorContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.error_outline,
+                            size: 16,
+                            color: AppColors.crimsonError,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _errorMessage!,
+                              key: const Key('auth_error_message'),
+                              style: const TextStyle(
+                                color: AppColors.onErrorContainer,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  const SizedBox(height: 12),
+                  // Submit Sign In Button
                   SizedBox(
-                    height: 50,
+                    width: double.infinity,
+                    height: 48,
                     child: ElevatedButton(
                       key: const Key('sign_in_submit_button'),
                       style: ElevatedButton.styleFrom(
@@ -230,9 +287,47 @@ class _LoginScreenState extends State<LoginScreen> {
                       onPressed: _handleSignIn,
                       child: const Text(
                         'Sign In',
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
+                  ),
+                  const SizedBox(height: 18),
+                  const SizedBox(height: 20),
+                  // Navigation to Sign Up (US-08)
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Text(
+                        "Don't have an account? ",
+                        style: TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 13,
+                        ),
+                      ),
+                      InkWell(
+                        key: const Key('to_signup_button'),
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: widget.onToRegistration,
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            'Sign up',
+                            style: TextStyle(
+                              color: AppColors.primaryBlack,
+                              fontWeight: FontWeight.w500,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 24),
                 ],
