@@ -657,8 +657,117 @@ class AuthService implements WakilAuthRepository {
   }
 
   @override
+  Future<AuthResult> signInWithGoogle({
+    bool rememberDevice = true,
+    String? clientId,
+    String? serverClientId,
+  }) async {
+    final auth = _liveAuth;
+    if (auth == null) {
+      return _completeSignIn(
+        uid: _deterministicUidFor(_fallbackGoogleEmail),
+        identifier: _fallbackGoogleEmail,
+        email: _fallbackGoogleEmail,
+        displayName: 'Wakil Google User',
+        providerId: 'google.com',
+        rememberDevice: rememberDevice,
+        isFallbackMode: true,
+        message: 'Signed in with Google (local fallback mode).',
+      );
+    }
+
+    try {
+      await _ensureGoogleSignInInitialized(
+        clientId: clientId,
+        serverClientId: serverClientId,
+      );
+
+      final googleSignIn = GoogleSignIn.instance;
+      if (!googleSignIn.supportsAuthenticate()) {
+        return AuthResult.failure(
+          errorCode: 'google-signin-unsupported',
+          message:
+              'Interactive Google Sign-In is not supported on this platform.',
+          isFallbackMode: false,
+        );
+      }
+
+      final GoogleSignInAccount account = await googleSignIn.authenticate();
+      final String? idToken = account.authentication.idToken;
+      String? accessToken;
+      if (idToken == null) {
+        final authz = await account.authorizationClient.authorizationForScopes(
+          const <String>['email', 'profile'],
+        );
+        accessToken = authz?.accessToken;
+      }
+
+      if (idToken == null && accessToken == null) {
+        return AuthResult.failure(
+          errorCode: 'missing-google-token',
+          message: 'Google Sign-In did not return an ID or access token.',
+          isFallbackMode: false,
+        );
+      }
+
+      final credential = GoogleAuthProvider.credential(
+        idToken: idToken,
+        accessToken: accessToken,
+      );
+      final userCred = await auth.signInWithCredential(credential);
+      final fbUser = userCred.user;
+      final email = fbUser?.email ?? account.email;
+      final uid = fbUser?.uid ?? _deterministicUidFor(email);
+
+      return await _completeSignIn(
+        uid: uid,
+        identifier: email,
+        email: email,
+        phoneNumber: fbUser?.phoneNumber,
+        displayName: fbUser?.displayName ?? account.displayName,
+        providerId: 'google.com',
+        rememberDevice: rememberDevice,
+        isFallbackMode: false,
+      );
+    } on GoogleSignInException catch (e) {
+      if (e.code == GoogleSignInExceptionCode.canceled) {
+        return AuthResult.failure(
+          errorCode: 'canceled',
+          message: 'Google sign-in was canceled.',
+          isFallbackMode: false,
+        );
+      }
+      return AuthResult.failure(
+        errorCode: e.code.name,
+        message: e.description ?? 'Google sign-in failed (${e.code.name}).',
+        isFallbackMode: false,
+      );
+    } on FirebaseAuthException catch (e) {
+      return AuthResult.failure(
+        errorCode: e.code,
+        message: _mapFirebaseAuthError(e),
+        isFallbackMode: false,
+      );
+    } catch (e) {
+      return AuthResult.failure(
+        errorCode: 'google-signin-error',
+        message: 'Google sign-in failed: $e',
+        isFallbackMode: false,
+      );
+    }
+  }
+
+  static Future<void> _ensureGoogleSignInInitialized({
+    String? clientId,
+    String? serverClientId,
+  }) {
+    return _googleSignInInitFuture ??= GoogleSignIn.instance.initialize(
+      clientId: clientId,
+      serverClientId: serverClientId,
+    );
+  }
+
   @override
-  Future<AuthResult> signInWithGoogle({bool rememberDevice = true, String? clientId, String? serverClientId}) async => AuthResult.failure(errorCode: 'not-enabled', message: 'Pending US-06.');
   @override
   Future<AuthResult> enterTestMode({String identifier = 'test_mode_user', WakilUserRole? forcedRole}) async => AuthResult.failure(errorCode: 'not-enabled', message: 'Pending US-07.');
   @override
