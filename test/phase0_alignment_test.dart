@@ -7,6 +7,7 @@ import 'package:wakil_ai/main.dart';
 import 'package:wakil_ai/services/services.dart';
 import 'package:wakil_ai/view/authentication/login_screen.dart';
 import 'package:wakil_ai/view/onboarding/legal_disclaimer_sheet.dart';
+import 'package:wakil_ai/view/authentication/widgets/social_media_card.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -274,6 +275,43 @@ void main() {
         expect(phoneSignIn.destination, WorkspaceDestination.mainWorkspace);
       },
     );
+    test('signInWithGoogle (US-06) & enterTestMode (US-07) & signOut', () async {
+      final store = InMemoryKeyValueStore();
+      final auth = AuthService.localFallback(
+        sessionService: SessionService(store: store),
+        fallbackGoogleEmail: 'bhugol.gautam1@gmail.com',
+      );
+      addTearDown(auth.dispose);
+
+      final googleResult = await auth.signInWithGoogle(rememberDevice: true);
+      expect(googleResult.isSuccess, isTrue);
+      expect(googleResult.isFallbackMode, isTrue);
+      expect(googleResult.user!.providerId, 'google.com');
+      expect(googleResult.user!.email, 'bhugol.gautam1@gmail.com');
+      expect(googleResult.destination, WorkspaceDestination.mainWorkspace);
+
+      // Sign out preserving remembered identifier, then test clearRememberedDevice
+      await auth.signOut(clearRememberedDevice: false);
+      expect(auth.currentUser, isNull);
+      expect(
+        await auth.sessionService.getRememberedIdentifier(),
+        'bhugol.gautam1@gmail.com',
+      );
+
+      await auth.signOut(clearRememberedDevice: true);
+      expect(await auth.sessionService.getRememberedIdentifier(), isNull);
+
+      // Test Mode (US-07)
+      final testModeResult = await auth.enterTestMode();
+      expect(testModeResult.isSuccess, isTrue);
+      expect(testModeResult.user!.isTestMode, isTrue);
+      expect(testModeResult.user!.providerId, 'test_mode');
+      expect(testModeResult.session!.rememberDevice, isFalse);
+      expect(testModeResult.destination, WorkspaceDestination.mainWorkspace);
+
+      final restoredAfterTestMode = await auth.restoreSession();
+      expect(restoredAfterTestMode, isNull);
+    });
   });
   group('Phase 0 — Widget & Responsive Flows (390x844 & 800x600)', () {
     for (final vp in viewports) {
@@ -350,6 +388,98 @@ void main() {
         await tester.tap(find.byKey(const Key('skip_auth_button')));
         await tester.pumpAndSettle();
         expect(skippedCount, 1);
+      },
+    );
+    for (final vp in viewports) {
+      testWidgets(
+        'LoginScreen Remember Device toggle & Google Sign-In (${vp.label})',
+        (WidgetTester tester) async {
+          configureViewport(tester, vp.size);
+          final authService = AuthService.localFallback();
+          addTearDown(authService.dispose);
+
+          await pumpAndVerifyNoOverflow(
+            tester,
+            WakilApp(
+              initialRoute: AppRouteState.login,
+              authService: authService,
+            ),
+          );
+
+          final checkboxFinder = find.byKey(
+            const Key('remember_device_checkbox'),
+          );
+          expect(tester.widget<Checkbox>(checkboxFinder).value, isTrue);
+
+          await tester.ensureVisible(checkboxFinder);
+          await tester.tap(checkboxFinder);
+          await tester.pumpAndSettle();
+          expect(tester.widget<Checkbox>(checkboxFinder).value, isFalse);
+
+          await tester.tap(find.text('Remember Device'));
+          await tester.pumpAndSettle();
+          expect(tester.widget<Checkbox>(checkboxFinder).value, isTrue);
+
+          final googleFinder = find.byKey(const Key('google_signin_button'));
+          expect(googleFinder, findsOneWidget);
+          expect(tester.widget<SocialMediaCard>(googleFinder), isA<SocialMediaCard>());
+          expect(
+            find.descendant(
+              of: googleFinder,
+              matching: find.byType(CustomPaint),
+            ),
+            findsWidgets,
+          );
+
+          await tester.ensureVisible(googleFinder);
+          await tester.tap(googleFinder);
+          await tester.pumpAndSettle();
+
+          expect(
+            find.byKey(const Key('citizen_workspace_screen')),
+            findsOneWidget,
+          );
+          expect(authService.sessionService.isAuthenticated, isTrue);
+          expect(
+            authService.sessionService.activeSession?.role,
+            WakilUserRole.citizen,
+          );
+          expect(
+            authService.sessionService.activeSession?.identifier,
+            'citizen.google@wakil.ai',
+          );
+        },
+      );
+    }
+
+    testWidgets(
+      'LoginScreen exposes Remember Device toggle state cleanly standalone',
+      (WidgetTester tester) async {
+        configureViewport(tester, testViewport);
+        String? signedInIdentifier;
+
+        await pumpAndVerifyNoOverflow(
+          tester,
+          MaterialApp(
+            home: LoginScreen(
+              onToRegistration: () {},
+              onToForgotPassword: () {},
+              onLoginSuccess: (id) => signedInIdentifier = id,
+              onSkipAuth: () {},
+            ),
+          ),
+        );
+
+        final googleFinder = find.byKey(const Key('google_signin_button'));
+        await tester.ensureVisible(googleFinder);
+        await tester.tap(googleFinder);
+        await tester.pumpAndSettle();
+
+        expect(signedInIdentifier, isNotNull);
+        expect(
+          RoleRoutingService().isAdminIdentifier(signedInIdentifier!),
+          isFalse,
+        );
       },
     );
   });

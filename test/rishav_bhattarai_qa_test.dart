@@ -40,5 +40,22 @@ void main() {
       expect(find.textContaining('म स्वीकार गर्दछु'), findsOneWidget);
     });
 
+    testWidgets('US-06: Verify Google One-Tap Social Sign-In',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(const WakilApp(initialRoute: AppRouteState.login));
+      await tester.pumpAndSettle();
+
+      final googleBtn = find.byKey(const Key('google_signin_button'));
+      expect(googleBtn, findsOneWidget);
+      expect(find.text('Continue with Google'), findsOneWidget);
+
+      // Tap Google One-Tap advances to Main Workspace
+      await tester.tap(googleBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('citizen_workspace_screen')), findsOneWidget);
+      expect(find.text('Main Legal Workspace'), findsOneWidget);
+    });
+
   });
 }
