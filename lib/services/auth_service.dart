@@ -670,7 +670,7 @@ class AuthService implements WakilAuthRepository {
         email: _fallbackGoogleEmail,
         displayName: 'Wakil Google User',
         providerId: 'google.com',
-        rememberDevice: true,
+        rememberDevice: rememberDevice,
         isFallbackMode: true,
         message: 'Signed in with Google (local fallback mode).',
       );
@@ -726,7 +726,7 @@ class AuthService implements WakilAuthRepository {
         phoneNumber: fbUser?.phoneNumber,
         displayName: fbUser?.displayName ?? account.displayName,
         providerId: 'google.com',
-        rememberDevice: true,
+        rememberDevice: rememberDevice,
         isFallbackMode: false,
       );
     } on GoogleSignInException catch (e) {
