@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
+import 'widgets/social_media_card.dart';
 
 /// US-04, US-05, US-06, US-07: Authentication Sign-In Screen
 class LoginScreen extends StatefulWidget {
@@ -252,7 +253,6 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 8),
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton(
@@ -327,7 +327,46 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                   const SizedBox(height: 18),
-                  const SizedBox(height: 20),
+
+                  // Divider
+                  const Row(
+                    children: [
+                      Expanded(
+                        child: Divider(
+                          color: AppColors.surfaceHighest,
+                          thickness: 1,
+                        ),
+                      ),
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 12.0),
+                        child: Text(
+                          'or continue with',
+                          style: TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Divider(
+                          color: AppColors.surfaceHighest,
+                          thickness: 1,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+
+                  // US-06: Google OAuth / Social Sign-In Pill
+                  SocialMediaCard(
+                    key: const Key('google_signin_button'),
+                    label: 'Continue with Google',
+                    icon: Icons.account_circle,
+                    onTap: _handleGoogleSignIn,
+                  ),
+                  const SizedBox(height: 12),
+
                   // Navigation to Sign Up (US-08)
                   Wrap(
                     alignment: WrapAlignment.center,
