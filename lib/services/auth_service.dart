@@ -531,8 +531,62 @@ class AuthService implements WakilAuthRepository {
   }
 
   @override
+  Future<AuthResult?> restoreSession() async {
+    final auth = _liveAuth;
+    final remembered = await _sessionService.restoreRememberedSession();
+
+    if (auth != null) {
+      try {
+        final fbUser = auth.currentUser;
+        if (fbUser != null) {
+          final identifier =
+              fbUser.email ?? fbUser.phoneNumber ?? fbUser.uid;
+          final roleResult = await _roleRoutingService.resolveRole(
+            identifier: identifier,
+            uid: fbUser.uid,
+          );
+          final session = await _sessionService.saveSession(
+            userId: fbUser.uid,
+            identifier: identifier,
+            email: fbUser.email,
+            phoneNumber: fbUser.phoneNumber,
+            displayName: fbUser.displayName,
+            role: roleResult.role,
+            authProvider: fbUser.providerData.isNotEmpty
+                ? fbUser.providerData.first.providerId
+                : 'firebase',
+            rememberDevice: remembered?.rememberDevice ?? true,
+          );
+          final user = WakilUser.fromSession(session);
+          _setCurrentUser(user);
+          return AuthResult.success(
+            user: user,
+            session: session,
+            destination: roleResult.destination,
+            isFallbackMode: false,
+          );
+        }
+      } catch (error) {
+        debugPrint('Wakil AuthService restoreSession live check failed: $error');
+      }
+    }
+
+    if (remembered != null) {
+      final user = WakilUser.fromSession(remembered);
+      final destination = _roleRoutingService.destinationForRole(user.role);
+      _setCurrentUser(user);
+      return AuthResult.success(
+        user: user,
+        session: remembered,
+        destination: destination,
+        isFallbackMode: true,
+      );
+    }
+
+    return null;
+  }
+
   @override
-  Future<AuthResult?> restoreSession() async => null;
   Future<AuthResult> signInWithIdentifierAndPassword({
     required String identifier,
     required String password,
@@ -768,8 +822,49 @@ class AuthService implements WakilAuthRepository {
   }
 
   @override
+  Future<AuthResult> enterTestMode({
+    String identifier = 'test_mode_user',
+    WakilUserRole? forcedRole,
+  }) async {
+    final cleanId = identifier.trim().isEmpty
+        ? 'test_mode_user'
+        : identifier.trim();
+    final roleResult = forcedRole != null
+        ? RoleResolutionResult(
+            role: forcedRole,
+            destination: _roleRoutingService.destinationForRole(forcedRole),
+            source: 'forced_test_role',
+          )
+        : await _roleRoutingService.resolveRole(
+            identifier: cleanId,
+            isTestMode: true,
+            allowFirestoreLookup: false,
+          );
+
+    final session = await _sessionService.saveSession(
+      userId: _deterministicUidFor(cleanId),
+      identifier: cleanId,
+      email: cleanId.contains('@') ? cleanId : null,
+      displayName: 'Test Mode User',
+      role: roleResult.role,
+      authProvider: 'test_mode',
+      rememberDevice: false,
+      isTestMode: true,
+    );
+
+    final user = WakilUser.fromSession(session);
+    _setCurrentUser(user);
+
+    return AuthResult.success(
+      user: user,
+      session: session,
+      destination: roleResult.destination,
+      isFallbackMode: true,
+      message: 'Entered Wakil in Test Mode.',
+    );
+  }
+
   @override
-  Future<AuthResult> enterTestMode({String identifier = 'test_mode_user', WakilUserRole? forcedRole}) async => AuthResult.failure(errorCode: 'not-enabled', message: 'Pending US-07.');
   @override
   Future<AuthResult> registerWithDetails({required String fullName, required String email, required String phoneNumber, required String password, bool sendOtpImmediately = true}) async => AuthResult.failure(errorCode: 'not-enabled', message: 'Pending US-08.');
   @override
