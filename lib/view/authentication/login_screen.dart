@@ -38,6 +38,14 @@ class _LoginScreenState extends State<LoginScreen> {
     _rememberDevice = widget.initialRememberDevice;
   }
 
+  @override
+  void didUpdateWidget(covariant LoginScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialRememberDevice != widget.initialRememberDevice) {
+      _rememberDevice = widget.initialRememberDevice;
+    }
+  }
+
   void _handleSignIn() {
     final input = _identifierController.text.trim();
     final password = _passwordController.text;
