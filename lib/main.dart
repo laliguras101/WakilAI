@@ -325,7 +325,7 @@ class _WakilAppState extends State<WakilApp> {
             _handleAuthenticatedNavigation(
               email,
               authProvider:
-                  'password',
+                  email == 'citizen.google@wakil.ai' ? 'google.com' : 'password',
             );
           },
           onSkipAuth: () {
