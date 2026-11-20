@@ -30,7 +30,7 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow read, write: if isOwner(userId) && isValidId(userId);
+      allow read, create, update: if isOwner(userId) && isValidId(userId);
     }
   }
 }
