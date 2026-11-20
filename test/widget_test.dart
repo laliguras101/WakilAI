@@ -42,14 +42,33 @@ void main() {
       expect(find.text('Welcome to Wakil'), findsOneWidget);
     });
 
-    testWidgets('US-04, US-05: Login Form & Password Visibility Toggle', (WidgetTester tester) async {
+    testWidgets('US-04, US-05, US-06, US-07: Login Form, Password Toggle, Social Card & Remember Device', (WidgetTester tester) async {
       await tester.pumpWidget(const WakilApp(initialRoute: AppRouteState.login));
       await tester.pumpAndSettle();
+
+      // US-04: Verify fields
       expect(find.byKey(const Key('email_phone_input')), findsOneWidget);
       expect(find.byKey(const Key('password_input')), findsOneWidget);
+      expect(find.byKey(const Key('google_signin_button')), findsOneWidget);
+      expect(find.byKey(const Key('remember_device_checkbox')), findsOneWidget);
+
+      // US-05: Password visibility toggle
+      final toggleFinder = find.byKey(const Key('password_visibility_toggle'));
+      expect(toggleFinder, findsOneWidget);
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+
+      // US-04: Validation failure on empty
       await tester.tap(find.byKey(const Key('sign_in_submit_button')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('auth_error_message')), findsOneWidget);
+
+      // US-07: Test Mode Skip Auth
+      final skipButton = find.byKey(const Key('skip_auth_test_mode_button'));
+      await tester.ensureVisible(skipButton);
+      await tester.tap(skipButton);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('citizen_workspace_screen')), findsOneWidget);
     });
   });
 }

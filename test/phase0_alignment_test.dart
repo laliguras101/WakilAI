@@ -164,6 +164,83 @@ void main() {
   });
   group('Phase 0 — SessionService', () {
     test(
+      'Remember Device persists & restores session via InMemoryKeyValueStore',
+      () async {
+        final store = InMemoryKeyValueStore();
+        final writerService = SessionService(store: store);
+        addTearDown(writerService.dispose);
+
+        expect(await writerService.hasAcceptedDisclaimer(), isFalse);
+        await writerService.setDisclaimerAccepted(true);
+        expect(await writerService.hasAcceptedDisclaimer(), isTrue);
+
+        final saved = await writerService.saveSession(
+          userId: 'uid_citizen_1',
+          identifier: 'bhugol.gautam1@gmail.com',
+          email: 'bhugol.gautam1@gmail.com',
+          phoneNumber: '+9779841234567',
+          displayName: 'Bhugol Gautam',
+          role: WakilUserRole.citizen,
+          authProvider: 'password',
+          rememberDevice: true,
+          sessionToken: 'tok_remember_123',
+        );
+
+        expect(saved.rememberDevice, isTrue);
+        expect(saved.revocationEpoch, 0);
+        expect(writerService.isAuthenticated, isTrue);
+        expect(writerService.rememberDeviceEnabled, isTrue);
+        expect(
+          await writerService.getRememberedIdentifier(),
+          'bhugol.gautam1@gmail.com',
+        );
+
+        // Fresh service backed by same store restores remembered session.
+        final readerService = SessionService(store: store);
+        addTearDown(readerService.dispose);
+        final restored = await readerService.restoreRememberedSession();
+
+        expect(restored, isNotNull);
+        expect(restored!.userId, 'uid_citizen_1');
+        expect(restored.identifier, 'bhugol.gautam1@gmail.com');
+        expect(restored.role, WakilUserRole.citizen);
+        expect(restored.sessionToken, 'tok_remember_123');
+        expect(readerService.isAuthenticated, isTrue);
+        expect(await readerService.getRememberDevicePreference(), isTrue);
+
+        // clearCurrentSession removes active token while optionally keeping ID.
+        await readerService.clearCurrentSession(
+          preserveRememberedIdentifier: true,
+        );
+        expect(readerService.isAuthenticated, isFalse);
+        expect(
+          await readerService.getRememberedIdentifier(),
+          'bhugol.gautam1@gmail.com',
+        );
+        expect(await readerService.restoreRememberedSession(), isNull);
+
+        await readerService.clearCurrentSession(
+          preserveRememberedIdentifier: false,
+        );
+        expect(await readerService.getRememberedIdentifier(), isNull);
+
+        // Saving with rememberDevice: false must not persist across restarts.
+        await writerService.saveSession(
+          userId: 'uid_ephemeral',
+          identifier: 'ephemeral@wakil.ai',
+          role: WakilUserRole.citizen,
+          rememberDevice: false,
+        );
+        final postEphemeralReader = SessionService(store: store);
+        addTearDown(postEphemeralReader.dispose);
+        expect(await postEphemeralReader.restoreRememberedSession(), isNull);
+        expect(
+          await postEphemeralReader.getRememberDevicePreference(),
+          isFalse,
+        );
+      },
+    );
+    test(
       'ResilientSecureStorage falls back cleanly when platform channel fails',
       () async {
         final failingStorage = _ThrowingSecureStorage();
@@ -480,6 +557,81 @@ void main() {
           RoleRoutingService().isAdminIdentifier(signedInIdentifier!),
           isFalse,
         );
+      },
+    );
+    testWidgets(
+      'US-07: Unchecking Remember Device in LoginScreen propagates rememberDevice=false and skips restart restore',
+      (WidgetTester tester) async {
+        configureViewport(tester, testViewport);
+        final sharedStore = InMemoryKeyValueStore();
+        final auth1 = AuthService.localFallback(
+          sessionService: SessionService(store: sharedStore),
+        );
+        addTearDown(auth1.dispose);
+
+        await pumpAndVerifyNoOverflow(
+          tester,
+          WakilApp(
+            initialRoute: AppRouteState.login,
+            authService: auth1,
+          ),
+        );
+
+        final checkboxFinder = find.byKey(
+          const Key('remember_device_checkbox'),
+        );
+        expect(tester.widget<Checkbox>(checkboxFinder).value, isTrue);
+
+        await tester.ensureVisible(checkboxFinder);
+        await tester.tap(checkboxFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<Checkbox>(checkboxFinder).value, isFalse);
+
+        await tester.enterText(
+          find.byKey(const Key('email_phone_input')),
+          'bhugol.gautam1@gmail.com',
+        );
+        await tester.enterText(
+          find.byKey(const Key('password_input')),
+          'WakilPass123!',
+        );
+        final submitFinder = find.byKey(const Key('sign_in_submit_button'));
+        await tester.ensureVisible(submitFinder);
+        await tester.tap(submitFinder);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('citizen_workspace_screen')),
+          findsOneWidget,
+        );
+        expect(auth1.sessionService.isAuthenticated, isTrue);
+        expect(auth1.sessionService.rememberDeviceEnabled, isFalse);
+        expect(auth1.sessionService.activeSession?.rememberDevice, isFalse);
+        expect(
+          await sharedStore.read(SessionService.sessionRecordKey),
+          isNull,
+        );
+
+        // Simulated restart with fresh AuthService on same store stays on splash.
+        final auth2 = AuthService.localFallback(
+          sessionService: SessionService(store: sharedStore),
+        );
+        addTearDown(auth2.dispose);
+
+        await pumpAndVerifyNoOverflow(
+          tester,
+          WakilApp(
+            key: const ValueKey('restarted_app'),
+            initialRoute: AppRouteState.splash,
+            authService: auth2,
+          ),
+        );
+        expect(find.byKey(const Key('splash_emblem')), findsOneWidget);
+        expect(
+          find.byKey(const Key('citizen_workspace_screen')),
+          findsNothing,
+        );
+        expect(await auth2.restoreSession(), isNull);
       },
     );
   });

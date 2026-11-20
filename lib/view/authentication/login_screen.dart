@@ -253,23 +253,70 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   ),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      key: const Key('forgot_password_button'),
-                      style: TextButton.styleFrom(
-                        foregroundColor: AppColors.primaryBlack,
-                      ),
-                      onPressed: widget.onToForgotPassword,
-                      child: const Text(
-                        'Forgot Password?',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w500,
-                          fontSize: 13,
+                  const SizedBox(height: 8),
+
+                  // US-07: Remember Device Checkbox & Forgot Password
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Checkbox(
+                              key: const Key('remember_device_checkbox'),
+                              value: _rememberDevice,
+                              activeColor: AppColors.primaryBlack,
+                              checkColor: AppColors.surfacePure,
+                              side: const BorderSide(
+                                color: AppColors.textMuted,
+                                width: 1.5,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              onChanged: _toggleRememberDevice,
+                            ),
+                            Flexible(
+                              child: GestureDetector(
+                                onTap: () =>
+                                    _toggleRememberDevice(!_rememberDevice),
+                                child: const Text(
+                                  'Remember Device',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
+                      TextButton(
+                        key: const Key('forgot_password_button'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppColors.primaryBlack,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                        ),
+                        onPressed: widget.onToForgotPassword,
+                        child: const Text(
+                          'Forgot password?',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.primaryBlack,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
+
+                  if (_errorMessage != null)
                     Container(
                       margin: const EdgeInsets.only(top: 6, bottom: 4),
                       padding: const EdgeInsets.symmetric(
@@ -366,6 +413,33 @@ class _LoginScreenState extends State<LoginScreen> {
                     onTap: _handleGoogleSignIn,
                   ),
                   const SizedBox(height: 12),
+
+                  // US-07: Skip Auth (Test Mode)
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: OutlinedButton(
+                      key: const Key('skip_auth_test_mode_button'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.textSecondary,
+                        side: const BorderSide(
+                          color: AppColors.surfaceHighest,
+                          width: 1,
+                        ),
+                        shape: const StadiumBorder(),
+                      ),
+                      onPressed: widget.onSkipAuth,
+                      child: const Text(
+                        'Skip Auth (Test Mode)',
+                        style: TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
 
                   // Navigation to Sign Up (US-08)
                   Wrap(
