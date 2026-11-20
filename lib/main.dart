@@ -51,7 +51,9 @@ class _WakilAppState extends State<WakilApp> {
     _authService = widget.authService ?? AuthService();
     _currentRoute = widget.initialRoute;
     _rememberDevice = _authService.sessionService.rememberDeviceEnabled;
-    // Startup session restore enabled in US-07
+    if (widget.initialRoute == AppRouteState.splash) {
+      _runBackground(_restoreRememberedSessionIfSplash);
+    }
   }
 
   @override
@@ -311,7 +313,11 @@ class _WakilAppState extends State<WakilApp> {
         );
       case AppRouteState.login:
         return LoginScreen(
-                              onToRegistration: () {
+          initialRememberDevice: _rememberDevice,
+          onRememberDeviceChanged: (value) {
+            _rememberDevice = value;
+          },
+          onToRegistration: () {
             setState(() {
               _currentRoute = AppRouteState.registration;
             });
