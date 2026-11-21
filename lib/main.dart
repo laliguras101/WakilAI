@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'constants/app_colors.dart';
 import 'services/services.dart';
 import 'view/authentication/login_screen.dart';
+import 'view/authentication/registration_screen.dart';
 import 'view/onboarding/splash_screen.dart';
 
 Future<void> main() async {
@@ -339,7 +340,16 @@ class _WakilAppState extends State<WakilApp> {
           },
         );
       case AppRouteState.registration:
-        return const Scaffold(body: Center(child: Text('Registration')));
+        return RegistrationScreen(
+          onToSignIn: () => setState(() => _currentRoute = AppRouteState.login),
+          onRegistrationSuccess: (fullName, email, phone, password) {
+            setState(() {
+              _registeredPhone = phone;
+              _userIdentifier = email;
+              _currentRoute = AppRouteState.otpVerification;
+            });
+          },
+        );
       case AppRouteState.otpVerification:
         return const Scaffold(body: Center(child: Text('OTP')));
       case AppRouteState.passwordRecovery:
