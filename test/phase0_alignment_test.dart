@@ -7,6 +7,7 @@ import 'package:wakil_ai/main.dart';
 import 'package:wakil_ai/services/services.dart';
 import 'package:wakil_ai/view/authentication/login_screen.dart';
 import 'package:wakil_ai/view/onboarding/legal_disclaimer_sheet.dart';
+import 'package:wakil_ai/view/authentication/registration_screen.dart';
 import 'package:wakil_ai/view/authentication/widgets/social_media_card.dart';
 
 void main() {
@@ -559,6 +560,58 @@ void main() {
         );
       },
     );
+    for (final vp in viewports) {
+      testWidgets(
+        'RegistrationScreen validation & submit without overflow (${vp.label})',
+        (WidgetTester tester) async {
+          configureViewport(tester, vp.size);
+          String? submittedEmail;
+          String? submittedPhone;
+
+          await pumpAndVerifyNoOverflow(
+            tester,
+            MaterialApp(
+              home: RegistrationScreen(
+                onToSignIn: () {},
+                onRegistrationSuccess: (_, email, phone, _) {
+                  submittedEmail = email;
+                  submittedPhone = phone;
+                },
+              ),
+            ),
+          );
+
+          expect(find.byKey(const Key('registration_title')), findsOneWidget);
+          expect(find.text('+977'), findsOneWidget);
+
+          await tester.enterText(
+            find.byKey(const Key('registration_name_input')),
+            'Bhugol Gautam',
+          );
+          await tester.enterText(
+            find.byKey(const Key('registration_email_input')),
+            'bhugol.gautam1@gmail.com',
+          );
+          await tester.enterText(
+            find.byKey(const Key('registration_phone_input')),
+            '9841234567',
+          );
+          await tester.enterText(
+            find.byKey(const Key('registration_password_input')),
+            'WakilLegal2026!',
+          );
+          final submitFinder = find.byKey(
+            const Key('registration_submit_button'),
+          );
+          await tester.ensureVisible(submitFinder);
+          await tester.tap(submitFinder);
+          await tester.pumpAndSettle();
+
+          expect(submittedEmail, 'bhugol.gautam1@gmail.com');
+          expect(submittedPhone, '+9779841234567');
+        },
+      );
+    }
     testWidgets(
       'US-07: Unchecking Remember Device in LoginScreen propagates rememberDevice=false and skips restart restore',
       (WidgetTester tester) async {

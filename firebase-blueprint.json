@@ -1,5 +1,56 @@
 {
   "entities": {
+    "ManagedUser": {
+      "title": "ManagedUser",
+      "description": "A user record managed in the Wakil Admin directory.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the authenticated admin owner."
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Full name of the registered user."
+        },
+        "email": {
+          "type": "string",
+          "description": "Email address of the user."
+        },
+        "phone": {
+          "type": "string",
+          "description": "Nepali phone number (+977)."
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "SUSPENDED", "ADMIN"],
+          "description": "Current role/moderation status."
+        },
+        "joinedLabel": {
+          "type": "string",
+          "description": "Formatted join date string."
+        },
+        "queriesCount": {
+          "type": "integer",
+          "description": "Total legal queries executed."
+        },
+        "moderationNote": {
+          "type": "string",
+          "description": "Optional moderation warning note (or empty string)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "fullName", "email", "phone", "accountStatus", "joinedLabel", "queriesCount", "moderationNote", "createdAt", "updatedAt"]
+    },,
     "SystemConfig": {
       "title": "SystemConfig",
       "description": "RAG pipeline hyperparameters, system prompt directives, and user preferences.",
@@ -66,9 +117,13 @@
     "/users/{userId}/chats/{chatId}/messages/{messageId}": {
   },
   "firestore": {
+    "/users/{userId}/managed_users/{managedUserId}": {
+      "schema": { "$ref": "#/entities/ManagedUser" },
+      "description": "User-scoped user registration directory."
+    },
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/SystemConfig" },
-      "description": "User-scoped system prompt and disclaimer acceptance configuration."
+      "description": "User-scoped system settings."
     }
   }
 }
