@@ -70,5 +70,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('citizen_workspace_screen')), findsOneWidget);
     });
+
+    testWidgets('US-08: Registration Form Validation & Nepali Phone Format', (WidgetTester tester) async {
+      await tester.pumpWidget(const WakilApp(initialRoute: AppRouteState.registration));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('registration_title')), findsOneWidget);
+
+      // Validation failure on empty submit
+      await tester.tap(find.byKey(const Key('registration_submit_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Full Name is required.'), findsOneWidget);
+
+      // Fill Name, invalid email
+      await tester.enterText(find.byKey(const Key('registration_name_input')), 'Bhugol Gautam');
+      await tester.enterText(find.byKey(const Key('registration_email_input')), 'invalidemail');
+      await tester.tap(find.byKey(const Key('registration_submit_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Please enter a valid email address.'), findsOneWidget);
+
+      // Valid email, invalid phone
+      await tester.enterText(find.byKey(const Key('registration_email_input')), 'bhugol.gautam1@gmail.com');
+      await tester.enterText(find.byKey(const Key('registration_phone_input')), '12345');
+      await tester.tap(find.byKey(const Key('registration_submit_button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('valid 10-digit Nepali mobile number'), findsOneWidget);
+
+      // Valid phone, valid password -> Submit advances to OTP
+      await tester.enterText(find.byKey(const Key('registration_phone_input')), '9841234567');
+      await tester.enterText(find.byKey(const Key('registration_password_input')), 'SecurePass123!');
+      await tester.tap(find.byKey(const Key('registration_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('otp_title')), findsOneWidget);
+    });
   });
 }
