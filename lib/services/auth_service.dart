@@ -865,8 +865,171 @@ class AuthService implements WakilAuthRepository {
   }
 
   @override
+  Future<AuthResult> registerWithDetails({
+    required String fullName,
+    required String email,
+    required String phoneNumber,
+    required String password,
+    bool sendOtpImmediately = true,
+  }) async {
+    final cleanName = fullName.trim();
+    final cleanEmail = email.trim();
+    final normalizedPhone = normalizeNepaliPhone(phoneNumber);
+
+    if (cleanName.isEmpty) {
+      return AuthResult.failure(
+        errorCode: 'invalid-name',
+        message: 'Full Name is required.',
+        isFallbackMode: !isLiveBackend,
+      );
+    }
+
+    if (!isValidEmail(cleanEmail)) {
+      return AuthResult.failure(
+        errorCode: 'invalid-email',
+        message: 'Please enter a valid email address.',
+        isFallbackMode: !isLiveBackend,
+      );
+    }
+
+    if (normalizedPhone == null) {
+      return AuthResult.failure(
+        errorCode: 'invalid-phone-number',
+        message:
+            'Please enter a valid 10-digit Nepali mobile number (starts with 98 or 97).',
+        isFallbackMode: !isLiveBackend,
+      );
+    }
+
+    if (password.length < 6) {
+      return AuthResult.failure(
+        errorCode: 'weak-password',
+        message: 'Password must be at least 6 characters.',
+        isFallbackMode: !isLiveBackend,
+      );
+    }
+
+    final auth = _liveAuth;
+    if (auth != null) {
+      try {
+        final cred = await auth.createUserWithEmailAndPassword(
+          email: cleanEmail,
+          password: password,
+        );
+        final fbUser = cred.user;
+        if (fbUser != null) {
+          await fbUser.updateDisplayName(cleanName);
+        }
+
+        _pendingRegistration = _PendingRegistration(
+          fullName: cleanName,
+          email: cleanEmail,
+          phoneNumber: normalizedPhone,
+          password: password,
+        );
+        _emailByNormalizedPhone[normalizedPhone] = cleanEmail.toLowerCase();
+
+        String? verificationId;
+        if (sendOtpImmediately) {
+          final otpResult = await sendOtp(phoneNumber: normalizedPhone);
+          verificationId = otpResult.verificationId;
+        }
+
+        final roleResult = await _roleRoutingService.resolveRole(
+          identifier: cleanEmail,
+          uid: fbUser?.uid,
+        );
+        final session = await _sessionService.saveSession(
+          userId: fbUser?.uid ?? _deterministicUidFor(cleanEmail),
+          identifier: cleanEmail,
+          email: cleanEmail,
+          phoneNumber: normalizedPhone,
+          displayName: cleanName,
+          role: roleResult.role,
+          authProvider: 'password',
+          rememberDevice: true,
+        );
+        final user = WakilUser.fromSession(session);
+        _setCurrentUser(user);
+
+        return AuthResult.success(
+          user: user,
+          session: session,
+          destination: roleResult.destination,
+          isFallbackMode: false,
+          requiresOtpVerification: true,
+          verificationId: verificationId,
+          message: 'Account created. Verification OTP sent to $normalizedPhone.',
+        );
+      } on FirebaseAuthException catch (e) {
+        return AuthResult.failure(
+          errorCode: e.code,
+          message: _mapFirebaseAuthError(e),
+          isFallbackMode: false,
+        );
+      } catch (e) {
+        return AuthResult.failure(
+          errorCode: 'registration-failed',
+          message: 'Registration failed: $e',
+          isFallbackMode: false,
+        );
+      }
+    }
+
+    // Deterministic local/offline registration
+    final emailKey = cleanEmail.toLowerCase();
+    if (_localAccountsByEmail.containsKey(emailKey)) {
+      return AuthResult.failure(
+        errorCode: 'email-already-in-use',
+        message: 'An account already exists for $cleanEmail.',
+        isFallbackMode: true,
+      );
+    }
+
+    _pendingRegistration = _PendingRegistration(
+      fullName: cleanName,
+      email: cleanEmail,
+      phoneNumber: normalizedPhone,
+      password: password,
+    );
+
+    String? verificationId;
+    if (sendOtpImmediately) {
+      final otpResult = await sendOtp(phoneNumber: normalizedPhone);
+      verificationId = otpResult.verificationId;
+    }
+
+    final uid = _deterministicUidFor(cleanEmail);
+    final roleResult = await _roleRoutingService.resolveRole(
+      identifier: cleanEmail,
+      uid: uid,
+      allowFirestoreLookup: false,
+    );
+    final session = await _sessionService.saveSession(
+      userId: uid,
+      identifier: cleanEmail,
+      email: cleanEmail,
+      phoneNumber: normalizedPhone,
+      displayName: cleanName,
+      role: roleResult.role,
+      authProvider: 'password',
+      rememberDevice: true,
+    );
+    final user = WakilUser.fromSession(session);
+    _setCurrentUser(user);
+
+    return AuthResult.success(
+      user: user,
+      session: session,
+      destination: roleResult.destination,
+      isFallbackMode: true,
+      requiresOtpVerification: true,
+      verificationId: verificationId,
+      message: 'Account registered locally; proceed with OTP verification.',
+    );
+  }
+
   @override
-  Future<AuthResult> registerWithDetails({required String fullName, required String email, required String phoneNumber, required String password, bool sendOtpImmediately = true}) async => AuthResult.failure(errorCode: 'not-enabled', message: 'Pending US-08.');
   @override
   Future<OtpDispatchResult> sendOtp({required String phoneNumber, int? forceResendingToken, Duration timeout = defaultOtpTimeout}) async => OtpDispatchResult.failure(phoneNumber: phoneNumber, errorCode: 'not-enabled', message: 'Pending US-09.');
   @override
