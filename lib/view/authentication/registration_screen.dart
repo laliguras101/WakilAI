@@ -37,13 +37,36 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
         _phoneController.text.trim().replaceAll(' ', '').replaceAll('-', '');
     final password = _passwordController.text;
 
-    if (name.isEmpty || email.isEmpty || phone.isEmpty || password.isEmpty) {
+    if (name.isEmpty) {
       setState(() {
-        _errorMessage = 'All registration fields are required.';
+        _errorMessage = 'Full Name is required.';
       });
       return;
     }
+
+    if (email.isEmpty || !email.contains('@') || !email.contains('.')) {
+      setState(() {
+        _errorMessage = 'Please enter a valid email address.';
+      });
+      return;
+    }
+
     final digitsOnly = phone.startsWith('+977') ? phone.substring(4) : phone;
+    if (digitsOnly.length != 10 ||
+        (!digitsOnly.startsWith('98') && !digitsOnly.startsWith('97'))) {
+      setState(() {
+        _errorMessage =
+            'Please enter a valid 10-digit Nepali mobile number (starts with 98 or 97).';
+      });
+      return;
+    }
+
+    if (password.length < 6) {
+      setState(() {
+        _errorMessage = 'Password must be at least 6 characters.';
+      });
+      return;
+    }
 
     final formattedPhone = phone.startsWith('+977') ? phone : '+977$digitsOnly';
     widget.onRegistrationSuccess(name, email, formattedPhone, password);
