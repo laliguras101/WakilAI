@@ -1204,7 +1204,7 @@ class AuthService implements WakilAuthRepository {
         }
 
         final pending = _pendingRegistration;
-        // pending registration cleared post-verification
+        _pendingRegistration = null;
         final canonicalIdentifier = fbUser?.email ??
             pending?.email ??
             fbUser?.phoneNumber ??
@@ -1260,7 +1260,7 @@ class AuthService implements WakilAuthRepository {
       );
       _emailByNormalizedPhone[pending.phoneNumber] =
           pending.email.toLowerCase();
-      // pending registration cleared post-verification
+      _pendingRegistration = null;
 
       return _completeSignIn(
         uid: uid,
