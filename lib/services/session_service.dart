@@ -268,6 +268,7 @@ class SessionService {
 
   /// Storage key for the legal disclaimer consent state (`US-03`).
   static const String disclaimerAcceptedKey = 'wakil.onboarding.disclaimer_ok';
+  static const String otpLastSentEpochKey = 'wakil.auth.otp_last_sent';
 
   final SecureKeyValueStore _store;
   final StreamController<WakilSessionRecord?> _sessionController =

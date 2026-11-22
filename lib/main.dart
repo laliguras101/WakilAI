@@ -354,6 +354,7 @@ class _WakilAppState extends State<WakilApp> {
       case AppRouteState.otpVerification:
         return OtpVerificationScreen(
           phoneNumber: _registeredPhone,
+          initialTimerSeconds: 120,
           onBack: () => setState(() => _currentRoute = AppRouteState.login),
           onOtpVerified: () => _handleAuthenticatedNavigation(_userIdentifier, authProvider: 'phone'),
         );
