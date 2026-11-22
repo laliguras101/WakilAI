@@ -1154,8 +1154,18 @@ class AuthService implements WakilAuthRepository {
   }
 
   @override
+  Future<OtpDispatchResult> resendOtp({
+    required String phoneNumber,
+    Duration timeout = defaultOtpTimeout,
+  }) {
+    return sendOtp(
+      phoneNumber: phoneNumber,
+      forceResendingToken: _activeResendToken,
+      timeout: timeout,
+    );
+  }
+
   @override
-  Future<OtpDispatchResult> resendOtp({required String phoneNumber, Duration timeout = defaultOtpTimeout}) => sendOtp(phoneNumber: phoneNumber, timeout: timeout);
   Future<AuthResult> verifyOtp({
     required String otpCode,
     String? verificationId,
@@ -1163,7 +1173,7 @@ class AuthService implements WakilAuthRepository {
     bool rememberDevice = true,
   }) async {
     final cleanCode = otpCode.trim();
-    if (!RegExp(r'^\d{6}$').hasMatch(cleanCode)) {
+    if (cleanCode.length != 6) {
       return AuthResult.failure(
         errorCode: 'invalid-otp-format',
         message: 'Please enter all 6 digits of the OTP code.',
