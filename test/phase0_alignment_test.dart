@@ -7,6 +7,7 @@ import 'package:wakil_ai/main.dart';
 import 'package:wakil_ai/services/services.dart';
 import 'package:wakil_ai/view/authentication/login_screen.dart';
 import 'package:wakil_ai/view/onboarding/legal_disclaimer_sheet.dart';
+import 'package:wakil_ai/view/authentication/otp_verification_screen.dart';
 import 'package:wakil_ai/view/authentication/registration_screen.dart';
 import 'package:wakil_ai/view/authentication/widgets/social_media_card.dart';
 
@@ -390,6 +391,79 @@ void main() {
       final restoredAfterTestMode = await auth.restoreSession();
       expect(restoredAfterTestMode, isNull);
     });
+    test(
+      'registerWithDetails, sendOtp, resendOtp & verifyOtp (US-08 to US-11)',
+      () async {
+        final auth = AuthService.localFallback(expectedTestOtp: '742918');
+        addTearDown(auth.dispose);
+
+        final badReg = await auth.registerWithDetails(
+          fullName: '',
+          email: 'bhugol.gautam1@gmail.com',
+          phoneNumber: '9841234567',
+          password: 'WakilLegal2026!',
+        );
+        expect(badReg.isSuccess, isFalse);
+        expect(badReg.errorCode, 'invalid-name');
+
+        final regResult = await auth.registerWithDetails(
+          fullName: 'Bhugol Gautam',
+          email: 'bhugol.gautam1@gmail.com',
+          phoneNumber: '9841234567',
+          password: 'WakilLegal2026!',
+        );
+        expect(regResult.isSuccess, isTrue);
+        expect(regResult.requiresOtpVerification, isTrue);
+        expect(regResult.verificationId, isNotEmpty);
+        expect(regResult.user!.phoneNumber, '+9779841234567');
+
+        final invalidSend = await auth.sendOtp(phoneNumber: '123');
+        expect(invalidSend.isSuccess, isFalse);
+        expect(invalidSend.errorCode, 'invalid-phone-number');
+
+        final resend = await auth.resendOtp(phoneNumber: '9841234567');
+        expect(resend.isSuccess, isTrue);
+        expect(resend.phoneNumber, '+9779841234567');
+        expect(resend.isFallbackMode, isTrue);
+
+        final shortOtp = await auth.verifyOtp(otpCode: '742');
+        expect(shortOtp.isSuccess, isFalse);
+        expect(shortOtp.errorCode, 'invalid-otp-format');
+
+        final wrongOtp = await auth.verifyOtp(otpCode: '000000');
+        expect(wrongOtp.isSuccess, isFalse);
+        expect(wrongOtp.errorCode, 'invalid-verification-code');
+
+        final verified = await auth.verifyOtp(
+          otpCode: '742918',
+          verificationId: resend.verificationId,
+          phoneNumber: '9841234567',
+          rememberDevice: true,
+        );
+        expect(verified.isSuccess, isTrue);
+        expect(verified.user!.providerId, 'phone');
+        expect(verified.user!.email, 'bhugol.gautam1@gmail.com');
+        expect(verified.destination, WorkspaceDestination.mainWorkspace);
+
+        // Duplicate registration for verified account is rejected.
+        final dupReg = await auth.registerWithDetails(
+          fullName: 'Bhugol Gautam',
+          email: 'bhugol.gautam1@gmail.com',
+          phoneNumber: '9841234567',
+          password: 'WakilLegal2026!',
+        );
+        expect(dupReg.isSuccess, isFalse);
+        expect(dupReg.errorCode, 'email-already-in-use');
+
+        // Phone sign-in now enforces the registered password.
+        final wrongPhonePass = await auth.signInWithIdentifierAndPassword(
+          identifier: '9841234567',
+          password: 'WrongPassword123',
+        );
+        expect(wrongPhonePass.isSuccess, isFalse);
+        expect(wrongPhonePass.errorCode, 'wrong-password');
+      },
+    );
   });
   group('Phase 0 — Widget & Responsive Flows (390x844 & 800x600)', () {
     for (final vp in viewports) {
@@ -609,6 +683,85 @@ void main() {
 
           expect(submittedEmail, 'bhugol.gautam1@gmail.com');
           expect(submittedPhone, '+9779841234567');
+        },
+      );
+    }
+    for (final vp in viewports) {
+      testWidgets(
+        'OtpVerificationScreen Clear Code disables Verify & 6 digits enables/verifies (${vp.label})',
+        (WidgetTester tester) async {
+          configureViewport(tester, vp.size);
+          var verifiedCount = 0;
+
+          await pumpAndVerifyNoOverflow(
+            tester,
+            MaterialApp(
+              home: OtpVerificationScreen(
+                phoneNumber: '+977 9841234567',
+                onBack: () {},
+                onOtpVerified: () => verifiedCount++,
+                initialTimerSeconds: 0,
+              ),
+            ),
+          );
+
+          final verifyButtonFinder = find.byKey(const Key('otp_verify_button'));
+          expect(
+            tester.widget<ElevatedButton>(verifyButtonFinder).onPressed,
+            isNull,
+          );
+
+          // Enter 5 digits -> still disabled
+          for (var i = 0; i < 5; i++) {
+            await tester.enterText(find.byKey(Key('otp_box_$i')), '${i + 1}');
+          }
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<ElevatedButton>(verifyButtonFinder).onPressed,
+            isNull,
+          );
+
+          // Enter 6th digit -> verify button becomes enabled
+          await tester.enterText(find.byKey(const Key('otp_box_5')), '6');
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<ElevatedButton>(verifyButtonFinder).onPressed,
+            isNotNull,
+          );
+
+          // Clear Code resets all 6 boxes and disables otp_verify_button again
+          final clearFinder = find.byKey(const Key('otp_clear_button'));
+          await tester.ensureVisible(clearFinder);
+          await tester.tap(clearFinder);
+          await tester.pumpAndSettle();
+
+          for (var i = 0; i < 6; i++) {
+            final field = tester.widget<TextFormField>(
+              find.byKey(Key('otp_box_$i')),
+            );
+            expect(field.controller!.text, isEmpty);
+          }
+          expect(
+            tester.widget<ElevatedButton>(verifyButtonFinder).onPressed,
+            isNull,
+          );
+          expect(verifiedCount, 0);
+
+          // Re-enter 6 digits -> tap Verify -> invokes onOtpVerified
+          const otp = '742918';
+          for (var i = 0; i < 6; i++) {
+            await tester.enterText(find.byKey(Key('otp_box_$i')), otp[i]);
+          }
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<ElevatedButton>(verifyButtonFinder).onPressed,
+            isNotNull,
+          );
+
+          await tester.ensureVisible(verifyButtonFinder);
+          await tester.tap(verifyButtonFinder);
+          await tester.pumpAndSettle();
+          expect(verifiedCount, 1);
         },
       );
     }
