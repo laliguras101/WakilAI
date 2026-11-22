@@ -37,6 +37,13 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
     super.initState();
   String? _errorMessage;
 
+  void _resetOtpBoxes() {
+    for (final controller in _controllers) {
+      controller.clear();
+    }
+    _errorMessage = null;
+  }
+
   void _verifyOtp() {
     final code = _controllers.map((c) => c.text).join();
     if (code.length == 6) {
@@ -146,7 +153,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                     height: 40,
                     child: IconButton(
                       key: const Key('otp_back_button'),
-                      onPressed: widget.onBack,
+                      onPressed: () { _resetOtpBoxes(); widget.onBack(); },
                       padding: EdgeInsets.zero,
                       style: IconButton.styleFrom(
                         backgroundColor: AppColors.surfacePure,
