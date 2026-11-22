@@ -104,5 +104,24 @@ void main() {
 
       expect(find.byKey(const Key('otp_title')), findsOneWidget);
     });
+
+    testWidgets('US-09, US-10: OTP 6-Digit Card & Timer', (WidgetTester tester) async {
+      await tester.pumpWidget(MaterialApp(
+        home: OtpVerificationScreen(
+          phoneNumber: '+977 9841234567',
+          onBack: () {},
+          onOtpVerified: () {},
+          initialTimerSeconds: 0,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('otp_card')), findsOneWidget);
+      for (int i = 0; i < 6; i++) {
+        await tester.enterText(find.byKey(Key('otp_box_$i')), '$i');
+      }
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('otp_timer_text')), findsOneWidget);
+    });
+
   });
 }

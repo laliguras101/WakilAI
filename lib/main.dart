@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'constants/app_colors.dart';
 import 'services/services.dart';
 import 'view/authentication/login_screen.dart';
+import 'view/authentication/otp_verification_screen.dart';
 import 'view/authentication/registration_screen.dart';
 import 'view/onboarding/splash_screen.dart';
 
@@ -351,7 +352,11 @@ class _WakilAppState extends State<WakilApp> {
           },
         );
       case AppRouteState.otpVerification:
-        return const Scaffold(body: Center(child: Text('OTP')));
+        return OtpVerificationScreen(
+          phoneNumber: _registeredPhone,
+          onBack: () => setState(() => _currentRoute = AppRouteState.login),
+          onOtpVerified: () => _handleAuthenticatedNavigation(_userIdentifier, authProvider: 'phone'),
+        );
       case AppRouteState.passwordRecovery:
         return const Scaffold(body: Center(child: Text('Recovery')));
       case AppRouteState.adminWorkspace:
