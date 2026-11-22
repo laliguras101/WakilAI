@@ -35,13 +35,55 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   @override
   void initState() {
     super.initState();
-  String? _errorMessage;
+    _timerSeconds = widget.initialTimerSeconds;
+    _startTimer();
+  }
+
+  void _startTimer() {
+    _countdownTimer?.cancel();
+    if (_timerSeconds <= 0) {
+      return;
+    }
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_timerSeconds > 0) {
+        setState(() {
+          _timerSeconds--;
+        });
+      } else {
+        timer.cancel();
+      }
+    });
+  }
+
+  String _formatTimer(int totalSeconds) {
+    final minutes = (totalSeconds ~/ 60).toString().padLeft(2, '0');
+    final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$minutes:$seconds';
+  }
 
   void _resetOtpBoxes() {
     for (final controller in _controllers) {
       controller.clear();
     }
     _errorMessage = null;
+  }
+
+  // US-10: Resend SMS code when timer expires
+  void _resendCodeAction() {
+    if (_timerSeconds == 0) {
+      setState(() {
+        _timerSeconds = 120;
+        _resetOtpBoxes();
+        _statusMessage =
+            'A new 6-digit security OTP was sent to ${widget.phoneNumber}.';
+      });
+      _focusNodes[0].requestFocus();
+      _startTimer();
+    }
   }
 
   void _verifyOtp() {
@@ -57,6 +99,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
 
   @override
   void dispose() {
+    _countdownTimer?.cancel();
     for (final c in _controllers) {
       c.dispose();
     }
@@ -153,7 +196,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                     height: 40,
                     child: IconButton(
                       key: const Key('otp_back_button'),
-                      onPressed: () { _resetOtpBoxes(); widget.onBack(); },
+                      onPressed: widget.onBack,
                       padding: EdgeInsets.zero,
                       style: IconButton.styleFrom(
                         backgroundColor: AppColors.surfacePure,
@@ -326,6 +369,127 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                               Align(
                                 alignment: Alignment.centerRight,
                                 child: TextButton.icon(
+                              // US-10: Live countdown timer & Resend via SMS
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceLow,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  children: [
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.schedule,
+                                          size: 16,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        const Text(
+                                          'Resend code in ',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: AppColors.textSecondary,
+                                          ),
+                                        ),
+                                        Text(
+                                          _formatTimer(_timerSeconds),
+                                          key: const Key('otp_timer_text'),
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 13,
+                                            color: _timerSeconds > 0
+                                                ? AppColors.primaryBlack
+                                                : AppColors.crimsonError,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    Opacity(
+                                      opacity: _timerSeconds == 0 ? 1.0 : 0.5,
+                                      child: TextButton(
+                                        key: const Key('otp_resend_button'),
+                                        onPressed: _timerSeconds == 0
+                                            ? _resendCodeAction
+                                            : null,
+                                        style: TextButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 4,
+                                          ),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        child: Text(
+                                          'Resend via SMS',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: _timerSeconds == 0
+                                                ? AppColors.primaryBlack
+                                                : AppColors.textMuted,
+                                            decoration: _timerSeconds == 0
+                                                ? TextDecoration.underline
+                                                : TextDecoration.none,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+
+                              if (_statusMessage != null) ...[
+                                const SizedBox(height: 12),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.surfaceContainer,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.check_circle_outline,
+                                        size: 16,
+                                        color: AppColors.primaryBlack,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          _statusMessage!,
+                                          style: const TextStyle(
+                                            color: AppColors.textPrimary,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+
+                              if (_errorMessage != null) ...[
+                                const SizedBox(height: 12),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
                                   ),
                                   decoration: BoxDecoration(
                                     color: AppColors.errorContainer,
