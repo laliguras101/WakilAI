@@ -57,5 +57,36 @@ void main() {
       expect(find.text('Main Legal Workspace'), findsOneWidget);
     });
 
+    testWidgets('US-10: Verify OTP 2-Minute Timer & Resend Mechanism',
+        (WidgetTester tester) async {
+      // Test at 0s (Expired state)
+      await tester.pumpWidget(MaterialApp(
+        home: OtpVerificationScreen(
+          phoneNumber: '+977 9841234567',
+          onBack: () {},
+          onOtpVerified: () {},
+          initialTimerSeconds: 0,
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // 1. Verify Bilingual Title
+      expect(find.byKey(const Key('otp_title')), findsOneWidget);
+      expect(find.textContaining('फोन प्रमाणीकरण'), findsOneWidget);
+
+      // 2. Timer displays 00:00 and Resend button is active
+      expect(find.byKey(const Key('otp_timer_text')), findsOneWidget);
+      expect(find.text('00:00'), findsOneWidget);
+
+      final resendBtn = find.byKey(const Key('otp_resend_button'));
+      expect(resendBtn, findsOneWidget);
+
+      // 3. Tap Resend dispatches code and restarts timer
+      await tester.tap(resendBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('A new 6-digit security OTP was sent'), findsOneWidget);
+    });
+
   });
 }
