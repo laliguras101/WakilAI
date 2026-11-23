@@ -72,6 +72,12 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
     _errorMessage = null;
   }
 
+  // US-11: Clear all 6 boxes and refocus Box 1
+  void _clearCodeAction() {
+    setState(_resetOtpBoxes);
+    _focusNodes[0].requestFocus();
+  }
+
   // US-10: Resend SMS code when timer expires
   void _resendCodeAction() {
     if (_timerSeconds == 0) {
@@ -369,6 +375,30 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                               Align(
                                 alignment: Alignment.centerRight,
                                 child: TextButton.icon(
+                                  key: const Key('otp_clear_button'),
+                                  onPressed: _clearCodeAction,
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: AppColors.textSecondary,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  icon: const Icon(Icons.close, size: 15),
+                                  label: const Text(
+                                    'Clear Code',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+
                               // US-10: Live countdown timer & Resend via SMS
                               Container(
                                 width: double.infinity,
