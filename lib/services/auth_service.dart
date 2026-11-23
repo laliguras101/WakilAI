@@ -1316,7 +1316,7 @@ class AuthService implements WakilAuthRepository {
     }
 
     final isEmail = isValidEmail(clean);
-    final String? normalizedPhone = null;
+    final normalizedPhone = normalizeNepaliPhone(clean);
 
     if (!isEmail && normalizedPhone == null) {
       return PasswordRecoveryVerificationResult(
