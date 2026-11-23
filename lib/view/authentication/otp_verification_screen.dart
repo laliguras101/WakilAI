@@ -75,6 +75,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   // US-11: Clear all 6 boxes and refocus Box 1
   void _clearCodeAction() {
     setState(_resetOtpBoxes);
+    _focusNodes[0].requestFocus();
   }
 
   // US-10: Resend SMS code when timer expires
