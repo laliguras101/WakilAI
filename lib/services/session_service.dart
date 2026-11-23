@@ -477,6 +477,10 @@ class SessionService {
   }
 
   /// Releases stream resources held by this service.
+  Future<void> clearPendingOtpMetadata() async {
+    await _store.delete(otpLastSentEpochKey);
+  }
+
   Future<void> dispose() async {
     await _sessionController.close();
   }
