@@ -1173,7 +1173,7 @@ class AuthService implements WakilAuthRepository {
     bool rememberDevice = true,
   }) async {
     final cleanCode = otpCode.trim();
-    if (cleanCode.length != 6) {
+    if (!RegExp(r'^\d{6}$').hasMatch(cleanCode)) {
       return AuthResult.failure(
         errorCode: 'invalid-otp-format',
         message: 'Please enter all 6 digits of the OTP code.',
