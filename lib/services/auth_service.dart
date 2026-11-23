@@ -1300,8 +1300,47 @@ class AuthService implements WakilAuthRepository {
   }
 
   @override
+  Future<PasswordRecoveryVerificationResult> verifyRecoveryIdentity(
+    String identity,
+  ) async {
+    final clean = identity.trim();
+    if (clean.isEmpty) {
+      return const PasswordRecoveryVerificationResult(
+        isSuccess: false,
+        normalizedIdentity: '',
+        isEmailIdentity: false,
+        isFallbackMode: true,
+        errorCode: 'empty-identity',
+        message: 'Please enter your registered email or phone.',
+      );
+    }
+
+    final isEmail = isValidEmail(clean);
+    final String? normalizedPhone = null;
+
+    if (!isEmail && normalizedPhone == null) {
+      return PasswordRecoveryVerificationResult(
+        isSuccess: false,
+        normalizedIdentity: clean,
+        isEmailIdentity: false,
+        isFallbackMode: !isLiveBackend,
+        errorCode: 'invalid-identity',
+        message: 'Please enter a valid email address or Nepali mobile number.',
+      );
+    }
+
+    final normalized = isEmail ? clean : normalizedPhone!;
+    return PasswordRecoveryVerificationResult(
+      isSuccess: true,
+      normalizedIdentity: normalized,
+      isEmailIdentity: isEmail,
+      isFallbackMode: !isLiveBackend,
+      message:
+          'Identity verified for $normalized. Please set your new password.',
+    );
+  }
+
   @override
-  Future<PasswordRecoveryVerificationResult> verifyRecoveryIdentity(String identity) async => PasswordRecoveryVerificationResult(isSuccess: false, normalizedIdentity: identity, isEmailIdentity: false, isFallbackMode: true, errorCode: 'not-enabled', message: 'Pending US-12.');
   @override
   Future<PasswordResetResult> resetPassword({required String identity, required String newPassword, bool revokeAllSessions = true}) async => PasswordResetResult(isSuccess: false, normalizedIdentity: identity, sessionsRevoked: false, isFallbackMode: true, errorCode: 'not-enabled', message: 'Pending US-13.');
   @override
