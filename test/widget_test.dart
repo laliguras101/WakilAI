@@ -105,23 +105,37 @@ void main() {
       expect(find.byKey(const Key('otp_title')), findsOneWidget);
     });
 
-    testWidgets('US-09, US-10: OTP 6-Digit Card & Timer', (WidgetTester tester) async {
+    testWidgets('US-09, US-10, US-11: OTP 6-Digit Card, Timer, Resend & Clear Action', (WidgetTester tester) async {
       await tester.pumpWidget(MaterialApp(
         home: OtpVerificationScreen(
           phoneNumber: '+977 9841234567',
           onBack: () {},
           onOtpVerified: () {},
-          initialTimerSeconds: 0,
+          initialTimerSeconds: 0, // start at 0 to test active resend
         ),
       ));
       await tester.pumpAndSettle();
+
+      // US-09: 6 PIN Boxes
       expect(find.byKey(const Key('otp_card')), findsOneWidget);
       for (int i = 0; i < 6; i++) {
+        expect(find.byKey(Key('otp_box_$i')), findsOneWidget);
         await tester.enterText(find.byKey(Key('otp_box_$i')), '$i');
       }
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('otp_timer_text')), findsOneWidget);
-    });
 
+      // US-11: Clear Code Action Button
+      await tester.tap(find.byKey(const Key('otp_clear_button')));
+      await tester.pumpAndSettle();
+
+      // US-10: Timer and Resend Button
+      expect(find.byKey(const Key('otp_timer_text')), findsOneWidget);
+      final resendButton = find.byKey(const Key('otp_resend_button'));
+      expect(resendButton, findsOneWidget);
+      await tester.tap(resendButton);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('A new 6-digit security OTP was sent'), findsOneWidget);
+    });
   });
 }
