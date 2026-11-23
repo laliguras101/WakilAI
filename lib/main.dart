@@ -4,6 +4,7 @@ import 'constants/app_colors.dart';
 import 'services/services.dart';
 import 'view/authentication/login_screen.dart';
 import 'view/authentication/otp_verification_screen.dart';
+import 'view/authentication/password_recovery_screen.dart';
 import 'view/authentication/registration_screen.dart';
 import 'view/onboarding/splash_screen.dart';
 
@@ -354,12 +355,19 @@ class _WakilAppState extends State<WakilApp> {
       case AppRouteState.otpVerification:
         return OtpVerificationScreen(
           phoneNumber: _registeredPhone,
-          initialTimerSeconds: 120,
           onBack: () => setState(() => _currentRoute = AppRouteState.registration),
           onOtpVerified: () => _handleAuthenticatedNavigation(_userIdentifier, authProvider: 'phone'),
         );
       case AppRouteState.passwordRecovery:
-        return const Scaffold(body: Center(child: Text('Recovery')));
+        return PasswordRecoveryScreen(
+          onBack: () => setState(() => _currentRoute = AppRouteState.login),
+          onResetSuccess: (identity, newPassword, revokeAllSessions) {
+            setState(() {
+              if (revokeAllSessions) _rememberDevice = false;
+              _currentRoute = AppRouteState.login;
+            });
+          },
+        );
       case AppRouteState.adminWorkspace:
         return Scaffold(
           key: const Key('admin_workspace_screen'),
