@@ -57,5 +57,31 @@ void main() {
       expect(find.textContaining('bhugol.gautam1@gmail.com'), findsOneWidget);
       expect(find.text('Main Legal Workspace'), findsOneWidget);
     });
+
+    testWidgets('Dynamic Password Recovery Journey for bhugol.gautam1@gmail.com', (WidgetTester tester) async {
+      await tester.pumpWidget(const WakilApp(initialRoute: AppRouteState.passwordRecovery));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('recovery_title')), findsOneWidget);
+
+      // Verify user identity
+      await tester.enterText(find.byKey(const Key('recovery_identity_input')), 'bhugol.gautam1@gmail.com');
+      await tester.tap(find.byKey(const Key('recovery_verify_identity_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Identity verified for bhugol.gautam1@gmail.com'), findsOneWidget);
+
+      // Set new password and check strength
+      await tester.enterText(find.byKey(const Key('recovery_new_password_input')), 'KathmanduLegal98#');
+      await tester.pumpAndSettle();
+      expect(find.text('Very Strong'), findsOneWidget);
+
+      // Submit password update
+      await tester.tap(find.byKey(const Key('recovery_submit_button')));
+      await tester.pumpAndSettle();
+
+      // Returns to Login Screen
+      expect(find.text('Welcome to Wakil'), findsOneWidget);
+    });
   });
 }

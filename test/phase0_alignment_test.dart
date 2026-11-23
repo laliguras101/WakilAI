@@ -8,6 +8,7 @@ import 'package:wakil_ai/services/services.dart';
 import 'package:wakil_ai/view/authentication/login_screen.dart';
 import 'package:wakil_ai/view/onboarding/legal_disclaimer_sheet.dart';
 import 'package:wakil_ai/view/authentication/otp_verification_screen.dart';
+import 'package:wakil_ai/view/authentication/password_recovery_screen.dart';
 import 'package:wakil_ai/view/authentication/registration_screen.dart';
 import 'package:wakil_ai/view/authentication/widgets/social_media_card.dart';
 
@@ -762,6 +763,141 @@ void main() {
           await tester.tap(verifyButtonFinder);
           await tester.pumpAndSettle();
           expect(verifiedCount, 1);
+        },
+      );
+    }
+    for (final vp in viewports) {
+      testWidgets(
+        'PasswordRecoveryScreen 4-bar strength gauge & global revocation ON (${vp.label})',
+        (WidgetTester tester) async {
+          configureViewport(tester, vp.size);
+          String? resetIdentity;
+          String? resetPassword;
+          bool? resetRevoke;
+
+          await pumpAndVerifyNoOverflow(
+            tester,
+            MaterialApp(
+              home: PasswordRecoveryScreen(
+                onBack: () {},
+                onResetSuccess: (id, pwd, revoke) {
+                  resetIdentity = id;
+                  resetPassword = pwd;
+                  resetRevoke = revoke;
+                },
+              ),
+            ),
+          );
+
+          await tester.enterText(
+            find.byKey(const Key('recovery_identity_input')),
+            'bhugol.gautam1@gmail.com',
+          );
+          await tester.tap(
+            find.byKey(const Key('recovery_verify_identity_button')),
+          );
+          await tester.pumpAndSettle();
+
+          expect(
+            find.textContaining('Identity verified for bhugol.gautam1@gmail.com'),
+            findsOneWidget,
+          );
+
+          List<Color?> barColors() {
+            final gauge = tester.widget<Row>(
+              find.byKey(const Key('password_strength_gauge')),
+            );
+            return gauge.children
+                .whereType<Expanded>()
+                .map((e) => e.child)
+                .whereType<Container>()
+                .map((c) => (c.decoration as BoxDecoration?)?.color)
+                .toList();
+          }
+
+          Future<void> assertStrengthTier({
+            required String input,
+            required String expectedLabel,
+            required int expectedFilledBars,
+          }) async {
+            await tester.enterText(
+              find.byKey(const Key('recovery_new_password_input')),
+              input,
+            );
+            await tester.pumpAndSettle();
+
+            final label = tester.widget<Text>(
+              find.byKey(const Key('password_strength_label')),
+            );
+            expect(label.data, expectedLabel);
+
+            final colors = barColors();
+            expect(colors.length, 4);
+            for (var i = 0; i < 4; i++) {
+              expect(
+                colors[i],
+                i < expectedFilledBars
+                    ? AppColors.primaryBlack
+                    : AppColors.surfaceHighest,
+              );
+            }
+          }
+
+          expect(
+            tester
+                .widget<Text>(find.byKey(const Key('password_strength_label')))
+                .data,
+            'None',
+          );
+          expect(
+            barColors(),
+            List<Color>.filled(4, AppColors.surfaceHighest),
+          );
+
+          await assertStrengthTier(
+            input: 'abc',
+            expectedLabel: 'Weak',
+            expectedFilledBars: 1,
+          );
+          await assertStrengthTier(
+            input: 'abcdefg1',
+            expectedLabel: 'Fair',
+            expectedFilledBars: 2,
+          );
+          await assertStrengthTier(
+            input: 'Abcdefg1',
+            expectedLabel: 'Strong',
+            expectedFilledBars: 3,
+          );
+          await assertStrengthTier(
+            input: 'StrongPass2026!',
+            expectedLabel: 'Very Strong',
+            expectedFilledBars: 4,
+          );
+
+          final switchFinder = find.byKey(
+            const Key('global_session_revocation_switch'),
+          );
+          await tester.ensureVisible(switchFinder);
+          expect(tester.widget<Switch>(switchFinder).value, isTrue);
+
+          // Toggle OFF then back ON to confirm interactive state before submit.
+          await tester.tap(switchFinder);
+          await tester.pumpAndSettle();
+          expect(tester.widget<Switch>(switchFinder).value, isFalse);
+
+          await tester.tap(switchFinder);
+          await tester.pumpAndSettle();
+          expect(tester.widget<Switch>(switchFinder).value, isTrue);
+
+          final submitFinder = find.byKey(const Key('recovery_submit_button'));
+          await tester.ensureVisible(submitFinder);
+          await tester.tap(submitFinder);
+          await tester.pumpAndSettle();
+
+          expect(resetIdentity, 'bhugol.gautam1@gmail.com');
+          expect(resetPassword, 'StrongPass2026!');
+          expect(resetRevoke, isTrue);
         },
       );
     }
