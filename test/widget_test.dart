@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wakil_ai/main.dart';
 import 'package:wakil_ai/view/authentication/otp_verification_screen.dart';
+import 'package:wakil_ai/view/authentication/password_recovery_screen.dart';
 
 void main() {
   group('Sprint 1 & Sprint 2 User Story Widget Tests', () {
@@ -136,6 +137,17 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('A new 6-digit security OTP was sent'), findsOneWidget);
+    });
+
+    testWidgets('US-12: Password Recovery Identity & 4-Bar Strength Gauge', (WidgetTester tester) async {
+      await tester.pumpWidget(MaterialApp(
+        home: PasswordRecoveryScreen(onBack: () {}, onResetSuccess: (_, __, ___) {}),
+      ));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('recovery_identity_input')), 'bhugol.gautam1@gmail.com');
+      await tester.tap(find.byKey(const Key('recovery_verify_identity_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('password_strength_gauge')), findsOneWidget);
     });
   });
 }
