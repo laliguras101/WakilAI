@@ -23,10 +23,40 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
   final TextEditingController _passwordController = TextEditingController();
 
   bool _isIdentityVerified = false;
-  bool _isIdentityVerified = false;
   bool _isPasswordVisible = false;
   String? _errorMessage;
   String? _statusMessage;
+
+  // US-12: 4-Bar Strength evaluation logic
+  int _evaluatePasswordStrength(String password) {
+    if (password.isEmpty) return 0;
+    int score = 0;
+    if (password.length >= 8) score++;
+    if (password.contains(RegExp(r'[A-Z]')) &&
+        password.contains(RegExp(r'[a-z]'))) {
+      score++;
+    }
+    if (password.contains(RegExp(r'[0-9]'))) score++;
+    if (password.contains(RegExp(r'[^A-Za-z0-9]')) || password.length >= 12) {
+      score++;
+    }
+    return score.clamp(1, 4);
+  }
+
+  String _strengthLabelFor(int strength) {
+    switch (strength) {
+      case 1:
+        return 'Weak';
+      case 2:
+        return 'Fair';
+      case 3:
+        return 'Strong';
+      case 4:
+        return 'Very Strong';
+      default:
+        return 'None';
+    }
+  }
 
   void _verifyIdentity() {
     setState(() {
@@ -51,13 +81,19 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
       _errorMessage = null;
     });
     final password = _passwordController.text;
-    if (password.length < 8) {
+    final score = _evaluatePasswordStrength(password);
+    if (score < 2) {
       setState(() {
-        _errorMessage = 'Password must be at least 8 characters.';
+        _errorMessage =
+            'Password is too weak. Please use at least 8 characters with letters and numbers.';
       });
       return;
     }
-    widget.onResetSuccess(_identityController.text.trim(), password, false);
+    widget.onResetSuccess(
+      _identityController.text.trim(),
+      password,
+      false,
+    );
   }
 
   @override
@@ -198,6 +234,8 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final strength = _evaluatePasswordStrength(_passwordController.text);
+    final strengthLabel = _strengthLabelFor(strength);
 
     return Scaffold(
       backgroundColor: AppColors.surfacePure,
@@ -376,6 +414,58 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                             ),
                           ),
                           const SizedBox(height: 10),
+
+                          // US-12: 4-Bar Monochrome Strength Gauge
+                          Row(
+                            key: const Key('password_strength_gauge'),
+                            children: List.generate(4, (index) {
+                              final isFilled = (index + 1) <= strength;
+                              return Expanded(
+                                child: Container(
+                                  height: 4,
+                                  margin:
+                                      EdgeInsets.only(right: index < 3 ? 6 : 0),
+                                  decoration: BoxDecoration(
+                                    color: isFilled
+                                        ? AppColors.primaryBlack
+                                        : AppColors.surfaceHighest,
+                                    borderRadius: BorderRadius.circular(9999),
+                                  ),
+                                ),
+                              );
+                            }),
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                strengthLabel,
+                                key: const Key('password_strength_label'),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: strength == 0
+                                      ? AppColors.textMuted
+                                      : AppColors.primaryBlack,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              const Flexible(
+                                child: Text(
+                                  'Min. 8 chars, mixed cases & symbols',
+                                  textAlign: TextAlign.right,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+
                           SizedBox(
                             height: 48,
                             child: ElevatedButton(
