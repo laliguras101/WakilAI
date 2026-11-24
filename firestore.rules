@@ -132,6 +132,180 @@ service cloud.firestore {
     match /users/{userId} {
 
       // 1. Chats Collection
+      match /chats/{chatId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(chatId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(chatId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'lastMessage', 'pinned', 'language', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'lastMessage', 'pinned', 'language', 'createdAt', 'updatedAt']) &&
+                         isValidChatSession(incoming());
+
+        allow update: if (
+          isSignedIn() && isValidChatSession(incoming()) &&
+          isOwner(userId) && isValidId(userId) && isValidId(chatId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            // Action: Update chat metadata or pin status
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessage', 'pinned', 'language', 'updatedAt'])
+          )
+        );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(chatId);
+
+        // 2. Chat Messages Subcollection
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(userId) && isValidId(chatId) && isValidId(messageId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(userId) &&
+                           isValidId(chatId) &&
+                           isValidId(messageId) &&
+                           incoming().chatId == chatId &&
+                           incoming().keys().hasAll(['userId', 'chatId', 'sender', 'content', 'citations', 'hasCanvasDoc', 'canvasDocId', 'flagged', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'chatId', 'sender', 'content', 'citations', 'hasCanvasDoc', 'canvasDocId', 'flagged', 'createdAt']) &&
+                           isValidChatMessage(incoming()) &&
+                           exists(/databases/$(database)/documents/users/$(userId)/chats/$(chatId));
+
+          allow update: if (
+            isSignedIn() && isValidChatMessage(incoming()) &&
+            isOwner(userId) && isValidId(userId) && isValidId(chatId) && isValidId(messageId) &&
+            incoming().userId == existing().userId &&
+            incoming().chatId == existing().chatId &&
+            incoming().createdAt == existing().createdAt && (
+              // Action: Flag message or attach canvas document
+              incoming().diff(existing()).affectedKeys().hasOnly(['flagged', 'hasCanvasDoc', 'canvasDocId', 'content'])
+            )
+          );
+
+          allow delete: if isOwner(userId) && isValidId(userId) && isValidId(chatId) && isValidId(messageId);
+        }
+      }
+
+      // 3. Legal Documents Canvas Collection
+      match /documents/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(docId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'nepaliTitle', 'statuteBadge', 'landlordName', 'tenantName',
+                           'propertyAddress', 'monthlyRentNpr', 'securityDepositNpr', 'durationText',
+                           'utilitiesText', 'disputeText', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'nepaliTitle', 'statuteBadge', 'landlordName', 'tenantName',
+                           'propertyAddress', 'monthlyRentNpr', 'securityDepositNpr', 'durationText',
+                           'utilitiesText', 'disputeText', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidLegalDocument(incoming());
+
+        allow update: if (
+          isSignedIn() && isValidLegalDocument(incoming()) &&
+          isOwner(userId) && isValidId(userId) && isValidId(docId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            // Action: Edit canvas clauses or amounts
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'nepaliTitle', 'statuteBadge', 'landlordName', 'tenantName',
+              'propertyAddress', 'monthlyRentNpr', 'securityDepositNpr', 'durationText',
+              'utilitiesText', 'disputeText', 'updatedAt'
+            ])
+          )
+        );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(docId);
+      }
+
+      // 4. Legal Corpus Indexer Collection
+      match /corpus/{corpusId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(corpusId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(corpusId) &&
+                         incoming().keys().hasAll(['userId', 'fileName', 'category', 'subtitle', 'chunksCount', 'fileSizeLabel', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'fileName', 'category', 'subtitle', 'chunksCount', 'fileSizeLabel', 'status', 'createdAt', 'updatedAt']) &&
+                         isValidCorpusDocument(incoming());
+
+        allow update: if (
+          isSignedIn() && isValidCorpusDocument(incoming()) &&
+          isOwner(userId) && isValidId(userId) && isValidId(corpusId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            // Action: Re-index statute or update chunk status
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'chunksCount', 'subtitle', 'updatedAt'])
+          )
+        );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(corpusId);
+      }
+
+      // 5. Managed Users Admin Collection
+      match /managed_users/{managedUserId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(managedUserId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(managedUserId) &&
+                         incoming().keys().hasAll(['userId', 'fullName', 'email', 'phone', 'accountStatus', 'joinedLabel', 'queriesCount', 'moderationNote', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'fullName', 'email', 'phone', 'accountStatus', 'joinedLabel', 'queriesCount', 'moderationNote', 'createdAt', 'updatedAt']) &&
+                         isValidManagedUser(incoming());
+
+        allow update: if (
+          isSignedIn() && isValidManagedUser(incoming()) &&
+          isOwner(userId) && isValidId(userId) && isValidId(managedUserId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            // Action: Change role/suspension status or moderation note
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'moderationNote', 'queriesCount', 'updatedAt'])
+          )
+        );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(managedUserId);
+      }
+
+      // 6. Flagged Audits Collection
+      match /flagged_audits/{auditId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(auditId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(auditId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'userLabel', 'flagType', 'severityLabel', 'userQuery',
+                           'aiResponse', 'alertTitle', 'alertDetail', 'ragSource', 'resolved',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'userLabel', 'flagType', 'severityLabel', 'userQuery',
+                           'aiResponse', 'alertTitle', 'alertDetail', 'ragSource', 'resolved',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidFlaggedAudit(incoming());
+
+        allow update: if (
+          isSignedIn() && isValidFlaggedAudit(incoming()) &&
+          isOwner(userId) && isValidId(userId) && isValidId(auditId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            // Action: Resolve or reopen audit item
+            incoming().diff(existing()).affectedKeys().hasOnly(['resolved', 'updatedAt'])
+          )
+        );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(auditId);
+      }
+
+      // 7. System Config & Preferences Collection
       match /settings/{settingId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(settingId);
         allow list: if isOwner(userId);
