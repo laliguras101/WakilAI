@@ -24,7 +24,7 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
 
   bool _isIdentityVerified = false;
   bool _isPasswordVisible = false;
-  bool _revokeAllSessions = false;
+  bool _revokeAllSessions = true;
   String? _errorMessage;
   String? _statusMessage;
 
