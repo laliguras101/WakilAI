@@ -360,11 +360,29 @@ class _WakilAppState extends State<WakilApp> {
         );
       case AppRouteState.passwordRecovery:
         return PasswordRecoveryScreen(
-          onBack: () => setState(() => _currentRoute = AppRouteState.login),
+          onBack: () {
+            setState(() {
+              _currentRoute = AppRouteState.login;
+            });
+          },
           onResetSuccess: (identity, newPassword, revokeAllSessions) {
             setState(() {
-              if (revokeAllSessions) _rememberDevice = false;
+              if (revokeAllSessions) {
+                _rememberDevice = false;
+              }
               _currentRoute = AppRouteState.login;
+            });
+            _runBackground(() async {
+              final result = await _authService.resetPassword(
+                identity: identity,
+                newPassword: newPassword,
+                revokeAllSessions: revokeAllSessions,
+              );
+              if (revokeAllSessions && !result.sessionsRevoked) {
+                await _authService.sessionService.revokeAllSessions(
+                  identity: identity,
+                );
+              }
             });
           },
         );
