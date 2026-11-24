@@ -1341,8 +1341,147 @@ class AuthService implements WakilAuthRepository {
   }
 
   @override
+  Future<PasswordResetResult> resetPassword({
+    required String identity,
+    required String newPassword,
+    bool revokeAllSessions = true,
+  }) async {
+    final verification = await verifyRecoveryIdentity(identity);
+    if (!verification.isSuccess) {
+      return PasswordResetResult(
+        isSuccess: false,
+        normalizedIdentity: verification.normalizedIdentity,
+        sessionsRevoked: false,
+        isFallbackMode: verification.isFallbackMode,
+        errorCode: verification.errorCode,
+        message: verification.message,
+      );
+    }
+
+    if (evaluatePasswordStrength(newPassword) < 2) {
+      return PasswordResetResult(
+        isSuccess: false,
+        normalizedIdentity: verification.normalizedIdentity,
+        sessionsRevoked: false,
+        isFallbackMode: !isLiveBackend,
+        errorCode: 'weak-password',
+        message:
+            'Password is too weak. Please use at least 8 characters with letters and numbers.',
+      );
+    }
+
+    final auth = _liveAuth;
+    if (auth != null) {
+      try {
+        final fbUser = auth.currentUser;
+        if (fbUser != null &&
+            ((verification.isEmailIdentity &&
+                    fbUser.email?.toLowerCase() ==
+                        verification.normalizedIdentity.toLowerCase()) ||
+                (!verification.isEmailIdentity &&
+                    fbUser.phoneNumber == verification.normalizedIdentity))) {
+          await fbUser.updatePassword(newPassword);
+        } else if (verification.isEmailIdentity) {
+          await auth.sendPasswordResetEmail(
+            email: verification.normalizedIdentity,
+          );
+        } else {
+          final mappedEmail =
+              _emailByNormalizedPhone[verification.normalizedIdentity] ??
+                  await _phoneToEmailResolver?.call(
+                    verification.normalizedIdentity,
+                  );
+          if (mappedEmail != null) {
+            await auth.sendPasswordResetEmail(email: mappedEmail);
+          } else {
+            return PasswordResetResult(
+              isSuccess: false,
+              normalizedIdentity: verification.normalizedIdentity,
+              sessionsRevoked: false,
+              isFallbackMode: false,
+              errorCode: 'phone-reset-requires-email',
+              message:
+                  'Live Firebase password reset requires your registered email address.',
+            );
+          }
+        }
+
+        if (revokeAllSessions) {
+          await _sessionService.revokeAllSessions(
+            identity: verification.normalizedIdentity,
+            firebaseAuth: auth,
+          );
+          _setCurrentUser(null);
+        }
+
+        return PasswordResetResult(
+          isSuccess: true,
+          normalizedIdentity: verification.normalizedIdentity,
+          sessionsRevoked: revokeAllSessions,
+          isFallbackMode: false,
+          message: revokeAllSessions
+              ? 'Password updated and all device sessions revoked.'
+              : 'Password updated successfully.',
+        );
+      } on FirebaseAuthException catch (e) {
+        return PasswordResetResult(
+          isSuccess: false,
+          normalizedIdentity: verification.normalizedIdentity,
+          sessionsRevoked: false,
+          isFallbackMode: false,
+          errorCode: e.code,
+          message: _mapFirebaseAuthError(e),
+        );
+      } catch (e) {
+        return PasswordResetResult(
+          isSuccess: false,
+          normalizedIdentity: verification.normalizedIdentity,
+          sessionsRevoked: false,
+          isFallbackMode: false,
+          errorCode: 'password-reset-failed',
+          message: 'Failed to update password: $e',
+        );
+      }
+    }
+
+    // Local/offline fallback password update
+    final emailKey = verification.isEmailIdentity
+        ? verification.normalizedIdentity.toLowerCase()
+        : _emailByNormalizedPhone[verification.normalizedIdentity];
+    if (emailKey != null) {
+      final existing = _localAccountsByEmail[emailKey];
+      if (existing != null) {
+        existing.password = newPassword;
+      } else {
+        _localAccountsByEmail[emailKey] = _LocalAccountRecord(
+          uid: _deterministicUidFor(emailKey),
+          fullName: 'Wakil User',
+          email: emailKey,
+          phoneNumber: '',
+          password: newPassword,
+        );
+      }
+    }
+
+    if (revokeAllSessions) {
+      await _sessionService.revokeAllSessions(
+        identity: verification.normalizedIdentity,
+      );
+      _setCurrentUser(null);
+    }
+
+    return PasswordResetResult(
+      isSuccess: true,
+      normalizedIdentity: verification.normalizedIdentity,
+      sessionsRevoked: revokeAllSessions,
+      isFallbackMode: true,
+      message: revokeAllSessions
+          ? 'Password updated and all active sessions revoked.'
+          : 'Password updated successfully.',
+    );
+  }
+
   @override
-  Future<PasswordResetResult> resetPassword({required String identity, required String newPassword, bool revokeAllSessions = true}) async => PasswordResetResult(isSuccess: false, normalizedIdentity: identity, sessionsRevoked: false, isFallbackMode: true, errorCode: 'not-enabled', message: 'Pending US-13.');
   @override
   Future<void> signOut({bool clearRememberedDevice = false}) async {
     await _sessionService.clearCurrentSession(clearRememberDeviceFlag: clearRememberedDevice);

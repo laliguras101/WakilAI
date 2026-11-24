@@ -24,6 +24,7 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
 
   bool _isIdentityVerified = false;
   bool _isPasswordVisible = false;
+  bool _revokeAllSessions = true;
   String? _errorMessage;
   String? _statusMessage;
 
@@ -92,7 +93,7 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
     widget.onResetSuccess(
       _identityController.text.trim(),
       password,
-      false,
+      _revokeAllSessions,
     );
   }
 
@@ -465,6 +466,78 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                             ],
                           ),
                           const SizedBox(height: 12),
+
+                          // US-13: Global Session Revocation Toggle
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceLow,
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.gpp_good_outlined,
+                                  size: 20,
+                                  color: AppColors.primaryBlack,
+                                ),
+                                const SizedBox(width: 10),
+                                const Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Global Session Revocation',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 13,
+                                          color: AppColors.textPrimary,
+                                        ),
+                                      ),
+                                      SizedBox(height: 1),
+                                      Text(
+                                        'Invalidate all tokens on other devices immediately',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Switch(
+                                  key: const Key(
+                                      'global_session_revocation_switch'),
+                                  value: _revokeAllSessions,
+                                  thumbColor: WidgetStateProperty.resolveWith(
+                                    (states) =>
+                                        states.contains(WidgetState.selected)
+                                            ? AppColors.surfacePure
+                                            : AppColors.textMuted,
+                                  ),
+                                  trackColor: WidgetStateProperty.resolveWith(
+                                    (states) =>
+                                        states.contains(WidgetState.selected)
+                                            ? AppColors.primaryBlack
+                                            : AppColors.surfaceHighest,
+                                  ),
+                                  trackOutlineColor: WidgetStateProperty.all(
+                                      Colors.transparent),
+                                  onChanged: (val) {
+                                    setState(() {
+                                      _revokeAllSessions = val;
+                                    });
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 14),
 
                           SizedBox(
                             height: 48,
