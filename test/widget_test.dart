@@ -175,5 +175,33 @@ void main() {
       await tester.tap(switchFinder);
       await tester.pumpAndSettle();
     });
+
+    testWidgets('US-14: Role-Based Routing for Admin vs Citizen', (WidgetTester tester) async {
+      // Test 1: Admin routing
+      await tester.pumpWidget(const WakilApp(initialRoute: AppRouteState.login));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('email_phone_input')), 'admin@wakil.gov.np');
+      await tester.enterText(find.byKey(const Key('password_input')), 'AdminPassword123');
+      await tester.tap(find.byKey(const Key('sign_in_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('admin_workspace_screen')), findsOneWidget);
+      expect(find.text('Admin Console Workspace'), findsOneWidget);
+
+      // Test 2: Sign Out returns to Login
+      await tester.tap(find.byKey(const Key('admin_sign_out_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Welcome to Wakil'), findsOneWidget);
+
+      // Test 3: Citizen routing
+      await tester.enterText(find.byKey(const Key('email_phone_input')), 'citizen@gmail.com');
+      await tester.enterText(find.byKey(const Key('password_input')), 'CitizenPass123');
+      await tester.tap(find.byKey(const Key('sign_in_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('citizen_workspace_screen')), findsOneWidget);
+      expect(find.text('Main Legal Workspace'), findsOneWidget);
+    });
   });
 }

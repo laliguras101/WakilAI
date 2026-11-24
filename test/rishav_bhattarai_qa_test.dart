@@ -88,5 +88,32 @@ void main() {
       expect(find.textContaining('A new 6-digit security OTP was sent'), findsOneWidget);
     });
 
+    testWidgets('US-14: Verify Automated Role-Based Redirection',
+        (WidgetTester tester) async {
+      // 1. Admin login routes directly to Admin Console
+      await tester.pumpWidget(const WakilApp(initialRoute: AppRouteState.login));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('email_phone_input')), 'admin@wakil.gov.np');
+      await tester.enterText(find.byKey(const Key('password_input')), 'AdminPassword123');
+      await tester.tap(find.byKey(const Key('sign_in_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('admin_workspace_screen')), findsOneWidget);
+      expect(find.text('Admin Console Workspace'), findsOneWidget);
+
+      // Sign out
+      await tester.tap(find.byKey(const Key('admin_sign_out_button')));
+      await tester.pumpAndSettle();
+
+      // 2. Citizen login routes to Citizen Workspace
+      await tester.enterText(find.byKey(const Key('email_phone_input')), 'citizen@gmail.com');
+      await tester.enterText(find.byKey(const Key('password_input')), 'CitizenPass123');
+      await tester.tap(find.byKey(const Key('sign_in_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('citizen_workspace_screen')), findsOneWidget);
+      expect(find.text('Main Legal Workspace'), findsOneWidget);
+    });
   });
 }

@@ -83,5 +83,20 @@ void main() {
       // Returns to Login Screen
       expect(find.text('Welcome to Wakil'), findsOneWidget);
     });
+
+    testWidgets('Dynamic Role-Based Redirection: Admin Console for admin.bhugol@wakil.gov.np', (WidgetTester tester) async {
+      await tester.pumpWidget(const WakilApp(initialRoute: AppRouteState.login));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('email_phone_input')), 'admin.bhugol@wakil.gov.np');
+      await tester.enterText(find.byKey(const Key('password_input')), 'AdminSecurity2026!');
+      await tester.tap(find.byKey(const Key('sign_in_submit_button')));
+      await tester.pumpAndSettle();
+
+      // Verifies Admin Console Workspace
+      expect(find.byKey(const Key('admin_workspace_screen')), findsOneWidget);
+      expect(find.text('Admin Console Workspace'), findsOneWidget);
+      expect(find.textContaining('admin.bhugol@wakil.gov.np'), findsOneWidget);
+    });
   });
 }
