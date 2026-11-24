@@ -6,11 +6,13 @@ import 'package:wakil_ai/constants/app_colors.dart';
 import 'package:wakil_ai/main.dart';
 import 'package:wakil_ai/services/services.dart';
 import 'package:wakil_ai/view/authentication/login_screen.dart';
-import 'package:wakil_ai/view/onboarding/legal_disclaimer_sheet.dart';
 import 'package:wakil_ai/view/authentication/otp_verification_screen.dart';
 import 'package:wakil_ai/view/authentication/password_recovery_screen.dart';
 import 'package:wakil_ai/view/authentication/registration_screen.dart';
 import 'package:wakil_ai/view/authentication/widgets/social_media_card.dart';
+import 'package:wakil_ai/view/dashboard/admin_workspace_screen.dart';
+import 'package:wakil_ai/view/dashboard/main_workspace_screen.dart';
+import 'package:wakil_ai/view/onboarding/legal_disclaimer_sheet.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -123,6 +125,7 @@ void main() {
       expect(theme.bottomSheetTheme.backgroundColor?.toARGB32(), 0xFFFFFFFF);
     });
   });
+
   group('Phase 0 — FirebaseBootstrap', () {
     setUp(FirebaseBootstrap.resetForTesting);
     tearDown(FirebaseBootstrap.resetForTesting);
@@ -165,6 +168,7 @@ void main() {
       },
     );
   });
+
   group('Phase 0 — SessionService', () {
     test(
       'Remember Device persists & restores session via InMemoryKeyValueStore',
@@ -243,6 +247,7 @@ void main() {
         );
       },
     );
+
     test(
       'ResilientSecureStorage falls back cleanly when platform channel fails',
       () async {
@@ -268,6 +273,7 @@ void main() {
         expect(restored!.userId, 'uid_fallback');
       },
     );
+
     test(
       'US-13 revokeAllSessions increments revocationEpoch and clears tokens',
       () async {
@@ -333,6 +339,98 @@ void main() {
       },
     );
   });
+
+  group('Phase 0 — RoleRoutingService (US-14)', () {
+    test('evaluates isAdminIdentifier, resolveRoleSync & destinationForRole', () {
+      final routing = RoleRoutingService();
+
+      expect(routing.isAdminIdentifier('admin@wakil.gov.np'), isTrue);
+      expect(routing.isAdminIdentifier('admin.bhugol@wakil.gov.np'), isTrue);
+      expect(routing.isAdminIdentifier('officer@wakil.gov.np'), isTrue);
+      expect(routing.isAdminIdentifier('SUPERADMIN@gmail.com'), isTrue);
+      expect(routing.isAdminIdentifier('citizen@gmail.com'), isFalse);
+      expect(routing.isAdminIdentifier('bhugol.gautam1@gmail.com'), isFalse);
+      expect(routing.isAdminIdentifier('+9779841234567'), isFalse);
+      expect(routing.isAdminIdentifier('   '), isFalse);
+
+      expect(
+        routing.resolveRoleSync('admin@wakil.gov.np'),
+        WakilUserRole.admin,
+      );
+      expect(
+        routing.resolveRoleSync('citizen@gmail.com'),
+        WakilUserRole.citizen,
+      );
+      expect(
+        routing.destinationForRole(WakilUserRole.admin),
+        WorkspaceDestination.adminWorkspace,
+      );
+      expect(
+        routing.destinationForRole(WakilUserRole.citizen),
+        WorkspaceDestination.mainWorkspace,
+      );
+      expect(
+        routing.destinationForIdentifier('officer@wakil.gov.np'),
+        WorkspaceDestination.adminWorkspace,
+      );
+      expect(
+        routing.destinationForIdentifier('citizen@gmail.com'),
+        WorkspaceDestination.mainWorkspace,
+      );
+    });
+
+    test('resolveRole honors custom Firestore lookup hook & test-mode bypass', () async {
+      final elevatedRouting = RoleRoutingService(
+        customRoleLookup: (uid, identifier) async {
+          if (uid == 'uid_promoted' && identifier == 'citizen@gmail.com') {
+            return WakilUserRole.admin;
+          }
+          if (uid == 'uid_demoted') {
+            return WakilUserRole.citizen;
+          }
+          return null;
+        },
+      );
+
+      final promoted = await elevatedRouting.resolveRole(
+        identifier: 'citizen@gmail.com',
+        uid: 'uid_promoted',
+      );
+      expect(promoted.role, WakilUserRole.admin);
+      expect(promoted.isAdmin, isTrue);
+      expect(promoted.destination, WorkspaceDestination.adminWorkspace);
+      expect(promoted.source, 'custom_role_lookup');
+
+      final demoted = await elevatedRouting.resolveRole(
+        identifier: 'officer@wakil.gov.np',
+        uid: 'uid_demoted',
+      );
+      expect(demoted.role, WakilUserRole.citizen);
+      expect(demoted.isAdmin, isFalse);
+      expect(demoted.destination, WorkspaceDestination.mainWorkspace);
+      expect(demoted.source, 'custom_role_lookup');
+
+      final testModeBypass = await elevatedRouting.resolveRole(
+        identifier: 'citizen@gmail.com',
+        uid: 'uid_promoted',
+        isTestMode: true,
+      );
+      expect(testModeBypass.role, WakilUserRole.citizen);
+      expect(testModeBypass.source, 'test_mode_rule');
+
+      final failingHookRouting = RoleRoutingService(
+        customRoleLookup: (_, _) async => throw StateError('Firestore offline'),
+      );
+      final fallbackResult = await failingHookRouting.resolveRole(
+        identifier: 'admin.bhugol@wakil.gov.np',
+        uid: 'uid_any',
+      );
+      expect(fallbackResult.role, WakilUserRole.admin);
+      expect(fallbackResult.destination, WorkspaceDestination.adminWorkspace);
+      expect(fallbackResult.source, 'identifier_rule');
+    });
+  });
+
   group('Phase 0 — AuthService.localFallback', () {
     test('validates emails, Nepali phone numbers, and password strength', () {
       expect(AuthService.isValidEmail('bhugol.gautam1@gmail.com'), isTrue);
@@ -419,6 +517,7 @@ void main() {
         expect(phoneSignIn.destination, WorkspaceDestination.mainWorkspace);
       },
     );
+
     test('signInWithGoogle (US-06) & enterTestMode (US-07) & signOut', () async {
       final store = InMemoryKeyValueStore();
       final auth = AuthService.localFallback(
@@ -456,6 +555,7 @@ void main() {
       final restoredAfterTestMode = await auth.restoreSession();
       expect(restoredAfterTestMode, isNull);
     });
+
     test(
       'registerWithDetails, sendOtp, resendOtp & verifyOtp (US-08 to US-11)',
       () async {
@@ -529,6 +629,7 @@ void main() {
         expect(wrongPhonePass.errorCode, 'wrong-password');
       },
     );
+
     test(
       'verifyRecoveryIdentity & resetPassword with global revocation (US-12 & US-13)',
       () async {
@@ -610,6 +711,7 @@ void main() {
       },
     );
   });
+
   group('Phase 0 — Widget & Responsive Flows (390x844 & 800x600)', () {
     for (final vp in viewports) {
       testWidgets(
@@ -687,6 +789,7 @@ void main() {
         expect(skippedCount, 1);
       },
     );
+
     for (final vp in viewports) {
       testWidgets(
         'LoginScreen Remember Device toggle & Google Sign-In (${vp.label})',
@@ -779,6 +882,7 @@ void main() {
         );
       },
     );
+
     for (final vp in viewports) {
       testWidgets(
         'RegistrationScreen validation & submit without overflow (${vp.label})',
@@ -831,6 +935,7 @@ void main() {
         },
       );
     }
+
     for (final vp in viewports) {
       testWidgets(
         'OtpVerificationScreen Clear Code disables Verify & 6 digits enables/verifies (${vp.label})',
@@ -910,6 +1015,7 @@ void main() {
         },
       );
     }
+
     for (final vp in viewports) {
       testWidgets(
         'PasswordRecoveryScreen 4-bar strength gauge & global revocation ON (${vp.label})',
@@ -1045,6 +1151,7 @@ void main() {
         },
       );
     }
+
     testWidgets(
       'WakilApp PasswordRecoveryScreen global revocation ON bumps revocationEpoch',
       (WidgetTester tester) async {
@@ -1095,6 +1202,7 @@ void main() {
         expect(authService.sessionService.isAuthenticated, isFalse);
       },
     );
+
     testWidgets(
       'US-07: Unchecking Remember Device in LoginScreen propagates rememberDevice=false and skips restart restore',
       (WidgetTester tester) async {
@@ -1170,6 +1278,7 @@ void main() {
         expect(await auth2.restoreSession(), isNull);
       },
     );
+
     testWidgets(
       'US-13 -> US-07: Global Session Revocation leaves LoginScreen checkbox unchecked until re-checked',
       (WidgetTester tester) async {
@@ -1257,6 +1366,214 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'US-07 & US-14: WakilApp splash auto-restores remembered Citizen & Admin sessions to matching workspace',
+      (WidgetTester tester) async {
+        configureViewport(tester, testViewport);
+
+        // 1. Citizen persisted session restores directly to MainWorkspaceScreen.
+        final citizenStore = InMemoryKeyValueStore();
+        final citizenWriter = SessionService(store: citizenStore);
+        await citizenWriter.saveSession(
+          userId: 'uid_citizen_saved',
+          identifier: 'bhugol.gautam1@gmail.com',
+          email: 'bhugol.gautam1@gmail.com',
+          role: WakilUserRole.citizen,
+          rememberDevice: true,
+        );
+        await citizenWriter.dispose();
+
+        final citizenAuth = AuthService.localFallback(
+          sessionService: SessionService(store: citizenStore),
+        );
+        addTearDown(citizenAuth.dispose);
+
+        await pumpAndVerifyNoOverflow(
+          tester,
+          WakilApp(
+            initialRoute: AppRouteState.splash,
+            authService: citizenAuth,
+          ),
+        );
+        expect(
+          find.byKey(const Key('citizen_workspace_screen')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('bhugol.gautam1@gmail.com'), findsOneWidget);
+
+        // 2. Admin persisted session restores directly to AdminWorkspaceScreen.
+        final adminStore = InMemoryKeyValueStore();
+        final adminWriter = SessionService(store: adminStore);
+        await adminWriter.saveSession(
+          userId: 'uid_admin_saved',
+          identifier: 'admin.bhugol@wakil.gov.np',
+          email: 'admin.bhugol@wakil.gov.np',
+          role: WakilUserRole.admin,
+          rememberDevice: true,
+        );
+        await adminWriter.dispose();
+
+        final adminAuth = AuthService.localFallback(
+          sessionService: SessionService(store: adminStore),
+        );
+        addTearDown(adminAuth.dispose);
+
+        await pumpAndVerifyNoOverflow(
+          tester,
+          WakilApp(
+            key: const ValueKey('admin_restore_app'),
+            initialRoute: AppRouteState.splash,
+            authService: adminAuth,
+          ),
+        );
+        expect(find.byKey(const Key('admin_workspace_screen')), findsOneWidget);
+        expect(
+          find.textContaining('admin.bhugol@wakil.gov.np'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    for (final vp in viewports) {
+      testWidgets(
+        'MainWorkspaceScreen prompt chip tap & zero overflow (${vp.label})',
+        (WidgetTester tester) async {
+          configureViewport(tester, vp.size);
+          var signedOut = false;
+
+          await pumpAndVerifyNoOverflow(
+            tester,
+            MaterialApp(
+              home: MainWorkspaceScreen(
+                userIdentifier: 'bhugol.gautam1@gmail.com',
+                onSignOut: () => signedOut = true,
+              ),
+            ),
+          );
+
+          expect(find.text('Namaste, User'), findsOneWidget);
+          expect(find.byKey(const Key('main_workspace_title')), findsOneWidget);
+          expect(find.text('SUGGESTED TOPICS'), findsOneWidget);
+          expect(
+            find.textContaining('bhugol.gautam1@gmail.com'),
+            findsOneWidget,
+          );
+
+          const prompt = 'Analyze a residential tenancy agreement in Nepal';
+          final chipFinder = find.text(prompt);
+          await tester.ensureVisible(chipFinder);
+          await tester.tap(chipFinder);
+          await tester.pumpAndSettle();
+
+          final queryField = tester.widget<TextField>(find.byType(TextField));
+          expect(queryField.controller?.text, prompt);
+
+          // Open workspace drawer & verify statutory collections
+          await tester.tap(find.byTooltip('Workspace Menu'));
+          await tester.pumpAndSettle();
+          expect(find.text('Constitution of Nepal (2072)'), findsOneWidget);
+          expect(find.text('Muluki Dewani Samhita'), findsOneWidget);
+          expect(find.text('Muluki Apradh Samhita'), findsOneWidget);
+
+          await tester.tap(find.text('Sign Out'));
+          await tester.pumpAndSettle();
+          expect(signedOut, isTrue);
+        },
+      );
+    }
+
+    for (final vp in viewports) {
+      testWidgets(
+        'AdminWorkspaceScreen KPIs, Trigger Index Sync & Ingestion Logs (${vp.label})',
+        (WidgetTester tester) async {
+          configureViewport(tester, vp.size);
+          var signedOut = false;
+
+          await pumpAndVerifyNoOverflow(
+            tester,
+            MaterialApp(
+              home: AdminWorkspaceScreen(
+                userEmail: 'admin.bhugol@wakil.gov.np',
+                onSignOut: () => signedOut = true,
+              ),
+            ),
+          );
+
+          expect(find.byKey(const Key('admin_console_title')), findsOneWidget);
+          expect(
+            find.textContaining('admin.bhugol@wakil.gov.np'),
+            findsOneWidget,
+          );
+          expect(find.text('All Systems Operational'), findsOneWidget);
+          expect(find.text('ap-south-1 (KTM Edge)'), findsOneWidget);
+
+          // KPI Cards
+          expect(find.text('Total Users'), findsOneWidget);
+          expect(find.text('14,820'), findsOneWidget);
+          expect(find.text('Daily Queries'), findsOneWidget);
+          expect(find.text('8,430'), findsOneWidget);
+          expect(find.text('Avg RAG Latency'), findsOneWidget);
+          expect(find.text('412'), findsOneWidget);
+          expect(find.text('Flagged Query'), findsOneWidget);
+          expect(find.text('14'), findsOneWidget);
+
+          // Query Volume & RAG Pipeline cards
+          expect(find.text('QUERY VOLUME'), findsOneWidget);
+          expect(find.text('Peak: Friday'), findsOneWidget);
+          expect(find.text('Gemini 1.5 Pro'), findsOneWidget);
+          expect(find.text('Qdrant Vector DB'), findsOneWidget);
+          expect(find.text('Sync Pending'), findsOneWidget);
+          expect(find.text('BM25 Hybrid Corpus'), findsOneWidget);
+
+          // Trigger Index Sync transitions Qdrant Vector DB from Sync Pending -> Synced
+          final syncButtonFinder = find.text('Trigger Index Sync');
+          await tester.ensureVisible(syncButtonFinder);
+          await tester.tap(syncButtonFinder);
+          await tester.pumpAndSettle();
+
+          expect(find.text('Sync Pending'), findsNothing);
+          expect(find.text('Synced'), findsNWidgets(2));
+          expect(
+            find.text(
+              'Qdrant Vector DB index synchronized with 128k legal embeddings.',
+            ),
+            findsOneWidget,
+          );
+
+          // View Ingestion & Error Logs opens bottom sheet
+          final logsButtonFinder = find.text('View Ingestion & Error Logs');
+          await tester.ensureVisible(logsButtonFinder);
+          await tester.tap(logsButtonFinder);
+          await tester.pumpAndSettle();
+
+          expect(find.text('Ingestion & Error Logs'), findsOneWidget);
+          expect(
+            find.text('BM25 Hybrid Corpus refreshed (48 Nepal Acts)'),
+            findsOneWidget,
+          );
+          expect(
+            find.text('Qdrant Vector DB delta embeddings verified'),
+            findsOneWidget,
+          );
+
+          // Dismiss bottom sheet and let sync SnackBar auto-expire before tapping nav tabs
+          await tester.tapAt(const Offset(20, 20));
+          await tester.pump(const Duration(seconds: 3));
+          await tester.pumpAndSettle();
+
+          // Switch secondary bottom nav tabs with zero overflow
+          for (final tabLabel in ['Corpus', 'Users', 'Audit & Config']) {
+            await tester.tap(find.text(tabLabel));
+            await tester.pumpAndSettle();
+          }
+
+          await tester.tap(find.byKey(const Key('admin_sign_out_button')));
+          await tester.pumpAndSettle();
+          expect(signedOut, isTrue);
+        },
+      );
+    }
   });
 }
 

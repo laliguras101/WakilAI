@@ -1482,11 +1482,36 @@ class AuthService implements WakilAuthRepository {
   }
 
   @override
-  @override
   Future<void> signOut({bool clearRememberedDevice = false}) async {
-    await _sessionService.clearCurrentSession(clearRememberDeviceFlag: clearRememberedDevice);
+    final auth = _liveAuth;
+    if (auth != null) {
+      try {
+        if (auth.currentUser != null) {
+          await auth.signOut();
+        }
+      } catch (error) {
+        debugPrint('Wakil AuthService Firebase signOut warning: $error');
+      }
+    }
+
+    if (_googleSignInInitFuture != null) {
+      try {
+        await GoogleSignIn.instance.signOut();
+      } catch (error) {
+        debugPrint('Wakil AuthService Google signOut warning: $error');
+      }
+    }
+
+    _pendingRegistration = null;
+    _activeVerificationId = null;
+    _activeOtpPhone = null;
+
+    await _sessionService.clearCurrentSession(
+      preserveRememberedIdentifier: !clearRememberedDevice,
+    );
     _setCurrentUser(null);
   }
+
   Future<AuthResult> _completeSignIn({
     required String uid,
     required String identifier,
