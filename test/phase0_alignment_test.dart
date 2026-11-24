@@ -268,6 +268,70 @@ void main() {
         expect(restored!.userId, 'uid_fallback');
       },
     );
+    test(
+      'US-13 revokeAllSessions increments revocationEpoch and clears tokens',
+      () async {
+        final store = InMemoryKeyValueStore();
+        final hookCalls = <({String? identity, String? uid})>[];
+        final service = SessionService(
+          store: store,
+          remoteRevocationHook: (identity, uid) async {
+            hookCalls.add((identity: identity, uid: uid));
+          },
+        );
+        addTearDown(service.dispose);
+
+        await service.saveSession(
+          userId: 'uid_admin_1',
+          identifier: 'admin@wakil.gov.np',
+          role: WakilUserRole.admin,
+          rememberDevice: true,
+          sessionToken: 'secret_token_abc',
+        );
+        final originalDeviceId = await store.read(SessionService.deviceIdKey);
+        expect(service.revocationEpoch, 0);
+
+        final revocation = await service.revokeAllSessions(
+          identity: 'admin@wakil.gov.np',
+        );
+
+        expect(revocation.isSuccess, isTrue);
+        expect(revocation.revocationEpoch, 1);
+        expect(revocation.localTokensCleared, isTrue);
+        expect(revocation.identity, 'admin@wakil.gov.np');
+        expect(service.revocationEpoch, 1);
+        expect(service.isAuthenticated, isFalse);
+        expect(service.rememberDeviceEnabled, isFalse);
+        expect(await store.read(SessionService.sessionRecordKey), isNull);
+        expect(
+          await store.read(SessionService.rememberedIdentifierKey),
+          isNull,
+        );
+        expect(
+          await store.read(SessionService.deviceIdKey),
+          isNot(equals(originalDeviceId)),
+        );
+        expect(hookCalls.single.identity, 'admin@wakil.gov.np');
+        expect(hookCalls.single.uid, 'uid_admin_1');
+
+        // Stale epoch-0 record cannot be restored once epoch >= 1.
+        await store.write(
+          SessionService.sessionRecordKey,
+          '{"userId":"old","identifier":"admin@wakil.gov.np","role":"admin",'
+          '"authProvider":"password","rememberDevice":true,"isTestMode":false,'
+          '"deviceId":"old-dev","revocationEpoch":0,'
+          '"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}',
+        );
+        expect(await service.restoreRememberedSession(), isNull);
+        expect(await store.read(SessionService.sessionRecordKey), isNull);
+
+        // Second revocation advances epoch monotonically.
+        final secondRevocation = await service.revokeAllSessions(
+          identity: 'admin@wakil.gov.np',
+        );
+        expect(secondRevocation.revocationEpoch, 2);
+      },
+    );
   });
   group('Phase 0 — AuthService.localFallback', () {
     test('validates emails, Nepali phone numbers, and password strength', () {
@@ -463,6 +527,86 @@ void main() {
         );
         expect(wrongPhonePass.isSuccess, isFalse);
         expect(wrongPhonePass.errorCode, 'wrong-password');
+      },
+    );
+    test(
+      'verifyRecoveryIdentity & resetPassword with global revocation (US-12 & US-13)',
+      () async {
+        final store = InMemoryKeyValueStore();
+        final auth = AuthService.localFallback(
+          sessionService: SessionService(store: store),
+        );
+        addTearDown(auth.dispose);
+
+        final invalidIdentity = await auth.verifyRecoveryIdentity('bad-input');
+        expect(invalidIdentity.isSuccess, isFalse);
+        expect(invalidIdentity.errorCode, 'invalid-identity');
+
+        final phoneIdentity = await auth.verifyRecoveryIdentity('9841234567');
+        expect(phoneIdentity.isSuccess, isTrue);
+        expect(phoneIdentity.isEmailIdentity, isFalse);
+        expect(phoneIdentity.normalizedIdentity, '+9779841234567');
+
+        final emailIdentity = await auth.verifyRecoveryIdentity(
+          'bhugol.gautam1@gmail.com',
+        );
+        expect(emailIdentity.isSuccess, isTrue);
+        expect(emailIdentity.isEmailIdentity, isTrue);
+
+        // Sign in first so an active remembered session exists.
+        await auth.signInWithIdentifierAndPassword(
+          identifier: 'bhugol.gautam1@gmail.com',
+          password: 'OldPassword123!',
+          rememberDevice: true,
+        );
+        expect(auth.sessionService.isAuthenticated, isTrue);
+        expect(auth.sessionService.revocationEpoch, 0);
+
+        // Weak password rejected.
+        final weakReset = await auth.resetPassword(
+          identity: 'bhugol.gautam1@gmail.com',
+          newPassword: 'abc',
+          revokeAllSessions: true,
+        );
+        expect(weakReset.isSuccess, isFalse);
+        expect(weakReset.errorCode, 'weak-password');
+
+        // Strong reset with global session revocation ON.
+        final revokedReset = await auth.resetPassword(
+          identity: 'bhugol.gautam1@gmail.com',
+          newPassword: 'KathmanduLegal98#',
+          revokeAllSessions: true,
+        );
+        expect(revokedReset.isSuccess, isTrue);
+        expect(revokedReset.sessionsRevoked, isTrue);
+        expect(auth.currentUser, isNull);
+        expect(auth.sessionService.isAuthenticated, isFalse);
+        expect(auth.sessionService.revocationEpoch, 1);
+        expect(await auth.restoreSession(), isNull);
+
+        // Old password fails while new password succeeds.
+        final oldPassAttempt = await auth.signInWithIdentifierAndPassword(
+          identifier: 'bhugol.gautam1@gmail.com',
+          password: 'OldPassword123!',
+        );
+        expect(oldPassAttempt.isSuccess, isFalse);
+        expect(oldPassAttempt.errorCode, 'wrong-password');
+
+        final newPassAttempt = await auth.signInWithIdentifierAndPassword(
+          identifier: 'bhugol.gautam1@gmail.com',
+          password: 'KathmanduLegal98#',
+        );
+        expect(newPassAttempt.isSuccess, isTrue);
+
+        // Reset with revokeAllSessions: false leaves epoch unchanged.
+        final noRevokeReset = await auth.resetPassword(
+          identity: 'bhugol.gautam1@gmail.com',
+          newPassword: 'KathmanduLegal99#',
+          revokeAllSessions: false,
+        );
+        expect(noRevokeReset.isSuccess, isTrue);
+        expect(noRevokeReset.sessionsRevoked, isFalse);
+        expect(auth.sessionService.revocationEpoch, 1);
       },
     );
   });
@@ -902,6 +1046,56 @@ void main() {
       );
     }
     testWidgets(
+      'WakilApp PasswordRecoveryScreen global revocation ON bumps revocationEpoch',
+      (WidgetTester tester) async {
+        configureViewport(tester, testViewport);
+        final store = InMemoryKeyValueStore();
+        final authService = AuthService.localFallback(
+          sessionService: SessionService(store: store),
+        );
+        addTearDown(authService.dispose);
+
+        await authService.signInWithIdentifierAndPassword(
+          identifier: 'bhugol.gautam1@gmail.com',
+          password: 'OldPassword123!',
+          rememberDevice: true,
+        );
+        expect(authService.sessionService.revocationEpoch, 0);
+
+        await pumpAndVerifyNoOverflow(
+          tester,
+          WakilApp(
+            initialRoute: AppRouteState.passwordRecovery,
+            authService: authService,
+          ),
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('recovery_identity_input')),
+          'bhugol.gautam1@gmail.com',
+        );
+        await tester.tap(
+          find.byKey(const Key('recovery_verify_identity_button')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('recovery_new_password_input')),
+          'KathmanduLegal98#',
+        );
+        await tester.pumpAndSettle();
+
+        final submitFinder = find.byKey(const Key('recovery_submit_button'));
+        await tester.ensureVisible(submitFinder);
+        await tester.tap(submitFinder);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Welcome to Wakil'), findsOneWidget);
+        expect(authService.sessionService.revocationEpoch, 1);
+        expect(authService.sessionService.isAuthenticated, isFalse);
+      },
+    );
+    testWidgets(
       'US-07: Unchecking Remember Device in LoginScreen propagates rememberDevice=false and skips restart restore',
       (WidgetTester tester) async {
         configureViewport(tester, testViewport);
@@ -974,6 +1168,93 @@ void main() {
           findsNothing,
         );
         expect(await auth2.restoreSession(), isNull);
+      },
+    );
+    testWidgets(
+      'US-13 -> US-07: Global Session Revocation leaves LoginScreen checkbox unchecked until re-checked',
+      (WidgetTester tester) async {
+        configureViewport(tester, testViewport);
+        final sharedStore = InMemoryKeyValueStore();
+        final authService = AuthService.localFallback(
+          sessionService: SessionService(store: sharedStore),
+        );
+        addTearDown(authService.dispose);
+
+        await authService.signInWithIdentifierAndPassword(
+          identifier: 'bhugol.gautam1@gmail.com',
+          password: 'OldPassword123!',
+          rememberDevice: true,
+        );
+        expect(authService.sessionService.rememberDeviceEnabled, isTrue);
+
+        await pumpAndVerifyNoOverflow(
+          tester,
+          WakilApp(
+            initialRoute: AppRouteState.passwordRecovery,
+            authService: authService,
+          ),
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('recovery_identity_input')),
+          'bhugol.gautam1@gmail.com',
+        );
+        await tester.tap(
+          find.byKey(const Key('recovery_verify_identity_button')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('recovery_new_password_input')),
+          'KathmanduLegal98#',
+        );
+        await tester.pumpAndSettle();
+
+        final resetSubmitFinder = find.byKey(
+          const Key('recovery_submit_button'),
+        );
+        await tester.ensureVisible(resetSubmitFinder);
+        await tester.tap(resetSubmitFinder);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Welcome to Wakil'), findsOneWidget);
+        expect(authService.sessionService.revocationEpoch, 1);
+        expect(authService.sessionService.isAuthenticated, isFalse);
+
+        final checkboxFinder = find.byKey(
+          const Key('remember_device_checkbox'),
+        );
+        expect(tester.widget<Checkbox>(checkboxFinder).value, isFalse);
+
+        // Re-check Remember Device and sign in -> persists rememberDevice = true
+        await tester.ensureVisible(checkboxFinder);
+        await tester.tap(checkboxFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<Checkbox>(checkboxFinder).value, isTrue);
+
+        await tester.enterText(
+          find.byKey(const Key('email_phone_input')),
+          'bhugol.gautam1@gmail.com',
+        );
+        await tester.enterText(
+          find.byKey(const Key('password_input')),
+          'KathmanduLegal98#',
+        );
+        final signInFinder = find.byKey(const Key('sign_in_submit_button'));
+        await tester.ensureVisible(signInFinder);
+        await tester.tap(signInFinder);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('citizen_workspace_screen')),
+          findsOneWidget,
+        );
+        expect(authService.sessionService.rememberDeviceEnabled, isTrue);
+        expect(authService.sessionService.activeSession?.rememberDevice, isTrue);
+        expect(
+          await sharedStore.read(SessionService.sessionRecordKey),
+          isNotNull,
+        );
       },
     );
   });

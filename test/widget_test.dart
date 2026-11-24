@@ -139,15 +139,41 @@ void main() {
       expect(find.textContaining('A new 6-digit security OTP was sent'), findsOneWidget);
     });
 
-    testWidgets('US-12: Password Recovery Identity & 4-Bar Strength Gauge', (WidgetTester tester) async {
+    testWidgets('US-12, US-13: Password Recovery Identity, 4-Bar Strength Gauge & Revocation', (WidgetTester tester) async {
       await tester.pumpWidget(MaterialApp(
-        home: PasswordRecoveryScreen(onBack: () {}, onResetSuccess: (_, __, ___) {}),
+        home: PasswordRecoveryScreen(
+          onBack: () {},
+          onResetSuccess: (identity, password, revoke) {},
+        ),
       ));
       await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('recovery_title')), findsOneWidget);
+
+      // Verify Identity
       await tester.enterText(find.byKey(const Key('recovery_identity_input')), 'bhugol.gautam1@gmail.com');
       await tester.tap(find.byKey(const Key('recovery_verify_identity_button')));
       await tester.pumpAndSettle();
+
+      expect(find.textContaining('Identity verified'), findsOneWidget);
+      expect(find.byKey(const Key('recovery_new_password_input')), findsOneWidget);
       expect(find.byKey(const Key('password_strength_gauge')), findsOneWidget);
+
+      // Type weak password -> Gauge shows Weak
+      await tester.enterText(find.byKey(const Key('recovery_new_password_input')), 'abc');
+      await tester.pumpAndSettle();
+      expect(find.text('Weak'), findsOneWidget);
+
+      // Type very strong password -> Gauge shows Very Strong
+      await tester.enterText(find.byKey(const Key('recovery_new_password_input')), 'StrongPass2026!');
+      await tester.pumpAndSettle();
+      expect(find.text('Very Strong'), findsOneWidget);
+
+      // US-13: Global Session Revocation Switch
+      final switchFinder = find.byKey(const Key('global_session_revocation_switch'));
+      expect(switchFinder, findsOneWidget);
+      await tester.tap(switchFinder);
+      await tester.pumpAndSettle();
     });
   });
 }

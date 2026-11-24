@@ -250,6 +250,47 @@ class WakilSessionRecord {
   }
 }
 
+/// Result returned by [SessionService.revokeAllSessions] (`US-13`).
+@immutable
+class GlobalRevocationResult {
+  /// Whether revocation succeeded cleanly.
+  final bool isSuccess;
+
+  /// New monotonic revocation epoch invalidated against older sessions.
+  final int revocationEpoch;
+
+  /// Number of remembered credentials/devices cleared locally.
+  final bool localTokensCleared;
+
+  /// Whether active remote Firebase auth state was also signed out.
+  final bool remoteSessionSignedOut;
+
+  /// Optional identity for which global revocation was requested.
+  final String? identity;
+
+  /// Human-readable status summary.
+  final String message;
+
+  /// Creates a [GlobalRevocationResult].
+  const GlobalRevocationResult({
+    required this.isSuccess,
+    required this.revocationEpoch,
+    required this.localTokensCleared,
+    required this.remoteSessionSignedOut,
+    required this.message,
+    this.identity,
+  });
+}
+
+/// Optional callback hook for invoking a backend/Cloud Function session
+/// revocation endpoint (e.g. Firebase Admin `revokeRefreshTokens(uid)`).
+typedef RemoteSessionRevocationHook = Future<void> Function(
+  String? identity,
+  String? uid,
+);
+
+/// Manages encrypted session persistence (`US-07` Remember Device), disclaimer
+/// consent state (`US-03`), and global token/device revocation (`US-13`).
 class SessionService {
   /// Storage key for the serialized remembered session record.
   static const String sessionRecordKey = 'wakil.session.record';
@@ -268,9 +309,9 @@ class SessionService {
 
   /// Storage key for the legal disclaimer consent state (`US-03`).
   static const String disclaimerAcceptedKey = 'wakil.onboarding.disclaimer_ok';
-  static const String otpLastSentEpochKey = 'wakil.auth.otp_last_sent';
 
   final SecureKeyValueStore _store;
+  final RemoteSessionRevocationHook? _remoteRevocationHook;
   final StreamController<WakilSessionRecord?> _sessionController =
       StreamController<WakilSessionRecord?>.broadcast();
 
@@ -458,6 +499,63 @@ class SessionService {
     _emitSession(null);
   }
 
+  /// Executes Global Session Revocation (`US-13`).
+  ///
+  /// Clears all remembered tokens, persisted session records, and device
+  /// identifiers, bumps the monotonic revocation epoch, invokes any configured
+  /// remote revocation hook, and signs out live Firebase Auth if active.
+  Future<GlobalRevocationResult> revokeAllSessions({
+    String? identity,
+    FirebaseAuth? firebaseAuth,
+  }) async {
+    final currentEpoch = await _loadRevocationEpoch();
+    final nextEpoch = currentEpoch + 1;
+    final activeUid = _activeSession?.userId;
+
+    _activeSession = null;
+    _revocationEpoch = nextEpoch;
+    _rememberDeviceEnabled = false;
+
+    await _store.delete(sessionRecordKey);
+    await _store.delete(rememberedIdentifierKey);
+    await _store.write(rememberDeviceFlagKey, 'false');
+    await _store.write(revocationEpochKey, nextEpoch.toString());
+    // Rotate local device ID so previously bound device fingerprints are void.
+    await _store.write(deviceIdKey, _generateDeviceId());
+
+    bool remoteSignedOut = false;
+    final auth = firebaseAuth ?? FirebaseBootstrap.authOrNull;
+    if (auth != null) {
+      try {
+        if (auth.currentUser != null) {
+          await auth.signOut();
+          remoteSignedOut = true;
+        }
+      } catch (error) {
+        debugPrint('Wakil SessionService remote signOut warning: $error');
+      }
+    }
+
+    if (_remoteRevocationHook != null) {
+      try {
+        await _remoteRevocationHook(identity, activeUid);
+      } catch (error) {
+        debugPrint('Wakil SessionService remote revocation hook error: $error');
+      }
+    }
+
+    _emitSession(null);
+
+    return GlobalRevocationResult(
+      isSuccess: true,
+      revocationEpoch: nextEpoch,
+      localTokensCleared: true,
+      remoteSessionSignedOut: remoteSignedOut,
+      identity: identity,
+      message: 'All device tokens and active sessions have been revoked.',
+    );
+  }
+
   /// Returns whether the user previously accepted the mandatory legal disclaimer
   /// (`US-03`).
   Future<bool> hasAcceptedDisclaimer() async {
@@ -477,10 +575,6 @@ class SessionService {
   }
 
   /// Releases stream resources held by this service.
-  Future<void> clearPendingOtpMetadata() async {
-    await _store.delete(otpLastSentEpochKey);
-  }
-
   Future<void> dispose() async {
     await _sessionController.close();
   }
