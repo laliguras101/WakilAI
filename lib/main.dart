@@ -1,11 +1,15 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
+
 import 'constants/app_colors.dart';
 import 'services/services.dart';
 import 'view/authentication/login_screen.dart';
 import 'view/authentication/otp_verification_screen.dart';
 import 'view/authentication/password_recovery_screen.dart';
 import 'view/authentication/registration_screen.dart';
+import 'view/dashboard/admin_workspace_screen.dart';
+import 'view/dashboard/main_workspace_screen.dart';
 import 'view/onboarding/splash_screen.dart';
 
 Future<void> main() async {
@@ -298,6 +302,7 @@ class _WakilAppState extends State<WakilApp> {
       home: _buildCurrentScreen(),
     );
   }
+
   Widget _buildCurrentScreen() {
     switch (_currentRoute) {
       case AppRouteState.splash:
@@ -314,6 +319,7 @@ class _WakilAppState extends State<WakilApp> {
             _enterTestMode();
           },
         );
+
       case AppRouteState.login:
         return LoginScreen(
           initialRememberDevice: _rememberDevice,
@@ -341,9 +347,14 @@ class _WakilAppState extends State<WakilApp> {
             _enterTestMode();
           },
         );
+
       case AppRouteState.registration:
         return RegistrationScreen(
-          onToSignIn: () => setState(() => _currentRoute = AppRouteState.login),
+          onToSignIn: () {
+            setState(() {
+              _currentRoute = AppRouteState.login;
+            });
+          },
           onRegistrationSuccess: (fullName, email, phone, password) {
             setState(() {
               _registeredPhone = phone;
@@ -352,12 +363,23 @@ class _WakilAppState extends State<WakilApp> {
             });
           },
         );
+
       case AppRouteState.otpVerification:
         return OtpVerificationScreen(
           phoneNumber: _registeredPhone,
-          onBack: () => setState(() => _currentRoute = AppRouteState.registration),
-          onOtpVerified: () => _handleAuthenticatedNavigation(_userIdentifier, authProvider: 'phone'),
+          onBack: () {
+            setState(() {
+              _currentRoute = AppRouteState.registration;
+            });
+          },
+          onOtpVerified: () {
+            _handleAuthenticatedNavigation(
+              _userIdentifier,
+              authProvider: 'phone',
+            );
+          },
         );
+
       case AppRouteState.passwordRecovery:
         return PasswordRecoveryScreen(
           onBack: () {
@@ -386,15 +408,27 @@ class _WakilAppState extends State<WakilApp> {
             });
           },
         );
+
       case AppRouteState.adminWorkspace:
-        return Scaffold(
-          key: const Key('admin_workspace_screen'),
-          body: Center(child: Text('Admin Console Workspace - $_userIdentifier')),
+        return AdminWorkspaceScreen(
+          userEmail: _userIdentifier,
+          onSignOut: () {
+            setState(() {
+              _currentRoute = AppRouteState.login;
+            });
+            _runBackground(() => _authService.signOut());
+          },
         );
+
       case AppRouteState.mainWorkspace:
-        return Scaffold(
-          key: const Key('citizen_workspace_screen'),
-          body: Center(child: Text('Main Legal Workspace - $_userIdentifier')),
+        return MainWorkspaceScreen(
+          userIdentifier: _userIdentifier,
+          onSignOut: () {
+            setState(() {
+              _currentRoute = AppRouteState.login;
+            });
+            _runBackground(() => _authService.signOut());
+          },
         );
     }
   }
