@@ -1,7 +1,5 @@
 import 'package:flutter/foundation.dart';
 
-
-/// Supported speech-to-text dictation locales for Wakil (`US-18`).
 enum DictationLocale {
   /// English (United States / International legal inquiry).
   enUS(
@@ -208,4 +206,172 @@ class VoiceInquiryRecord {
     required this.persistedToFirestore,
     required this.createdAt,
   });
+}
+
+/// Platform speech recognition abstraction for dependency injection and testing.
+abstract interface class WakilSpeechEngine {
+  /// Whether this engine uses deterministic offline fallback rather than native STT.
+  bool get isFallbackEngine;
+
+  /// Initializes the speech recognizer and returns whether STT is available.
+  Future<bool> initialize();
+
+  /// Checks (and requests if needed) microphone recording permission.
+  Future<bool> hasPermission();
+
+  /// Begins listening for speech in [locale] and forwards partial/final results.
+  Future<void> startListening({
+    required DictationLocale locale,
+    required void Function(DictationTranscriptEvent event) onResult,
+    void Function(double level)? onSoundLevel,
+    void Function(String code, String message)? onError,
+  });
+
+  /// Stops capturing audio and triggers final recognition result if available.
+  Future<void> stopListening();
+
+  /// Cancels an active recognition session without committing results.
+  Future<void> cancelListening();
+
+  /// Releases native platform resources.
+  Future<void> dispose();
+}
+
+/// or injected in automated unit/widget tests.
+class FallbackSpeechEngine implements WakilSpeechEngine {
+  /// Optional custom transcripts keyed by locale.
+  final Map<DictationLocale, String> transcriptsByLocale;
+
+  /// Simulated error code/message if testing failure scenarios.
+  final String? simulatedErrorCode;
+
+  /// Simulated error message if [simulatedErrorCode] is non-null.
+  final String? simulatedErrorMessage;
+
+  /// Whether permission check succeeds.
+  final bool permissionGranted;
+
+  /// Whether [startListening] emits a transcript automatically.
+  final bool autoEmitSample;
+
+  bool _listening = false;
+  void Function(DictationTranscriptEvent event)? _onResult;
+  DictationLocale _lastLocale = DictationLocale.enUS;
+
+  /// Creates a [FallbackSpeechEngine].
+  FallbackSpeechEngine({
+    this.transcriptsByLocale = const <DictationLocale, String>{},
+    this.simulatedErrorCode,
+    this.simulatedErrorMessage,
+    this.permissionGranted = true,
+    this.autoEmitSample = false,
+  });
+
+  /// Whether the fallback engine is currently listening.
+  bool get isListening => _listening;
+
+  @override
+  bool get isFallbackEngine => true;
+
+  @override
+  Future<bool> initialize() async => permissionGranted;
+
+  @override
+  Future<bool> hasPermission() async => permissionGranted;
+
+  @override
+  Future<void> startListening({
+    required DictationLocale locale,
+    required void Function(DictationTranscriptEvent event) onResult,
+    void Function(double level)? onSoundLevel,
+    void Function(String code, String message)? onError,
+  }) async {
+    _lastLocale = locale;
+    _onResult = onResult;
+
+    if (!permissionGranted) {
+      _listening = false;
+      onError?.call(
+        'permission-denied',
+        'Microphone permission is required for voice dictation.',
+      );
+      return;
+    }
+
+    if (simulatedErrorCode != null) {
+      _listening = false;
+      onError?.call(
+        simulatedErrorCode!,
+        simulatedErrorMessage ?? 'Simulated speech error.',
+      );
+      return;
+    }
+
+    _listening = true;
+    onSoundLevel?.call(0.65);
+
+    if (autoEmitSample) {
+      final text = transcriptsByLocale[locale] ?? locale.samplePrompt;
+      onResult(
+        DictationTranscriptEvent(
+          transcript: text,
+          isFinal: true,
+          confidence: 0.96,
+          locale: locale,
+        ),
+      );
+      _listening = false;
+      onSoundLevel?.call(0.0);
+    }
+  }
+
+  /// Programmatically pushes a partial or final transcript during listening.
+  void emitTranscript(
+    String text, {
+    bool isFinal = false,
+    double confidence = 0.95,
+  }) {
+    if (!_listening) {
+      return;
+    }
+    _onResult?.call(
+      DictationTranscriptEvent(
+        transcript: text,
+        isFinal: isFinal,
+        confidence: confidence,
+        locale: _lastLocale,
+      ),
+    );
+    if (isFinal) {
+      _listening = false;
+    }
+  }
+
+  @override
+  Future<void> stopListening() async {
+    if (_listening) {
+      final fallbackText =
+          transcriptsByLocale[_lastLocale] ?? _lastLocale.samplePrompt;
+      _onResult?.call(
+        DictationTranscriptEvent(
+          transcript: fallbackText,
+          isFinal: true,
+          confidence: 0.94,
+          locale: _lastLocale,
+        ),
+      );
+    }
+    _listening = false;
+  }
+
+  @override
+  Future<void> cancelListening() async {
+    _listening = false;
+  }
+
+  @override
+  Future<void> dispose() async {
+    _listening = false;
+    _onResult = null;
+  }
 }
