@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 enum DictationLocale {
   /// English (United States / International legal inquiry).
@@ -237,6 +238,187 @@ abstract interface class WakilSpeechEngine {
   Future<void> dispose();
 }
 
+/// Native platform-channel speech recognition engine backed by Android
+/// `SpeechRecognizer` (`MainActivity.kt`) with safe fallback when plugins are absent.
+class MethodChannelSpeechEngine implements WakilSpeechEngine {
+  /// MethodChannel shared with native Android/iOS host implementation.
+  static const String channelName = 'np.gov.wakil.wakil_ai/speech';
+
+  final MethodChannel _channel;
+  bool _initialized = false;
+  bool _channelUnavailable = false;
+  DictationLocale _activeLocale = DictationLocale.enUS;
+  void Function(DictationTranscriptEvent event)? _onResult;
+  void Function(double level)? _onSoundLevel;
+  void Function(String code, String message)? _onError;
+
+  /// Creates a [MethodChannelSpeechEngine].
+  MethodChannelSpeechEngine({MethodChannel? channel})
+    : _channel = channel ?? const MethodChannel(channelName) {
+    _channel.setMethodCallHandler(_handleNativeCallback);
+  }
+
+  @override
+  bool get isFallbackEngine => _channelUnavailable;
+
+  Future<dynamic> _handleNativeCallback(MethodCall call) async {
+    final args = call.arguments;
+    final map = args is Map
+        ? Map<Object?, Object?>.from(args)
+        : const <Object?, Object?>{};
+
+    switch (call.method) {
+      case 'onTranscript':
+        final text = (map['text'] as String? ?? '').trim();
+        final isFinal = map['isFinal'] == true;
+        final confidenceRaw = map['confidence'];
+        final confidence = confidenceRaw is num
+            ? confidenceRaw.toDouble()
+            : null;
+        if (text.isNotEmpty) {
+          _onResult?.call(
+            DictationTranscriptEvent(
+              transcript: text,
+              isFinal: isFinal,
+              confidence: confidence,
+              locale: _activeLocale,
+            ),
+          );
+        }
+        return null;
+      case 'onSoundLevel':
+        final levelRaw = map['level'];
+        if (levelRaw is num) {
+          _onSoundLevel?.call(levelRaw.toDouble().clamp(0.0, 1.0));
+        }
+        return null;
+      case 'onError':
+        final code = map['code'] as String? ?? 'speech-error';
+        final message =
+            map['message'] as String? ??
+            'Speech recognition failed. Please try again.';
+        _onError?.call(code, message);
+        return null;
+      default:
+        return null;
+    }
+  }
+
+  @override
+  Future<bool> initialize() async {
+    if (_channelUnavailable) {
+      return false;
+    }
+    if (_initialized) {
+      return true;
+    }
+    try {
+      final available = await _channel.invokeMethod<bool>('initialize');
+      _initialized = available ?? false;
+      return _initialized;
+    } on MissingPluginException {
+      _channelUnavailable = true;
+      return false;
+    } on PlatformException catch (error) {
+      debugPrint('Wakil MethodChannelSpeechEngine init warning: $error');
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> hasPermission() async {
+    if (_channelUnavailable) {
+      return false;
+    }
+    try {
+      final granted = await _channel.invokeMethod<bool>('hasPermission');
+      return granted ?? false;
+    } on MissingPluginException {
+      _channelUnavailable = true;
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> startListening({
+    required DictationLocale locale,
+    required void Function(DictationTranscriptEvent event) onResult,
+    void Function(double level)? onSoundLevel,
+    void Function(String code, String message)? onError,
+  }) async {
+    _activeLocale = locale;
+    _onResult = onResult;
+    _onSoundLevel = onSoundLevel;
+    _onError = onError;
+
+    if (_channelUnavailable) {
+      onError?.call(
+        'speech-unavailable',
+        'Device speech recognizer is unavailable.',
+      );
+      return;
+    }
+
+    try {
+      await _channel.invokeMethod<void>('startListening', <String, dynamic>{
+        'locale': locale.bcp47Tag,
+      });
+    } on MissingPluginException {
+      _channelUnavailable = true;
+      onError?.call(
+        'speech-unavailable',
+        'Device speech recognizer is unavailable.',
+      );
+    } on PlatformException catch (error) {
+      onError?.call(
+        error.code,
+        error.message ?? 'Unable to start speech recognition.',
+      );
+    }
+  }
+
+  @override
+  Future<void> stopListening() async {
+    if (_channelUnavailable) {
+      return;
+    }
+    try {
+      await _channel.invokeMethod<void>('stopListening');
+    } on MissingPluginException {
+      _channelUnavailable = true;
+    } on PlatformException catch (error) {
+      debugPrint('Wakil stopListening warning: $error');
+    }
+  }
+
+  @override
+  Future<void> cancelListening() async {
+    if (_channelUnavailable) {
+      return;
+    }
+    try {
+      await _channel.invokeMethod<void>('cancelListening');
+    } on MissingPluginException {
+      _channelUnavailable = true;
+    } on PlatformException catch (error) {
+      debugPrint('Wakil cancelListening warning: $error');
+    }
+  }
+
+  @override
+  Future<void> dispose() async {
+    _onResult = null;
+    _onSoundLevel = null;
+    _onError = null;
+    if (!_channelUnavailable) {
+      _channel.setMethodCallHandler(null);
+    }
+  }
+}
+
+/// Deterministic offline/test speech engine used when native STT is absent
 /// or injected in automated unit/widget tests.
 class FallbackSpeechEngine implements WakilSpeechEngine {
   /// Optional custom transcripts keyed by locale.
