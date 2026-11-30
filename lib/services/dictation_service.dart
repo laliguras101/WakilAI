@@ -913,6 +913,101 @@ class DictationService extends ChangeNotifier {
     );
   }
 
+  /// Persists a voice-originated legal inquiry into `/users/{userId}/chats/{chatId}`
+  /// (`ChatSession`) and `/users/{userId}/chats/{chatId}/messages/{messageId}`
+  /// (`ChatMessage` with `sender: 'VOICE'`), falling back to in-memory storage
+  /// when running offline or in Test Mode (`US-18` Database layer).
+  Future<VoiceInquiryRecord> recordVoiceInquiry({
+    required String content,
+    required String userIdentifier,
+    String? chatId,
+    bool isVoiceOrigin = true,
+  }) async {
+    final normalizedContent = normalizeTranscript(content);
+    final sender = isVoiceOrigin ? 'VOICE' : 'USER';
+    final now = DateTime.now().toUtc();
+    final safeChatId = _sanitizeFirestoreId(
+      chatId ?? 'voice_${now.millisecondsSinceEpoch}',
+    );
+    final safeMessageId = _sanitizeFirestoreId(
+      'msg_${now.microsecondsSinceEpoch}',
+    );
+
+    final firestore = _liveFirestore;
+    final firebaseUid = _resolveFirestoreUid();
+    var persistedToFirestore = false;
+    var resolvedUid =
+        firebaseUid ??
+        _sanitizeFirestoreId('local_${userIdentifier.toLowerCase()}');
+
+    if (firestore != null && firebaseUid != null) {
+      try {
+        final chatRef = firestore
+            .collection('users')
+            .doc(firebaseUid)
+            .collection('chats')
+            .doc(safeChatId);
+        final title = buildSessionTitle(normalizedContent);
+        final trimmedLastMessage = normalizedContent.length > 5000
+            ? normalizedContent.substring(0, 5000)
+            : normalizedContent;
+
+        final existingChat = await chatRef.get();
+        if (existingChat.exists) {
+          await chatRef.update(<String, dynamic>{
+            'lastMessage': trimmedLastMessage,
+            'language': _snapshot.locale.firestoreCode,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } else {
+          await chatRef.set(<String, dynamic>{
+            'userId': firebaseUid,
+            'title': title,
+            'lastMessage': trimmedLastMessage,
+            'pinned': false,
+            'language': _snapshot.locale.firestoreCode,
+            'createdAt': FieldValue.serverTimestamp(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+
+        final boundedContent = normalizedContent.length > 10000
+            ? normalizedContent.substring(0, 10000)
+            : normalizedContent;
+        await chatRef.collection('messages').doc(safeMessageId).set(
+          <String, dynamic>{
+            'userId': firebaseUid,
+            'chatId': safeChatId,
+            'sender': sender,
+            'content': boundedContent,
+            'citations': const <String>[],
+            'hasCanvasDoc': false,
+            'canvasDocId': '',
+            'flagged': false,
+            'createdAt': FieldValue.serverTimestamp(),
+          },
+        );
+        persistedToFirestore = true;
+        resolvedUid = firebaseUid;
+      } catch (error) {
+        debugPrint('Wakil DictationService recordVoiceInquiry warning: $error');
+      }
+    }
+
+    final record = VoiceInquiryRecord(
+      chatId: safeChatId,
+      messageId: safeMessageId,
+      userId: resolvedUid,
+      content: normalizedContent,
+      language: _snapshot.locale.firestoreCode,
+      sender: sender,
+      persistedToFirestore: persistedToFirestore,
+      createdAt: now,
+    );
+    _recordedVoiceInquiries.add(record);
+    return record;
+  }
+
   /// Cleans collapsed whitespace and stray control characters from STT output.
   static String normalizeTranscript(String raw) {
     return raw
