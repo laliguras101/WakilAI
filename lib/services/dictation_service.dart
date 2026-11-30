@@ -639,6 +639,95 @@ class DictationService extends ChangeNotifier {
     }
   }
 
+  /// Loads persisted dictation language (`EN` / `NP`) from secure storage and
+  /// optionally Cloud Firestore `/users/{uid}/settings/default`.
+  Future<DictationLocale> loadPreferredLocale({String? userIdentifier}) async {
+    final stored = await _keyValueStore.read(_localeStorageKey);
+    var resolved = DictationLocale.fromCode(stored);
+
+    final firestore = _liveFirestore;
+    final uid = _resolveFirestoreUid();
+    if (firestore != null && uid != null) {
+      try {
+        final doc = await firestore
+            .collection('users')
+            .doc(uid)
+            .collection('settings')
+            .doc('default')
+            .get()
+            .timeout(const Duration(seconds: 3));
+        final data = doc.data();
+        if (data != null && data['preferredLanguage'] is String) {
+          resolved = DictationLocale.fromCode(
+            data['preferredLanguage'] as String,
+          );
+          await _keyValueStore.write(_localeStorageKey, resolved.firestoreCode);
+        }
+      } catch (error) {
+        debugPrint(
+          'Wakil DictationService loadPreferredLocale warning: $error',
+        );
+      }
+    }
+
+    _updateSnapshot(_snapshot.copyWith(locale: resolved));
+    return resolved;
+  }
+
+  /// Updates the active dictation locale (`en-US` / `ne-NP`) and persists
+  /// `preferredLanguage` (`EN` / `NP`) to local storage and Firestore `SystemConfig`.
+  Future<void> setLocale(
+    DictationLocale locale, {
+    String? userIdentifier,
+  }) async {
+    _updateSnapshot(_snapshot.copyWith(locale: locale));
+    await _keyValueStore.write(_localeStorageKey, locale.firestoreCode);
+
+    final firestore = _liveFirestore;
+    final uid = _resolveFirestoreUid();
+    if (firestore == null || uid == null) {
+      return;
+    }
+
+    try {
+      final settingsRef = firestore
+          .collection('users')
+          .doc(uid)
+          .collection('settings')
+          .doc('default');
+      final existing = await settingsRef.get();
+      if (existing.exists) {
+        await settingsRef.update(<String, dynamic>{
+          'preferredLanguage': locale.firestoreCode,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        await settingsRef.set(<String, dynamic>{
+          'userId': uid,
+          'systemPrompt': _defaultSystemPrompt,
+          'foundationModel': 'Gemini 2.5 Flash',
+          'temperature': 0.2,
+          'maxOutputTokens': 2048,
+          'preferredLanguage': locale.firestoreCode,
+          'disclaimerAccepted': true,
+          'createdAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      debugPrint('Wakil DictationService setLocale Firestore warning: $error');
+    }
+  }
+
+  /// Toggles between English (`en-US`) and Nepali (`ne-NP`).
+  Future<DictationLocale> toggleLocale({String? userIdentifier}) async {
+    final next = _snapshot.locale == DictationLocale.enUS
+        ? DictationLocale.neNP
+        : DictationLocale.enUS;
+    await setLocale(next, userIdentifier: userIdentifier);
+    return next;
+  }
+
   /// Starts speech-to-text dictation and invokes [onTranscriptApplied] with
   /// merged prompt text ready for the prompt `TextField`.
   Future<void> startDictation({
