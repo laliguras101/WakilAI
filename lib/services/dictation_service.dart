@@ -1,6 +1,14 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'firebase_bootstrap.dart';
+import 'session_service.dart';
+
+/// Supported speech-to-text dictation locales for Wakil (`US-18`).
 enum DictationLocale {
   /// English (United States / International legal inquiry).
   enUS(
@@ -555,5 +563,337 @@ class FallbackSpeechEngine implements WakilSpeechEngine {
   Future<void> dispose() async {
     _listening = false;
     _onResult = null;
+  }
+}
+
+/// Manages `US-18` Speech-to-Text Voice Dictation (Frontend state, Native/Fallback
+/// STT engine, and Firestore/Local persistence for language & `VOICE` messages).
+class DictationService extends ChangeNotifier {
+  static const String _localeStorageKey = 'wakil.dictation.preferred_locale';
+  static const String _defaultSystemPrompt =
+      'Provide grounded legal information under Nepal statutes and Supreme Court precedents.';
+
+  final WakilSpeechEngine _primaryEngine;
+  final FallbackSpeechEngine _fallbackEngine;
+  final SecureKeyValueStore _keyValueStore;
+  final FirebaseFirestore? _firestoreOverride;
+  final FirebaseAuth? _authOverride;
+
+  DictationSnapshot _snapshot;
+  final List<VoiceInquiryRecord> _recordedVoiceInquiries =
+      <VoiceInquiryRecord>[];
+  String _draftPrefix = '';
+  bool _usingFallback = false;
+  bool _disposed = false;
+
+  /// Creates a [DictationService].
+  DictationService({
+    WakilSpeechEngine? speechEngine,
+    FallbackSpeechEngine? fallbackEngine,
+    SecureKeyValueStore? keyValueStore,
+    FirebaseFirestore? firestore,
+    FirebaseAuth? firebaseAuth,
+    DictationLocale initialLocale = DictationLocale.enUS,
+  }) : _primaryEngine = speechEngine ?? MethodChannelSpeechEngine(),
+       _fallbackEngine = fallbackEngine ?? FallbackSpeechEngine(),
+       _keyValueStore = keyValueStore ?? ResilientSecureStorage(),
+       _firestoreOverride = firestore,
+       _authOverride = firebaseAuth,
+       _snapshot = DictationSnapshot(
+         status: DictationStatus.idle,
+         locale: initialLocale,
+         isFallbackMode: speechEngine?.isFallbackEngine ?? false,
+       );
+
+  /// Current immutable dictation state snapshot.
+  DictationSnapshot get snapshot => _snapshot;
+
+  /// Active speech recognition locale (`en-US` or `ne-NP`).
+  DictationLocale get activeLocale => _snapshot.locale;
+
+  /// In-memory log of voice inquiries recorded in this session (including offline fallback).
+  List<VoiceInquiryRecord> get recordedVoiceInquiries =>
+      List<VoiceInquiryRecord>.unmodifiable(_recordedVoiceInquiries);
+
+  WakilSpeechEngine get _effectiveEngine =>
+      _usingFallback ? _fallbackEngine : _primaryEngine;
+
+  FirebaseFirestore? get _liveFirestore {
+    if (_firestoreOverride != null) {
+      return _firestoreOverride;
+    }
+    return FirebaseBootstrap.firestoreOrNull();
+  }
+
+  FirebaseAuth? get _liveAuth {
+    if (_authOverride != null) {
+      return _authOverride;
+    }
+    if (!FirebaseBootstrap.isLive) {
+      return null;
+    }
+    try {
+      return FirebaseAuth.instance;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Starts speech-to-text dictation and invokes [onTranscriptApplied] with
+  /// merged prompt text ready for the prompt `TextField`.
+  Future<void> startDictation({
+    required String existingDraft,
+    required void Function(String mergedText, bool isFinal) onTranscriptApplied,
+  }) async {
+    if (_snapshot.isActive) {
+      return;
+    }
+
+    _draftPrefix = existingDraft.trim();
+    _updateSnapshot(
+      _snapshot.copyWith(
+        status: DictationStatus.initializing,
+        liveTranscript: '',
+        soundLevel: 0.15,
+        clearErrorCode: true,
+        statusMessage: _snapshot.locale == DictationLocale.neNP
+            ? 'माइक्रोफोन तयार गर्दै...'
+            : 'Initializing microphone...',
+      ),
+    );
+
+    var ready = await _primaryEngine.initialize();
+    if (!ready &&
+        _primaryEngine is MethodChannelSpeechEngine &&
+        _primaryEngine.isFallbackEngine) {
+      _usingFallback = true;
+      ready = await _fallbackEngine.initialize();
+    }
+
+    if (!ready) {
+      final hasPermission = await _effectiveEngine.hasPermission();
+      if (!hasPermission && !_usingFallback) {
+        _updateSnapshot(
+          _snapshot.copyWith(
+            status: DictationStatus.error,
+            soundLevel: 0.0,
+            errorCode: 'permission-denied',
+            statusMessage:
+                'Microphone permission is required for voice dictation.',
+          ),
+        );
+        return;
+      }
+      if (!_usingFallback) {
+        _usingFallback = true;
+      }
+    }
+
+    final engine = _effectiveEngine;
+    final permitted = await engine.hasPermission();
+    if (!permitted) {
+      _updateSnapshot(
+        _snapshot.copyWith(
+          status: DictationStatus.error,
+          soundLevel: 0.0,
+          isFallbackMode: engine.isFallbackEngine,
+          errorCode: 'permission-denied',
+          statusMessage:
+              'Microphone permission is required for voice dictation.',
+        ),
+      );
+      return;
+    }
+
+    _updateSnapshot(
+      _snapshot.copyWith(
+        status: DictationStatus.listening,
+        isFallbackMode: engine.isFallbackEngine,
+        soundLevel: 0.35,
+        clearErrorCode: true,
+        statusMessage: _snapshot.locale == DictationLocale.neNP
+            ? 'नेपालीमा बोल्नुहोस्...'
+            : 'Listening (${_snapshot.locale.displayName})...',
+      ),
+    );
+
+    await engine.startListening(
+      locale: _snapshot.locale,
+      onSoundLevel: (level) {
+        if (_disposed || !_snapshot.isActive) {
+          return;
+        }
+        _updateSnapshot(_snapshot.copyWith(soundLevel: level));
+      },
+      onResult: (event) {
+        if (_disposed) {
+          return;
+        }
+        final cleanSegment = normalizeTranscript(event.transcript);
+        if (cleanSegment.isEmpty) {
+          return;
+        }
+        final merged = mergeDraftAndTranscript(_draftPrefix, cleanSegment);
+        onTranscriptApplied(merged, event.isFinal);
+
+        _updateSnapshot(
+          _snapshot.copyWith(
+            status: event.isFinal
+                ? DictationStatus.completed
+                : DictationStatus.listening,
+            liveTranscript: cleanSegment,
+            soundLevel: event.isFinal ? 0.0 : _snapshot.soundLevel,
+            clearErrorCode: true,
+            statusMessage: event.isFinal
+                ? (_snapshot.locale == DictationLocale.neNP
+                      ? 'आवाज पाठमा रूपान्तरण भयो।'
+                      : 'Voice transcribed to prompt.')
+                : (_snapshot.locale == DictationLocale.neNP
+                      ? 'नेपालीमा सुन्दै...'
+                      : 'Listening (${_snapshot.locale.displayName})...'),
+          ),
+        );
+      },
+      onError: (code, message) {
+        if (_disposed) {
+          return;
+        }
+        _updateSnapshot(
+          _snapshot.copyWith(
+            status: DictationStatus.error,
+            soundLevel: 0.0,
+            errorCode: code,
+            statusMessage: message,
+          ),
+        );
+      },
+    );
+  }
+
+  /// Stops active listening and finalizes the dictated transcript.
+  Future<void> stopDictation() async {
+    if (!_snapshot.isActive) {
+      return;
+    }
+    _updateSnapshot(
+      _snapshot.copyWith(status: DictationStatus.processing, soundLevel: 0.0),
+    );
+    await _effectiveEngine.stopListening();
+    if (!_disposed && _snapshot.status == DictationStatus.processing) {
+      _updateSnapshot(
+        _snapshot.copyWith(
+          status: _snapshot.liveTranscript.isNotEmpty
+              ? DictationStatus.completed
+              : DictationStatus.idle,
+          soundLevel: 0.0,
+          statusMessage: _snapshot.liveTranscript.isNotEmpty
+              ? 'Voice transcribed to prompt.'
+              : null,
+          clearStatusMessage: _snapshot.liveTranscript.isEmpty,
+        ),
+      );
+    }
+  }
+
+  /// Cancels active listening and discards uncommitted speech state.
+  Future<void> cancelDictation() async {
+    await _effectiveEngine.cancelListening();
+    if (_disposed) {
+      return;
+    }
+    _updateSnapshot(
+      _snapshot.copyWith(
+        status: DictationStatus.idle,
+        liveTranscript: '',
+        soundLevel: 0.0,
+        clearStatusMessage: true,
+        clearErrorCode: true,
+      ),
+    );
+  }
+
+  /// Resets completed/error banner back to idle.
+  void resetToIdle() {
+    _updateSnapshot(
+      _snapshot.copyWith(
+        status: DictationStatus.idle,
+        soundLevel: 0.0,
+        clearStatusMessage: true,
+        clearErrorCode: true,
+      ),
+    );
+  }
+
+  /// Cleans collapsed whitespace and stray control characters from STT output.
+  static String normalizeTranscript(String raw) {
+    return raw
+        .replaceAll(RegExp(r'[\u200B-\u200D\uFEFF]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  /// Appends [transcript] cleanly onto [existingDraft] without duplicating spacing.
+  static String mergeDraftAndTranscript(
+    String existingDraft,
+    String transcript,
+  ) {
+    final cleanDraft = existingDraft.trim();
+    final cleanTranscript = normalizeTranscript(transcript);
+    if (cleanDraft.isEmpty) {
+      return cleanTranscript;
+    }
+    if (cleanTranscript.isEmpty) {
+      return cleanDraft;
+    }
+    return '$cleanDraft $cleanTranscript';
+  }
+
+  /// Derives a bounded `ChatSession.title` (1..200 chars) matching `firestore.rules`.
+  static String buildSessionTitle(String content) {
+    final clean = normalizeTranscript(content);
+    if (clean.isEmpty) {
+      return 'Voice Legal Inquiry';
+    }
+    if (clean.length <= 80) {
+      return clean;
+    }
+    return '${clean.substring(0, 77)}...';
+  }
+
+  String? _resolveFirestoreUid() {
+    final uid = _liveAuth?.currentUser?.uid;
+    if (uid == null || uid.isEmpty) {
+      return null;
+    }
+    return _sanitizeFirestoreId(uid);
+  }
+
+  static String _sanitizeFirestoreId(String raw) {
+    final sanitized = raw.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
+    if (sanitized.isEmpty) {
+      return 'wakil_id';
+    }
+    if (sanitized.length > 128) {
+      return sanitized.substring(0, 128);
+    }
+    return sanitized;
+  }
+
+  void _updateSnapshot(DictationSnapshot next) {
+    _snapshot = next;
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    unawaited(_primaryEngine.dispose());
+    unawaited(_fallbackEngine.dispose());
+    super.dispose();
   }
 }
