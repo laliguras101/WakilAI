@@ -16,12 +16,21 @@ _NAMESPACE_WAKIL_CHUNK = uuid.UUID("6d8a2a4c-2a95-4f8f-9d54-9a91b86d1001")
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 
 # Regexes for bilingual Nepal statutory Markdown blocks (e.g. law_commission_md)
-_MD_SECTION_SPLIT_RE = re.compile(r"\n---\n")
+_MD_SECTION_SPLIT_RE = re.compile(
+    r"\n---+\s*\n|\n(?=##\s+(?:Section\s+cont\b|[^\n]*\(Continued\)|[^\n]+:\s*Continued\b|[^\n]+\n+(?:-\s*@[a-zA-Z0-9_]+\s*:|(?:Section|Article|Rule|Schedule|Preamble|दफा|धारा|नियम|अनुसूची|प्रस्तावना)\b)))",
+    re.IGNORECASE,
+)
 _MD_HEADING_RE = re.compile(
     r"^##\s+(?:(Section|Article|Rule|Schedule|दफा|धारा|नियम|अनुसूची)\s*([०-९0-9A-Za-zक-ह]+)?\s*[:\-–—.]?\s*(.*)|(.+))$",
     re.IGNORECASE,
 )
 _MD_META_RE = re.compile(r"^-\s*@([a-zA-Z0-9_]+)\s*:\s*(.+?)\s*$")
+_MD_BOILERPLATE_LINE_RE = re.compile(
+    r"(?im)^[ \t]*\*\*(?:English Text|Nepali Text(?:\s*\(Primary\))?|(?:English|Nepali) Translation[^*]*):\*\*[ \t]*$"
+)
+_DUP_PREAMBLE_RE = re.compile(r"(?i)\bPreamble\s+Preamble\b")
+_ZERO_SECTION_RE = re.compile(r"^(?:(?:Section|Article|Rule|दफा|धारा|नियम)\s*)?0$", re.IGNORECASE)
+_META_EMPTY_SENTINELS = frozenset({"N/A", "लागु हुँदैन", "None", "कुनै छैन"})
 
 # Regexes for English & Nepali statutory hierarchy
 _EN_PART_RE = re.compile(r"^(?:#+\s*)?(Part[\s\-–—]*[0-9A-Za-z]+(?:\s*[:\-–—]?\s*.*)?)$", re.IGNORECASE)
@@ -87,6 +96,8 @@ def build_citation_label(
         else:
             abbrev = "Sec."
         return f"{base}, {abbrev} {norm_sec}"
+    if unit_kind and unit_kind.lower() == "preamble":
+        return f"{base}, Preamble"
     if chapter:
         return f"{base}, {chapter[:50]}"
     if page_start:
@@ -193,36 +204,71 @@ def _split_markdown_metadata_blocks(
         if not meta and heading_line is None:
             continue
 
-        # Clean empty translation markers if body has no actual text under them
+        # Clean boilerplate text/translation marker lines & duplicate Preamble headings
         body_text = "\n".join(body_lines).strip()
-        body_text = re.sub(r"\n*\*\*(?:English|Nepali) Translation[^*]*:\*\*\s*$", "", body_text).strip()
+        body_text = _MD_BOILERPLATE_LINE_RE.sub("", body_text).strip()
+        body_text = _DUP_PREAMBLE_RE.sub("Preamble", body_text)
         body_text = clean_extracted_text(body_text, is_markdown=True)
         if not body_text:
             continue
 
-        sec_raw = meta.get("section") or meta.get("section_ne") or ""
-        sec_num_match = re.search(r"([०-९0-9]+(?:[A-Za-zक-ह]?))", sec_raw)
-        sec_num = normalize_devanagari_digits(sec_num_match.group(1)) if sec_num_match else None
+        sec_raw = _DUP_PREAMBLE_RE.sub("Preamble", meta.get("section") or meta.get("section_ne") or "").strip()
+        sec_ne_raw = meta.get("section_ne") or ""
+        norm_sec_raw = normalize_devanagari_digits(sec_raw) or ""
+        norm_sec_ne = normalize_devanagari_digits(sec_ne_raw) or ""
+        is_preamble = (
+            bool(_ZERO_SECTION_RE.fullmatch(norm_sec_raw))
+            or bool(_ZERO_SECTION_RE.fullmatch(norm_sec_ne))
+            or "preamble" in sec_raw.lower()
+            or "प्रस्तावना" in sec_raw
+        )
+
+        if is_preamble:
+            sec_num = None
+            unit_kind = "Preamble"
+        else:
+            sec_num_match = re.search(r"([०-९0-9]+(?:[A-Za-zक-ह]?))", sec_raw)
+            sec_num = normalize_devanagari_digits(sec_num_match.group(1)) if sec_num_match else None
+            unit_kind = "Article" if "constitution" in default_act_name.lower() else (
+                "Section" if "section" in sec_raw.lower() or not sec_raw else sec_raw
+            )
 
         sec_title = meta.get("title") or meta.get("title_ne")
+        if sec_title:
+            sec_title = _DUP_PREAMBLE_RE.sub("Preamble", sec_title).strip()
         if not sec_title and heading_line:
             hm = _MD_HEADING_RE.match(heading_line)
             if hm:
                 sec_title = (hm.group(3) or hm.group(4) or "").strip() or None
+        if is_preamble and not sec_title:
+            sec_title = "Preamble"
 
-        unit_kind = "Article" if "constitution" in default_act_name.lower() else (
-            "Section" if "section" in sec_raw.lower() or not sec_raw else sec_raw
-        )
-
-        # Build clean, self-contained chunk text with heading
-        header_label = heading_line.lstrip("# ").strip() if heading_line else (
-            f"{sec_raw}: {sec_title}" if sec_raw and sec_title else (sec_title or default_act_name)
+        # Build clean, self-contained chunk text with normalized heading
+        clean_heading = heading_line.lstrip("# ").strip() if heading_line else ""
+        if clean_heading:
+            clean_heading = _DUP_PREAMBLE_RE.sub("Preamble", clean_heading)
+            if is_preamble:
+                clean_heading = re.sub(
+                    r"^(?:(?:Section|Article|Rule|दफा|धारा|नियम)\s*[०0]\s*[:\-–—]?\s*)",
+                    "Preamble: ",
+                    clean_heading,
+                    flags=re.IGNORECASE,
+                )
+        header_label = clean_heading or (
+            f"Preamble: {sec_title}" if is_preamble and sec_title and sec_title.lower() != "preamble" else (
+                "Preamble" if is_preamble else (
+                    f"{sec_raw}: {sec_title}" if sec_raw and sec_title else (sec_title or default_act_name)
+                )
+            )
         )
         full_section_text = f"{header_label}\n{body_text}" if header_label and header_label not in body_text[:120] else body_text
 
+        part_val = meta.get("part") if meta.get("part") not in _META_EMPTY_SENTINELS else None
+        part_ne_val = meta.get("part_ne") if meta.get("part_ne") not in _META_EMPTY_SENTINELS else None
+
         extra: dict[str, Any] = {}
         for k in ("act_ne", "section_ne", "title_ne", "part", "part_ne", "legal_domains", "keywords", "keywords_ne"):
-            if k in meta and meta[k] not in {"N/A", "लागु हुँदैन", "None", "कुनै छैन"}:
+            if k in meta and meta[k] not in _META_EMPTY_SENTINELS:
                 extra[k] = meta[k]
 
         sections.append(
@@ -231,8 +277,8 @@ def _split_markdown_metadata_blocks(
                 section_num=sec_num,
                 section_title=sec_title,
                 unit_kind=unit_kind,
-                chapter=meta.get("part") or meta.get("part_ne"),
-                part=meta.get("part"),
+                chapter=part_val or part_ne_val,
+                part=part_val,
                 page_start=1,
                 page_end=doc.page_count or 1,
                 extra_meta=extra,
