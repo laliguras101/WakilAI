@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -33,20 +34,63 @@ from app.ingestion.nepal_sources import (
     infer_category_from_path_or_name,
 )
 
-# Corrupt Devanagari / broken PDF CMap patterns observed across legacy Nepal Law Commission PDFs.
+# Corrupt Devanagari / broken PDF CMap / Preeti artifact patterns observed across legacy Nepal Law Commission PDFs.
 _CORRUPT_NEPALI_RE = re.compile(
-    r"धमधि|संशोिन|गने\s+ऐन|िुनेछ|नपे\s*ाल|िामी|प्रस्िा|पररच्छेद|व्र्त्ति|सम्भनु|ददएको|धियम|बिाएको"
-    r"|अमधकार|ननयमावली|अनसु\s*न्धान|ाे|ाै"
+    r"धमधि|संशोिन|गने\s+(?:ऐन|ननयमािली|ननयमावली|नियमावली)|िुनेछ|नपे\s*ाल|िामी|प्रस्िा|पररच्छेद|व्र्त्ति|सम्भनु|ददएक[ोाी]?|धियम|बिाएको"
+    r"|अमधकार|अनिकार|ननयमा[वि]ली|नमनत|प्रारम्ि|गररएको|किधव्य|यवषय|सवधसामान्य|मिकूल|खबरर्दारी|सयकनेछ|प्रस्र्|सैननक|नसनिल|एनिएशन"
+    r"|अनसु\s*न्धान|ाे|ाै"
     r"|[^\s\u094D]\s+[\u093E-\u094C\u0902]"
     r"|([\u0905-\u0939])\1{3,}"
+    r"|[\u0900-\u097F]\s+M(?:\s+[\u0900-\u097F(\[०-९0-9]|$)"
+    r"|[\u0900-\u097F]\s+=\s+[\u0900-\u097F]"
+    r"|[\u0900-\u097F]¥(?!य)[\u0900-\u097F]"
 )
 
-# Foreign scripts, intra-word ASCII glued to Devanagari, or English filler words injected into Nepali sentences.
+# Foreign scripts, intra-word ASCII/Latin-1 glued to Devanagari, standalone Latin artifacts, or English filler words injected into Nepali sentences.
 _CROSS_SCRIPT_LEAK_RE = re.compile(
-    r"[\u0400-\u04FF\u0980-\u0DFF\u3040-\u30FF]"
-    r"|[\u0900-\u0963\u0966-\u097F][A-Za-z]{1,12}"
-    r"|[A-Za-z]{1,12}[\u0900-\u0963\u0966-\u097F]"
+    r"[\u0100-\u024F\u0370-\u03FF\u0400-\u04FF\u0530-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF"
+    r"\u0980-\u0DFF\u0E00-\u0EFF\u0F00-\u0FFF\u1000-\u137F\u1780-\u17FF\u1E00-\u1EFF"
+    r"\u1100-\u11FF\u3040-\u318F\u4E00-\u9FFF\uAC00-\uD7AF\uFB50-\uFDFF\uFE70-\uFEFF]"
+    r"|[\u0900-\u0963\u0966-\u097F][A-Za-z\u00C0-\u00FF]{1,12}"
+    r"|[A-Za-z\u00C0-\u00FF]{1,12}[\u0900-\u0963\u0966-\u097F]"
     r"|[\u0900-\u097F]\s+(?:and|or|the|of|to|in|for|with|by|from|as|on|at|is|are|be|not)\s+[\u0900-\u097F]"
+    r"|[\u0900-\u097F]\s+[A-WYZa-wyz]\s+[\u0900-\u097F]"
+)
+
+# LLM refusal, truncation, or placeholder omission chatter that must never enter the corpus.
+_LLM_TRUNCATION_RE = re.compile(
+    r"(?:\*\(Note:\s*Due to the length"
+    r"|Due to the length of the (?:Act|document|Rules?|Ordinance|Regulation)"
+    r"|omitted for brevity"
+    r"|For brevity in this response"
+    r"|\[truncated\]"
+    r"|\bThe remaining sections\s+\d+"
+    r"|follow the exact same (?:pattern|structure|format)"
+    r"|\[HS Codes\b[^\]]*\]"
+    r"|\[Schedule\s*\d*\s*details omitted[^\]]*\]"
+    r"|\[text continues as per source\]"
+    r"|\[Full text as provided in source\]"
+    r"|\[बाँकी पाठ ऐन बमोजिम\]"
+    r"|I will continue with the (?:next|remaining) sections"
+    r"|provides the first few sections as a sample"
+    r"|processed the first (?:three|four|few) sections as a sample"
+    r"|As an AI\b|I cannot transcribe|unable to transcribe)",
+    re.I,
+)
+
+# Split structured Markdown on horizontal rules OR missing-separator `## ` structured block boundaries.
+_STRUCTURED_BLOCK_SPLIT_RE = re.compile(
+    r"\n---+\s*\n|\n(?=##\s+(?:Section\s+cont\b|[^\n]*\(Continued\)|[^\n]+:\s*Continued\b|[^\n]+\n+(?:-\s*@[a-zA-Z0-9_]+\s*:)))",
+    re.I,
+)
+_CONTINUED_META_RE = re.compile(r"^-\s*@section\s*:\s*(?:Continued|cont)\b", re.M | re.I)
+_CONTINUED_HEADING_RE = re.compile(
+    r"^##\s+(?:Section\s+cont\b|[^\n]*:\s*Continued\s*$|[^\n]*\(Continued\))",
+    re.I | re.M,
+)
+_CHAPTER_HEADER_ONLY_RE = re.compile(
+    r"^(?:##\s*)?(?:Part|Chapter|परिच्छेद|भाग)\b",
+    re.I,
 )
 
 _PRIORITY_DIRS = (
@@ -65,16 +109,18 @@ _GEMINI_SYSTEM_PROMPT = """You are an expert Nepalese statutory document convert
 Read the attached rendered PDF page images visually and transcribe EVERY statutory provision verbatim into WakilAI structured Markdown.
 
 STRICT ACCURACY & SCHEMA RULES:
-1. Output ONLY raw Markdown blocks matching the schema below. No intro/outro chatter or code fences (```).
-2. Emit ONE SEPARATE block (separated by a line containing only `---`) for EACH Preamble and EACH numbered Section, Article, Rule, or Schedule. NEVER merge multiple numbered sections (e.g., 7, 8, 9...) into a single block.
-3. Transcribe ALL statutory text verbatim in clean UTF-8 Devanagari (`U+0900..U+097F`) or clean English. Include the Act title, Gazette date, amending Acts list, Preamble, and EVERY sub-section `(1)`, `(2)`, `(क)`, `(ख)`, proviso (`तर`), and explanation (`स्पष्टीकरण`).
-4. CRITICAL SCRIPT INTEGRITY: NEVER output Cyrillic (`а`, `л`), Gujarati (`સ`, `ો`), Gurmukhi (`ਾ`), Japanese Kana (`ゅ`), English filler words (`and`, `or`, `the`) inside Nepali sentences (use `र`, `वा`), or mixed Latin letters inside Nepali words (never `चलाun`, `नлаग्ने`, `आपूm` — write pure Devanagari `आफू`/`आफूसँग`). Every Nepali word MUST be pure Unicode Devanagari.
-5. Preserve EVERY Bikram Sambat date (e.g., २०६७।१०।६, २०२६।५।१९), Act number (e.g., २०२६ सालको ऐन नं. १७), and section number accurately. Cross-check digits/dates against the supplied PDF reference text, while reading Devanagari spelling visually from the page images.
+1. Output ONLY raw Markdown blocks matching the schema below. No intro/outro chatter, notes, summaries, or code fences (```).
+2. Emit ONE SEPARATE block (separated by a line containing only `---`) for EACH Preamble and EACH numbered Section, Article, Rule, or Schedule. NEVER merge multiple numbered sections (e.g., 7, 8, 9...) into a single block, and NEVER omit `---` between blocks.
+3. Transcribe ALL statutory text verbatim in clean UTF-8 Devanagari (`U+0900..U+097F`) or clean English.
+   - PAGE 1 HEADER MANDATE: On page 1, ALWAYS transcribe the full top-of-page header block BEFORE `प्रस्तावना`/`Preamble` inside the `Preamble` block — including the Act/Rule title, Act number (`... सालको ऐन नं. ...`), Royal Seal / Authentication & Nepal Gazette publication dates (`लालमोहर र प्रकाशन मिति`, `प्रमाणीकरण र प्रकाशन मिति`), and EVERY listed amending Act (`संशोधन गर्ने ऐन` with BS dates). NEVER skip straight to `प्रस्तावना` text!
+   - FULL COVERAGE MANDATE: Transcribe EVERY sub-section `(1)`, `(2)`, `(क)`, `(ख)`, proviso (`तर`), explanation (`स्पष्टीकरण`), and EVERY Schedule (`अनुसूची` / `Schedule`) table, province, district, row, and item verbatim across ALL pages in the batch (e.g., all Provinces 1–7 in Constitution Schedule-4, all tariff/fee rows). NEVER truncate, summarize, or emit `[omitted]` / `*(Note: Due to the length...)`.
+4. CRITICAL SCRIPT INTEGRITY: NEVER output Cyrillic (`а`, `л`), Greek (`ι`, `δ`, `β`), Arabic (`پ`, `ا`), Hebrew (`ט`), Armenian (`ե`, `լ`), Thai (`ต`, `า`), Tibetan (`ྈ`), Korean Hangul (`리`, `의`), Gujarati/Gurmukhi/Indic (`સ`, `ਾ`), Japanese Kana (`ゅ`), Latin Extended (`ọ`), English filler words (`and`, `or`, `the`) inside Nepali sentences (use `र`, `वा`), or mixed Latin letters inside Nepali words (never `चलाun`, `नлаग्ने`, `आपूm` — write pure Devanagari `आफू`/`आफूसँग`). Every Nepali word MUST be pure Unicode Devanagari.
+5. Preserve EVERY Bikram Sambat date (e.g., २०६७।१०।६, २०२६।५।१९), Act number (e.g., २०२६ सालको ऐन नं. १७), and section/article number accurately. Cross-check digits/dates against the supplied PDF reference text, while reading Devanagari spelling visually from the page images.
 6. Omit watermarks (`www.lawcommission.gov.np`, diagonal `नेपाल कानून आयोग`) and bare page numbers.
 7. Include ONLY the language(s) actually printed in the images. Do NOT invent translations or `{TODO: ...}`.
-8. If a section starts mid-sentence at the top of page 1 of this image batch (continuation from the prior page), open that fragment with `## Section cont: Continued` and `- @section: Continued` so nothing is lost.
+8. If a section or Schedule starts mid-sentence/mid-table at the top of page 1 of this image batch (continuation from the prior page), open that fragment with `## Section cont: Continued` and `- @section: Continued` so nothing is lost.
 
-BLOCK SCHEMA (every block MUST include `- @section:`):
+BLOCK SCHEMA (every block MUST include `- @section:` and body text):
 ## Section <number or Preamble>: <short title>
 
 - @act: <Official Act/Rule/Order Name in English>
@@ -116,16 +162,31 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 
 def normalize_devanagari_text(text: str) -> str:
-    """Fix decomposed Devanagari vowel pairs (`ाे` -> `ो`, `ाै` -> `ौ`) and strip Wingdings PUA glyphs."""
+    """Fix decomposed Devanagari vowel pairs (`ाे` -> `ो`, `ाै` -> `ौ`), repair Preeti `¥य` -> `र्‍य`, and strip PUA glyphs."""
     cleaned = re.sub(r"[\uf000-\uf0ff]", "", text)
+    cleaned = cleaned.replace("¥य", "\u0930\u094D\u200D\u092F")
     return cleaned.replace("\u093E\u0947", "\u094B").replace("\u093E\u0948", "\u094C")
 
 
+def _has_foreign_script_char(line: str) -> bool:
+    """Return True if `line` contains any non-ASCII letter or non-spacing mark outside Devanagari and Latin-1."""
+    for ch in line:
+        cp = ord(ch)
+        if cp < 128 or (0x0900 <= cp <= 0x097F):
+            continue
+        if 0x00C0 <= cp <= 0x00FF and ch not in {"×", "÷"}:
+            continue
+        cat = unicodedata.category(ch)
+        if cat.startswith("L") or cat == "Mn":
+            return True
+    return False
+
+
 def find_script_leaks(text: str) -> list[str]:
-    """Return any lines containing cross-script homoglyphs or Latin letters glued to Devanagari."""
+    """Return any lines containing cross-script homoglyphs, foreign letters/marks, or Latin glued to Devanagari."""
     leaks: list[str] = []
     for ln in text.splitlines():
-        if _CROSS_SCRIPT_LEAK_RE.search(ln):
+        if _CROSS_SCRIPT_LEAK_RE.search(ln) or _has_foreign_script_char(ln):
             leaks.append(ln.strip()[:160])
     return leaks
 
@@ -135,14 +196,39 @@ def is_corrupt_nepali_text(text: str) -> bool:
     if PreetiConverter.is_preeti_text(text[:8000]):
         return True
     if _CORRUPT_NEPALI_RE.search(text):
-        # Allow a single isolated token only if not paired; >=2 triggers re-OCR
-        if len(_CORRUPT_NEPALI_RE.findall(text)) >= 2:
-            return True
+        return True
     return bool(find_script_leaks(text))
 
 
+def _split_structured_blocks(text: str) -> list[str]:
+    """Split structured statutory Markdown into block strings on `---` or missing-separator `## ` headers."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return [b.strip() for b in _STRUCTURED_BLOCK_SPLIT_RE.split(normalized) if b.strip()]
+
+
+def _extract_block_parts(block: str) -> tuple[str, dict[str, str], str]:
+    """Return `(heading_line, metadata_dict, body_text)` for a structured Markdown block."""
+    lines = block.splitlines()
+    heading = ""
+    meta: dict[str, str] = {}
+    body_lines: list[str] = []
+    for idx, ln in enumerate(lines):
+        s = ln.strip()
+        if idx == 0 and s.startswith("## "):
+            heading = s
+            continue
+        m_meta = re.match(r"^-\s*@([a-zA-Z0-9_]+)\s*:\s*(.*)$", s)
+        if m_meta:
+            meta[m_meta.group(1).lower()] = m_meta.group(2).strip()
+            continue
+        if re.match(r"^\*\*(?:English Text|Nepali Text(?:\s*\(Primary\))?|(?:English|Nepali) Translation[^*]*):\*\*$", s, re.I):
+            continue
+        body_lines.append(ln)
+    return heading, meta, "\n".join(body_lines).strip()
+
+
 def _clean_existing_structured_md(raw_text: str, stem: str) -> str:
-    """Fix converter metadata glitches (`@act: np`, `{TODO: ...}`, watermarks) without altering statutory wording."""
+    """Fix converter metadata glitches (`@act: np`, `{TODO: ...}`, watermarks, missing `---`) without altering wording."""
     cleaned = raw_text.replace("\r\n", "\n").replace("\r", "\n")
     cleaned = re.sub(r"(?m)^#\s+np\s*\n\s*\d+\s*\n+", "# ", cleaned)
     cleaned = re.sub(
@@ -167,24 +253,33 @@ def _clean_existing_structured_md(raw_text: str, stem: str) -> str:
 
     out_lines: list[str] = []
     for line in cleaned.splitlines():
-        if line.strip().lower() in {"www.lawcommission.gov.np", "http://www.lawcommission.gov.np"}:
+        s = line.strip()
+        if s.lower() in {"www.lawcommission.gov.np", "http://www.lawcommission.gov.np"}:
             continue
+        if "www.lawcommission.gov.np" in s.lower() and not s.startswith("- @"):
+            line = re.sub(r"\s*https?://www\.lawcommission\.gov\.np\s*|\s*www\.lawcommission\.gov\.np\s*", " ", line, flags=re.I).strip()
+            if not line:
+                continue
         out_lines.append(line.rstrip())
     res = normalize_devanagari_text("\n".join(out_lines))
-    res = re.sub(r"\n{3,}", "\n\n", res).strip() + "\n"
-    if "- @section:" not in res and "- @act:" in res:
+    res = re.sub(r"\n{3,}", "\n\n", res).strip()
+    if "- @section:" in res:
+        blocks = _split_structured_blocks(res)
+        res = "\n\n---\n\n".join(blocks)
+    elif "- @act:" in res:
         res = res.replace("- @act:", f"- @section: {stem}\n- @act:", 1)
-    return res
+    return res.strip() + "\n"
 
 
 def _structure_constitution_en(raw_text: str) -> str:
     """Convert raw `Constitution-of-Nepal.md` into clean Article-level WakilAI Markdown blocks."""
-    cleaned = clean_extracted_text(raw_text, is_markdown=False)
+    cleaned = clean_extracted_text(normalize_devanagari_text(raw_text), is_markdown=False)
     lines = cleaned.splitlines()
     blocks: list[str] = []
     current_part = "Preliminary"
     preamble_lines: list[str] = []
     in_preamble = False
+    in_schedules = False
     current_art_num: Optional[str] = None
     current_art_title: Optional[str] = None
     current_art_lines: list[str] = []
@@ -193,19 +288,41 @@ def _structure_constitution_en(raw_text: str) -> str:
         if current_art_num is not None and current_art_lines:
             body = "\n".join(current_art_lines).strip()
             title = current_art_title or f"Article {current_art_num}"
+            is_sched = current_art_num.lower().startswith("schedule")
+            heading = f"## {current_art_num}" if is_sched else f"## Article {current_art_num}: {title}"
+            sec_val = current_art_num if is_sched else f"Article {current_art_num}"
+            sec_ne_val = f"अनुसूची-{current_art_num.split('-')[-1]}" if is_sched else f"धारा {current_art_num}"
             blocks.append(
-                f"## Article {current_art_num}: {title}\n\n"
+                f"{heading}\n\n"
                 "- @act: Constitution of Nepal 2072 (2015)\n"
                 "- @act_ne: नेपालको संविधान, २०७२\n"
-                f"- @section: Article {current_art_num}\n"
-                f"- @section_ne: धारा {current_art_num}\n"
+                f"- @section: {sec_val}\n"
+                f"- @section_ne: {sec_ne_val}\n"
                 f"- @title: {title}\n"
                 f"- @part: {current_part}\n"
                 "- @source_language: en\n\n"
                 f"{body}\n"
             )
 
-    art_re = re.compile(r"^\*\*([0-9]{1,3})\.\s+([^:]+):\s*(.*)$")
+    def flush_preamble() -> None:
+        nonlocal in_preamble, preamble_lines
+        if in_preamble and preamble_lines:
+            blocks.append(
+                "## Preamble: Constitution of Nepal\n\n"
+                "- @act: Constitution of Nepal 2072 (2015)\n"
+                "- @act_ne: नेपालको संविधान, २०७२\n"
+                "- @section: Preamble\n"
+                "- @section_ne: प्रस्तावना\n"
+                "- @title: Preamble\n"
+                "- @part: Preamble\n"
+                "- @source_language: en\n\n"
+                + "\n".join(preamble_lines).strip()
+                + "\n"
+            )
+        in_preamble = False
+        preamble_lines = []
+
+    art_re = re.compile(r"^\*\*([1-9][0-9]{0,2})\.\s+([A-Z].+)$")
     part_re = re.compile(r"^(?:##\s*)?(Part[-\s]*[0-9]+.*)$", re.IGNORECASE)
     sched_re = re.compile(r"^(?:##\s*)?(Schedule[-\s]*[0-9]+)$", re.IGNORECASE)
 
@@ -221,6 +338,7 @@ def _structure_constitution_en(raw_text: str) -> str:
             continue
         pm = part_re.match(line)
         if pm and len(line) < 90 and not line.endswith("."):
+            flush_preamble()
             flush_article()
             current_art_num = None
             current_art_lines = []
@@ -230,38 +348,58 @@ def _structure_constitution_en(raw_text: str) -> str:
                 i += 1
             else:
                 current_part = pm.group(1).lstrip("# ").strip()
-            in_preamble = False
             continue
         sm = sched_re.match(line)
-        if sm and current_art_num is not None:
+        if sm and (current_art_num is not None or in_schedules):
             flush_article()
-            current_art_num = sm.group(1)
-            current_art_title = sm.group(1)
+            in_schedules = True
+            current_part = "Schedules"
+            current_art_num = sm.group(1).strip()
+            current_art_title = current_art_num
             current_art_lines = [line.lstrip("# ").strip()]
             continue
 
-        am = art_re.match(line)
+        am = (
+            art_re.match(line)
+            if (not in_preamble and not in_schedules and not re.search(r"Amendment\),\s*\d{4}", line, re.I))
+            else None
+        )
         if am:
-            if in_preamble and preamble_lines:
-                blocks.append(
-                    "## Preamble: Constitution of Nepal\n\n"
-                    "- @act: Constitution of Nepal 2072 (2015)\n"
-                    "- @act_ne: नेपालको संविधान, २०७२\n"
-                    "- @section: Preamble\n"
-                    "- @section_ne: प्रस्तावना\n"
-                    "- @title: Preamble\n"
-                    "- @part: Preamble\n"
-                    "- @source_language: en\n\n"
-                    + "\n".join(preamble_lines).strip()
-                    + "\n"
-                )
-                in_preamble = False
-                preamble_lines = []
+            flush_preamble()
             flush_article()
             current_art_num = am.group(1).strip()
-            current_art_title = am.group(2).strip()
-            rest = am.group(3).rstrip("*").strip()
-            current_art_lines = [f"{current_art_num}. {current_art_title}: {rest}".strip()]
+            raw_rest = am.group(2).rstrip("*").strip()
+            colon_idx = raw_rest.find(":")
+            paren_idx = raw_rest.find("(1)")
+            if colon_idx != -1 and (paren_idx == -1 or colon_idx < paren_idx):
+                current_art_title = raw_rest[:colon_idx].strip()
+                body_rest = raw_rest[colon_idx + 1 :].strip()
+                current_art_lines = [f"{current_art_num}. {current_art_title}: {body_rest}".strip()]
+            elif paren_idx != -1:
+                current_art_title = raw_rest[:paren_idx].strip()
+                body_rest = raw_rest[paren_idx:].strip()
+                current_art_lines = [f"{current_art_num}. {current_art_title}: {body_rest}".strip()]
+            else:
+                # Handle bolded Article titles wrapped before `:` onto the following line (e.g. Articles 96, 129, 242/245).
+                next_l = lines[i].strip().rstrip("*") if i < len(lines) else ""
+                c_next = next_l.find(":")
+                p_next = next_l.find("(1)")
+                if (
+                    next_l
+                    and c_next != -1
+                    and (p_next == -1 or c_next < p_next)
+                    and not art_re.match(lines[i].strip())
+                    and not part_re.match(next_l)
+                    and not sched_re.match(next_l)
+                ):
+                    cont_title = next_l[:c_next].strip()
+                    body_rest = next_l[c_next + 1 :].strip()
+                    current_art_title = f"{raw_rest} {cont_title}".strip()
+                    current_art_lines = [f"{current_art_num}. {current_art_title}: {body_rest}".strip()]
+                    i += 1
+                else:
+                    current_art_title = raw_rest
+                    current_art_lines = [f"{current_art_num}. {raw_rest}".strip()]
             continue
 
         clean_line = line.replace("## ", "") if line.startswith("## Schedule-") else line
@@ -271,21 +409,62 @@ def _structure_constitution_en(raw_text: str) -> str:
         elif current_art_num is not None:
             current_art_lines.append(clean_line)
 
+    flush_preamble()
     flush_article()
     return "\n---\n\n".join(blocks).strip() + "\n"
 
 
-def validate_markdown(md_text: str, rel_path: str) -> tuple[bool, int, str]:
-    """Verify generated/cleaned Markdown parses cleanly into WakilAI chunks without corruption or script leaks."""
+def validate_markdown(md_text: str, rel_path: str, *, page_count: Optional[int] = None) -> tuple[bool, int, str]:
+    """Verify generated/cleaned Markdown parses cleanly into WakilAI chunks without corruption, truncation, or script leaks."""
     if not md_text or len(md_text.strip()) < 150:
         return False, 0, "too_short"
     if PreetiConverter.is_preeti_text(md_text[:8000]):
         return False, 0, "preeti_text"
-    if len(_CORRUPT_NEPALI_RE.findall(md_text)) >= 2:
+    if _CORRUPT_NEPALI_RE.search(md_text):
         return False, 0, "corrupt_nepali_text"
     leaks = find_script_leaks(md_text)
     if leaks:
         return False, 0, f"script_leak:{leaks[0][:80]}"
+    m_trunc = _LLM_TRUNCATION_RE.search(md_text)
+    if m_trunc:
+        return False, 0, f"llm_truncation:{m_trunc.group(0)[:60]}"
+    if _CONTINUED_META_RE.search(md_text) or _CONTINUED_HEADING_RE.search(md_text):
+        return False, 0, "unmerged_continued_block"
+
+    body_chars = 0
+    if "- @section:" in md_text:
+        blocks = _split_structured_blocks(md_text)
+        seen_body_keys: set[tuple[str, str]] = set()
+        dup_head_sec_count = 0
+        seen_head_sec: set[tuple[str, str]] = set()
+        for blk in blocks:
+            head, meta, body_txt = _extract_block_parts(blk)
+            sec_val = meta.get("section", "")
+            if not body_txt:
+                is_chap = _CHAPTER_HEADER_ONLY_RE.match(head) or _CHAPTER_HEADER_ONLY_RE.match(sec_val)
+                if not is_chap:
+                    return False, 0, f"empty_section:{(head or sec_val)[:60]}"
+                continue
+            body_chars += len(body_txt)
+            norm_body = re.sub(r"\s+", " ", body_txt)
+            if len(norm_body) >= 60 and head:
+                b_key = (head.lower(), norm_body)
+                if b_key in seen_body_keys:
+                    return False, 0, f"duplicate_block:{head[:60]}"
+                seen_body_keys.add(b_key)
+            if head and sec_val:
+                hs_key = (head.lower(), sec_val.lower())
+                if hs_key in seen_head_sec:
+                    dup_head_sec_count += 1
+                    if dup_head_sec_count >= 3:
+                        return False, 0, f"duplicate_blocks:{dup_head_sec_count}"
+                seen_head_sec.add(hs_key)
+    else:
+        body_chars = len(md_text.strip())
+
+    if page_count is not None and page_count >= 5 and (body_chars / page_count) < 220:
+        return False, 0, f"low_density:{body_chars}/{page_count}p"
+
     try:
         fp = Path(rel_path)
         doc = extract_bytes(md_text.encode("utf-8"), fp.name)
@@ -433,8 +612,46 @@ class _KeyPool:
             )
             for k in keys
         }
+        self._slow_clients: dict[str, genai.Client] = {
+            k: genai.Client(
+                api_key=k,
+                http_options=types.HttpOptions(timeout=55000, retry_options=types.HttpRetryOptions(attempts=1)),
+            )
+            for k in keys
+        }
+
+    def is_ready_now(self, model: str) -> bool:
+        with self._lock:
+            now = time.monotonic()
+            if self._model_backoff_until.get(model, 0.0) > now:
+                return False
+            return any(
+                k not in self._dead_keys
+                and (k, model) not in self._dead_pairs
+                and self._cooldown_until.get((k, model), 0.0) <= now
+                for k in self._keys
+            )
+
+    def wait_until_any_ready(self, models: list[str]) -> bool:
+        """Sleep until at least one model has a ready key, or return False if all pairs are dead."""
+        with self._lock:
+            now = time.monotonic()
+            waits: list[float] = []
+            for model in models:
+                alive = [k for k in self._keys if k not in self._dead_keys and (k, model) not in self._dead_pairs]
+                if not alive:
+                    continue
+                soonest_k = min(self._cooldown_until.get((k, model), now) for k in alive)
+                m_wait = self._model_backoff_until.get(model, now)
+                waits.append(max(0.5, max(soonest_k, m_wait) - now))
+            if not waits:
+                return False
+            sleep_s = min(30.0, min(waits))
+        time.sleep(sleep_s)
+        return True
 
     def acquire(self, model: str) -> tuple[str, genai.Client]:
+        pool = self._slow_clients if "gemma" in model.lower() else self._clients
         while True:
             with self._lock:
                 now = time.monotonic()
@@ -452,7 +669,7 @@ class _KeyPool:
                     pair = (best_k, model)
                     self._last_used[pair] = now
                     self._cooldown_until[pair] = now + self._min_interval
-                    return best_k, self._clients[best_k]
+                    return best_k, pool[best_k]
                 soonest = min(self._cooldown_until.get((k, model), now + 2.0) for k in alive)
                 wait_s = max(0.3, min(15.0, max(soonest - now, model_wait)))
             time.sleep(wait_s)
@@ -473,8 +690,11 @@ class _KeyPool:
                 hits = self._consec_429.get(pair, 0) + 1
                 self._consec_429[pair] = hits
                 seconds = min(90.0, seconds * hits)
-                # Brief per-model stagger prevents concurrent workers stampeding shared-project AQ keys
-                self._model_backoff_until[model] = max(self._model_backoff_until.get(model, 0.0), now + 2.5)
+                # Cooldown the model stream briefly on 429 so shared-project keys let the rolling 60s window drain
+                self._model_backoff_until[model] = max(
+                    self._model_backoff_until.get(model, 0.0),
+                    now + min(45.0, 15.0 * min(hits, 3)),
+                )
             else:
                 seconds = min(90.0, seconds * err_hits)
             self._cooldown_until[pair] = max(self._cooldown_until.get(pair, 0.0), now + seconds)
@@ -527,15 +747,28 @@ def _strip_code_fences(text: str) -> str:
     return s.strip()
 
 
+def _is_slice_acceptable(text: str) -> bool:
+    """Return True if a converted slice is non-empty, uncorrupted, has no truncation chatter, and no empty sections."""
+    if len(text.strip()) <= 20 or is_corrupt_nepali_text(text) or _LLM_TRUNCATION_RE.search(text):
+        return False
+    for blk in _split_structured_blocks(text):
+        head, meta, body_txt = _extract_block_parts(blk)
+        if (head or meta.get("section")) and not body_txt:
+            sec_val = meta.get("section", "")
+            if not (_CHAPTER_HEADER_ONLY_RE.match(head) or _CHAPTER_HEADER_ONLY_RE.match(sec_val)):
+                return False
+    return True
+
+
 def _merge_converted_slices(slices_md: list[str]) -> str:
     """Join multi-slice statutory Markdown outputs cleanly, stitching any Continued block into the previous section."""
     blocks: list[str] = []
     for chunk_md in slices_md:
-        for raw_blk in re.split(r"\n---\n", chunk_md):
-            blk = raw_blk.strip()
-            if not blk or len(blk) < 20:
+        for blk in _split_structured_blocks(chunk_md):
+            if len(blk) < 20:
                 continue
-            if blocks and re.search(r"^- @section:\s*Continued\b", blk, re.M | re.I):
+            is_continued = bool(_CONTINUED_META_RE.search(blk) or _CONTINUED_HEADING_RE.match(blk))
+            if blocks and is_continued:
                 body_lines: list[str] = []
                 for ln in blk.splitlines():
                     s = ln.strip()
@@ -566,7 +799,7 @@ def _process_slice(
     cache_file = doc_cache / f"png_p{start + 1:04d}_{end:04d}.md"
     if cache_file.is_file():
         cached = normalize_devanagari_text(cache_file.read_text(encoding="utf-8"))
-        if len(cached.strip()) > 30 and not is_corrupt_nepali_text(cached):
+        if len(cached.strip()) > 30 and _is_slice_acceptable(cached):
             return start, cached, ""
 
     # pypdfium2 PdfDocument objects are NOT thread-safe across threads; open/render safely per slice
@@ -576,11 +809,17 @@ def _process_slice(
         pdf_doc.close()
         ref_hint = _extract_slice_hint(pdf_path, start, end)
 
+    p1_mandate = (
+        "PAGE 1 REQUIREMENT: Include the full top-of-page header block (Act title, `सालको ऐन नं.`, Gazette/assent dates, and amending Acts) at the top of the Preamble block before `प्रस्तावना`.\n"
+        if start == 0
+        else ""
+    )
     user_prompt = (
         f"Statute filename hint: {act_hint}\n"
         f"Rendered page images {start + 1} to {end} (of {total_pages}).\n"
         "Transcribe ALL attached page images verbatim into WakilAI structured Markdown.\n"
-        "IMPORTANT: Give EVERY numbered Section/Article/Rule/दफा/धारा/नियम its OWN `---` block.\n"
+        f"{p1_mandate}"
+        "IMPORTANT: Give EVERY numbered Section/Article/Rule/Schedule/दफा/धारा/नियम/अनुसूची its OWN `---` block, and NEVER truncate Schedules or omit rows.\n"
     )
     if ref_hint:
         user_prompt += (
@@ -596,8 +835,14 @@ def _process_slice(
     last_err = ""
     max_attempts = max(12, min(24, max(1, key_pool.active_count()) * 2))
     for _attempt in range(max_attempts):
+        ready_models = [m for m in models if key_pool.is_ready_now(m)]
+        if not ready_models:
+            if not key_pool.wait_until_any_ready(models):
+                last_err = f"All Gemini keys exhausted/disabled across models {models}."
+                break
+            ready_models = [m for m in models if key_pool.is_ready_now(m)] or list(models)
         exhausted_models = 0
-        for mdl in models:
+        for mdl in ready_models:
             key_str = ""
             try:
                 key_str, client = key_pool.acquire(mdl)
@@ -610,7 +855,7 @@ def _process_slice(
                     ),
                 )
                 candidate = normalize_devanagari_text(_strip_code_fences(resp.text or ""))
-                if len(candidate) > 20 and not is_corrupt_nepali_text(candidate):
+                if _is_slice_acceptable(candidate):
                     key_pool.mark_success(key_str, mdl)
                     converted_md = candidate
                     break
@@ -624,9 +869,14 @@ def _process_slice(
             except Exception as exc:
                 full_err = str(exc)
                 last_err = full_err[:180]
-                if any(code in full_err for code in ("400 INVALID_ARGUMENT", "401 UNAUTHENTICATED", "403 PERMISSION_DENIED")):
+                if any(code in full_err for code in ("401 UNAUTHENTICATED", "403 PERMISSION_DENIED")) or (
+                    "400 INVALID_ARGUMENT" in full_err and ("API key" in full_err or "API_KEY_INVALID" in full_err)
+                ):
                     if key_str:
                         key_pool.mark_dead(key_str)
+                elif "400 INVALID_ARGUMENT" in full_err or "404" in full_err or "NOT_FOUND" in full_err:
+                    if key_str:
+                        key_pool.mark_dead(key_str, mdl)
                 elif "429" in full_err or "RESOURCE_EXHAUSTED" in full_err:
                     if key_str:
                         if (
@@ -668,14 +918,14 @@ def _convert_single_pdf(
     slice_pool: ThreadPoolExecutor,
 ) -> dict[str, Any]:
     assert item.pdf_path is not None
+    total_pages = len(pypdf.PdfReader(str(item.pdf_path)).pages)
     out_path = out_root / item.rel_path
     if out_path.is_file():
         existing = out_path.read_text(encoding="utf-8", errors="replace")
-        ok, chunks_n, _ = validate_markdown(existing, item.rel_path)
+        ok, chunks_n, _ = validate_markdown(existing, item.rel_path, page_count=total_pages)
         if ok:
             return {"rel_path": item.rel_path, "status": "skipped_existing", "chunks": chunks_n}
 
-    total_pages = len(pypdf.PdfReader(str(item.pdf_path)).pages)
     doc_cache = cache_root / item.rel_path.replace("\\", "__").replace("/", "__")
     doc_cache.mkdir(parents=True, exist_ok=True)
     act_hint = infer_act_name_from_path(item.pdf_path)
@@ -712,7 +962,7 @@ def _convert_single_pdf(
 
     slice_outputs = [ordered[s] for s, _ in ranges]
     merged_md = _merge_converted_slices(slice_outputs)
-    ok, chunks_n, reason = validate_markdown(merged_md, item.rel_path)
+    ok, chunks_n, reason = validate_markdown(merged_md, item.rel_path, page_count=total_pages)
     if not ok:
         return {"rel_path": item.rel_path, "status": "validation_failed", "reason": reason}
 
@@ -723,6 +973,13 @@ def _convert_single_pdf(
         "pages": total_pages,
         "chunks": chunks_n,
     }
+
+
+def _is_staged_valid(out_path: Path, rel_path: str) -> bool:
+    if not out_path.is_file():
+        return False
+    ok, _, _ = validate_markdown(out_path.read_text(encoding="utf-8", errors="replace"), rel_path)
+    return ok
 
 
 def run_ocr_batch(
@@ -741,7 +998,7 @@ def run_ocr_batch(
     items = [
         it
         for it in triage_corpus(data_root)
-        if it.bucket in {"corrupt_md", "missing_pdf"} and it.pdf_path and not (out_root / it.rel_path).is_file()
+        if it.pdf_path and not _is_staged_valid(out_root / it.rel_path, it.rel_path)
     ]
     if category_filter:
         low = category_filter.lower()

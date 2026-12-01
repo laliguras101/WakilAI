@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
+import '../../services/auth_service.dart';
 import 'widgets/social_media_card.dart';
 
 /// US-04, US-05, US-06, US-07: Authentication Sign-In Screen
@@ -10,6 +11,12 @@ class LoginScreen extends StatefulWidget {
   final VoidCallback onSkipAuth;
   final bool initialRememberDevice;
   final ValueChanged<bool>? onRememberDeviceChanged;
+  final Future<String?> Function(
+    String identifier,
+    String password,
+    bool rememberDevice,
+  )? onAuthenticate;
+  final Future<String?> Function()? onGoogleAuthenticate;
 
   const LoginScreen({
     super.key,
@@ -19,6 +26,8 @@ class LoginScreen extends StatefulWidget {
     required this.onSkipAuth,
     this.initialRememberDevice = true,
     this.onRememberDeviceChanged,
+    this.onAuthenticate,
+    this.onGoogleAuthenticate,
   });
 
   @override
@@ -29,6 +38,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController _identifierController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
   bool _isPasswordVisible = false;
+  bool _isSubmitting = false;
   late bool _rememberDevice;
   String? _errorMessage;
 
@@ -46,13 +56,30 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _handleSignIn() {
+  Future<void> _handleSignIn() async {
+    if (_isSubmitting) {
+      return;
+    }
     final input = _identifierController.text.trim();
     final password = _passwordController.text;
 
     if (input.isEmpty) {
       setState(() {
         _errorMessage = 'Please enter your email or Nepali mobile number.';
+      });
+      return;
+    }
+
+    final isEmail = AuthService.isValidEmail(input);
+    final normalizedPhone = AuthService.normalizeNepaliPhone(input);
+    if (!isEmail && normalizedPhone == null) {
+      final stripped = input.replaceAll(RegExp(r'[\s\-()+]'), '');
+      final looksLikePhone =
+          stripped.isNotEmpty && RegExp(r'^\d+$').hasMatch(stripped);
+      setState(() {
+        _errorMessage = looksLikePhone
+            ? 'Please enter a valid 10-digit Nepali mobile number (starts with 98 or 97).'
+            : 'Please enter a valid email address or Nepali mobile number.';
       });
       return;
     }
@@ -71,11 +98,69 @@ class _LoginScreenState extends State<LoginScreen> {
     }
 
     widget.onRememberDeviceChanged?.call(_rememberDevice);
+    if (widget.onAuthenticate != null) {
+      setState(() {
+        _isSubmitting = true;
+      });
+      try {
+        final error = await widget.onAuthenticate!(
+          input,
+          password,
+          _rememberDevice,
+        );
+        if (!mounted) {
+          return;
+        }
+        if (error != null) {
+          setState(() {
+            _errorMessage = error;
+          });
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isSubmitting = false;
+          });
+        }
+      }
+      return;
+    }
     widget.onLoginSuccess(input);
   }
 
-  void _handleGoogleSignIn() {
+  Future<void> _handleGoogleSignIn() async {
+    if (_isSubmitting) {
+      return;
+    }
+    if (_errorMessage != null) {
+      setState(() {
+        _errorMessage = null;
+      });
+    }
     widget.onRememberDeviceChanged?.call(_rememberDevice);
+    if (widget.onGoogleAuthenticate != null) {
+      setState(() {
+        _isSubmitting = true;
+      });
+      try {
+        final error = await widget.onGoogleAuthenticate!();
+        if (!mounted) {
+          return;
+        }
+        if (error != null) {
+          setState(() {
+            _errorMessage = error;
+          });
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isSubmitting = false;
+          });
+        }
+      }
+      return;
+    }
     widget.onLoginSuccess('citizen.google@wakil.ai');
   }
 
@@ -238,6 +323,9 @@ class _LoginScreenState extends State<LoginScreen> {
                       hintText: '••••••••',
                       suffixIcon: IconButton(
                         key: const Key('password_visibility_toggle'),
+                        tooltip: _isPasswordVisible
+                            ? 'Hide password'
+                            : 'Show password',
                         icon: Icon(
                           _isPasswordVisible
                               ? Icons.visibility
@@ -363,7 +451,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         elevation: 0,
                         shape: const StadiumBorder(),
                       ),
-                      onPressed: _handleSignIn,
+                      onPressed: _isSubmitting ? null : _handleSignIn,
                       child: const Text(
                         'Sign In',
                         style: TextStyle(
