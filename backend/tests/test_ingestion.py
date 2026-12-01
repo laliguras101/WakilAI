@@ -240,3 +240,88 @@ def test_sha256_deduplication_and_pipeline_delete_cleanup(
         hybrid_retriever.search("house rent 391", filters=SearchFilter(doc_id=doc_id))
     )
     assert after_search.total_results == 0
+
+
+def test_structured_markdown_fallback_split_boilerplate_and_preamble_normalization() -> None:
+    md_bytes = (
+        "# Privatization Act, 2050\n\n"
+        "---\n\n"
+        "## दफा ०: प्रस्तावना (Preamble)\n\n"
+        "- @act: Privatization Act, 1994\n"
+        "- @act_ne: निजीकरण ऐन, २०५०\n"
+        "- @section: 0\n"
+        "- @section_ne: दफा ०\n"
+        "- @title: Preamble\n"
+        "- @part: N/A\n\n"
+        "**Nepali Text (Primary):**\n\n"
+        "प्रतिष्ठानहरूलाई निजीकरण गरी व्यवस्थित गर्न वाञ्छनीय भएकोले,\n\n"
+        "**English Translation (अंग्रेजी अनुवाद):**\n\n"
+        "Whereas, it is expedient to privatize enterprises;\n"
+        "## Section 1: Short Title and Commencement\n\n"
+        "- @act: Privatization Act, 1994\n"
+        "- @section: Section 1\n"
+        "- @section_ne: दफा १\n"
+        "- @title: Short Title and Commencement\n"
+        "- @part: General\n\n"
+        "**English Text:**\n\n"
+        "(1) This Act may be called the Privatization Act, 2050.\n"
+        "## Section 2: Definitions\n\n"
+        "- @act: Privatization Act, 1994\n"
+        "- @section: Section 2\n"
+        "- @section_ne: दफा २\n"
+        "- @title: Definitions\n"
+        "- @part: General\n\n"
+        "**English Text:**\n\n"
+        "(a) 'Committee' means the privatization committee.\n"
+    ).encode("utf-8")
+
+    extracted = extract_bytes(md_bytes, "sample_statute.md")
+    chunks = chunk_document(
+        extracted,
+        doc_id="doc-md-fixes",
+        act_name="Privatization Act, 1994",
+        category=CategoryEnum.CODES,
+    )
+
+    assert len(chunks) == 3
+    assert chunks[0].section_num is None
+    assert chunks[0].citation_label == "Privatization Act, 1994, Preamble"
+    assert "Sec. 0" not in chunks[0].citation_label
+    assert "N/A" not in chunks[0].citation_label
+    assert "**Nepali Text" not in chunks[0].text
+    assert "**English Translation" not in chunks[0].text
+    assert "दफा ०:" not in chunks[0].text
+
+    assert chunks[1].section_num == "1"
+    assert chunks[1].citation_label == "Privatization Act, 1994, Sec. 1"
+    assert "**English Text:**" not in chunks[1].text
+
+    assert chunks[2].section_num == "2"
+    assert chunks[2].citation_label == "Privatization Act, 1994, Sec. 2"
+    assert "**English Text:**" not in chunks[2].text
+
+    # Also verify `## Preamble Preamble:` + `**English Text:**` cleanup
+    dup_preamble_bytes = (
+        "# Accreditation Act, 2079\n\n"
+        "---\n\n"
+        "## Preamble Preamble: Whereas, it is expedient to accredit\n\n"
+        "- @act: Accreditation Act, 2079\n"
+        "- @section: Preamble Preamble\n"
+        "- @section_ne: दफा ०\n"
+        "- @part: General\n\n"
+        "**English Text:**\n\n"
+        "establish Nepal Accreditation Centre.\n"
+    ).encode("utf-8")
+    p_chunks = chunk_document(
+        extract_bytes(dup_preamble_bytes, "accreditation.md"),
+        doc_id="doc-preamble-dup",
+        act_name="Accreditation Act, 2079",
+        category=CategoryEnum.CODES,
+    )
+    assert len(p_chunks) == 1
+    assert p_chunks[0].section_num is None
+    assert p_chunks[0].citation_label == "Accreditation Act, 2079, Preamble"
+    assert "Preamble Preamble" not in p_chunks[0].text
+    assert "**English Text:**" not in p_chunks[0].text
+    assert "establish Nepal Accreditation Centre." in p_chunks[0].text
+
