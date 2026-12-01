@@ -1,0 +1,1004 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../../../constants/app_colors.dart';
+import '../../../models/prompt_models.dart';
+import '../../../services/prompt_backend_service.dart';
+
+/// Optional speech-to-text capture hook returning a spoken transcript string.
+typedef PromptDictationCallback = Future<String?> Function();
+
+/// US-17: Floating Prompt Bar (Swiss / Gemini Light Monochrome, Figma 29:52).
+///
+/// Supports multiline English, Nepali Devanagari, and Nepglish legal queries,
+/// live focus border highlight, detected script pill (`EN` / `नेपाली` /
+/// `Nepglish`), single-modality Mic dictation with an interactive dictation
+/// banner, dynamic Send vs 4-bar Live Voice waveform action button, and a
+/// monochrome Live Voice modal sheet.
+class FloatingPromptBar extends StatefulWidget {
+  /// Controller bound to the prompt `TextField`.
+  final TextEditingController controller;
+
+  /// Focus node bound to the prompt `TextField` and capsule border animation.
+  final FocusNode focusNode;
+
+  /// Coordinates draft persistence, script detection, dictation, and RAG send.
+  final PromptBackendService backendService;
+
+  /// Optional callback invoked after [backendService.submitPrompt] or
+  /// [backendService.submitLiveVoicePrompt] completes.
+  final VoidCallback? onSubmit;
+
+  /// Optional speech-to-text hook invoked by the dictation banner's Transcribe
+  /// action when a native recognizer is connected.
+  final PromptDictationCallback? onRequestDictation;
+
+  /// Creates a [FloatingPromptBar].
+  const FloatingPromptBar({
+    super.key,
+    required this.controller,
+    required this.focusNode,
+    required this.backendService,
+    this.onSubmit,
+    this.onRequestDictation,
+  });
+
+  @override
+  State<FloatingPromptBar> createState() => _FloatingPromptBarState();
+}
+
+class _FloatingPromptBarState extends State<FloatingPromptBar> {
+  static const List<({String label, String transcript})> _dictationSamples = [
+    (
+      label: 'English',
+      transcript: 'Explain residential tenant security deposit rights in Nepal',
+    ),
+    (
+      label: 'नेपाली',
+      transcript: 'घरबहाल धरौटी फिर्ता कानून के छ?',
+    ),
+    (
+      label: 'Nepglish',
+      transcript: 'Gharbahal dafa 391 ke ho?',
+    ),
+  ];
+
+  static const List<({String label, String transcript})> _liveVoicePresets = [
+    (
+      label: 'Tenant deposit refund law',
+      transcript:
+          'What are tenant rights for security deposit refund in Nepal?',
+    ),
+    (
+      label: 'घरबहाल धरौटी नियम',
+      transcript: 'घरबहाल धरौटी फिर्ता सम्बन्धी कानून के छ?',
+    ),
+    (
+      label: 'Gharbahal dafa 391',
+      transcript: 'Gharbahal dafa 391 ra dharauti barema kanun ke chha?',
+    ),
+  ];
+
+  late String _lastBackendDraft;
+  bool _isSyncingFromBackend = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastBackendDraft = widget.backendService.draft;
+    _attachListeners(widget.focusNode, widget.controller, widget.backendService);
+    _reconcileInitialDraft();
+  }
+
+  @override
+  void didUpdateWidget(covariant FloatingPromptBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      oldWidget.focusNode.removeListener(_onFocusChanged);
+      widget.focusNode.addListener(_onFocusChanged);
+    }
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
+    if (oldWidget.backendService != widget.backendService) {
+      oldWidget.backendService.removeListener(_onBackendChanged);
+      _lastBackendDraft = widget.backendService.draft;
+      widget.backendService.addListener(_onBackendChanged);
+      _reconcileInitialDraft();
+    }
+  }
+
+  @override
+  void dispose() {
+    _detachListeners(widget.focusNode, widget.controller, widget.backendService);
+    super.dispose();
+  }
+
+  void _attachListeners(
+    FocusNode focusNode,
+    TextEditingController controller,
+    PromptBackendService backendService,
+  ) {
+    focusNode.addListener(_onFocusChanged);
+    controller.addListener(_onControllerChanged);
+    backendService.addListener(_onBackendChanged);
+  }
+
+  void _detachListeners(
+    FocusNode focusNode,
+    TextEditingController controller,
+    PromptBackendService backendService,
+  ) {
+    focusNode.removeListener(_onFocusChanged);
+    controller.removeListener(_onControllerChanged);
+    backendService.removeListener(_onBackendChanged);
+  }
+
+  void _reconcileInitialDraft() {
+    final backendDraft = widget.backendService.draft;
+    if (backendDraft.isNotEmpty && widget.controller.text.isEmpty) {
+      _applyControllerText(backendDraft);
+    } else if (widget.controller.text.isNotEmpty && backendDraft.isEmpty) {
+      _lastBackendDraft = widget.controller.text;
+      unawaited(widget.backendService.updateDraft(widget.controller.text));
+    }
+  }
+
+  void _applyControllerText(String value) {
+    _isSyncingFromBackend = true;
+    widget.controller.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    _isSyncingFromBackend = false;
+  }
+
+  void _onFocusChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _onControllerChanged() {
+    if (_isSyncingFromBackend) {
+      return;
+    }
+    final currentText = widget.controller.text;
+    if (currentText != _lastBackendDraft) {
+      _lastBackendDraft = currentText;
+      unawaited(widget.backendService.updateDraft(currentText));
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _onBackendChanged() {
+    final nextDraft = widget.backendService.draft;
+    if (nextDraft != _lastBackendDraft) {
+      _lastBackendDraft = nextDraft;
+      if (widget.controller.text != nextDraft) {
+        _applyControllerText(nextDraft);
+      }
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _handleSubmit() async {
+    if (widget.backendService.isSending) {
+      return;
+    }
+    final text = widget.controller.text;
+    if (text.trim().isEmpty) {
+      await widget.backendService.submitPrompt(text);
+      return;
+    }
+    final reply = await widget.backendService.submitPrompt(text);
+    if (reply != null) {
+      widget.onSubmit?.call();
+    }
+  }
+
+  void _handleMicToggle() {
+    widget.backendService.toggleMicDictation();
+    if (widget.backendService.isDictating) {
+      widget.focusNode.requestFocus();
+    }
+  }
+
+  Future<void> _insertDictationPhrase(String phrase) async {
+    await widget.backendService.appendDictationTranscript(phrase);
+    widget.focusNode.requestFocus();
+  }
+
+  Future<void> _handleTranscribeAction() async {
+    String? spoken;
+    if (widget.onRequestDictation != null) {
+      spoken = await widget.onRequestDictation!();
+    }
+    final transcript = (spoken != null && spoken.trim().isNotEmpty)
+        ? spoken.trim()
+        : _dictationSamples.first.transcript;
+    await _insertDictationPhrase(transcript);
+  }
+
+  Future<void> _openLiveVoiceSheet() async {
+    if (widget.backendService.isSending) {
+      return;
+    }
+    widget.backendService.startLiveVoice();
+    var selectedTranscript = _liveVoicePresets.first.transcript;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        final maxHeight = MediaQuery.of(sheetContext).size.height * 0.85;
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final detected = PromptScriptDetector.detect(selectedTranscript);
+            return Container(
+              key: const Key('us17_live_voice_sheet'),
+              decoration: const BoxDecoration(
+                color: AppColors.surfacePure,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxHeight),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 40,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: AppColors.outlineVariant
+                                  .withValues(alpha: 0.6),
+                              borderRadius: BorderRadius.circular(9999),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Row(
+                          children: [
+                            Container(
+                              width: 44,
+                              height: 44,
+                              decoration: const BoxDecoration(
+                                color: AppColors.primaryBlack,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Center(
+                                child: buildWaveformGraphic(),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            const Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Wakil Live Voice',
+                                    style: TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.textPrimary,
+                                      letterSpacing: -0.4,
+                                    ),
+                                  ),
+                                  SizedBox(height: 2),
+                                  Text(
+                                    'Speak in English, नेपाली, or Nepglish',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.primaryBlack,
+                                borderRadius: BorderRadius.circular(9999),
+                              ),
+                              child: const Text(
+                                'LIVE',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.surfacePure,
+                                  letterSpacing: 0.6,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        Container(
+                          key: const Key('us17_live_voice_preview'),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceLow,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: AppColors.surfaceHighest,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 8,
+                                    height: 8,
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.primaryBlack,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  const Expanded(
+                                    child: Text(
+                                      'Listening for statutory query',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.textSecondary,
+                                        letterSpacing: 0.3,
+                                      ),
+                                    ),
+                                  ),
+                                  _ScriptBadgePill(script: detected),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                '"$selectedTranscript"',
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  height: 1.45,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'QUICK VOICE QUERIES',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textMuted,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final preset in _liveVoicePresets)
+                              ChoiceChip(
+                                label: Text(preset.label),
+                                selected:
+                                    selectedTranscript == preset.transcript,
+                                onSelected: (_) {
+                                  setSheetState(() {
+                                    selectedTranscript = preset.transcript;
+                                  });
+                                },
+                                selectedColor: AppColors.primaryBlack,
+                                backgroundColor: AppColors.surfaceLow,
+                                labelStyle: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: selectedTranscript == preset.transcript
+                                      ? AppColors.surfacePure
+                                      : AppColors.textPrimary,
+                                ),
+                                showCheckmark: false,
+                                side: BorderSide(
+                                  color: selectedTranscript == preset.transcript
+                                      ? AppColors.primaryBlack
+                                      : AppColors.surfaceHighest,
+                                ),
+                                shape: const StadiumBorder(),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 18),
+                        ElevatedButton.icon(
+                          key: const Key('us17_live_voice_submit_button'),
+                          onPressed: () async {
+                            final submitFuture = widget.backendService
+                                .submitLiveVoicePrompt(selectedTranscript);
+                            Navigator.of(sheetContext).pop();
+                            final reply = await submitFuture;
+                            widget.backendService.stopLiveVoice();
+                            if (reply != null) {
+                              widget.onSubmit?.call();
+                            }
+                          },
+                          icon: const Icon(Icons.graphic_eq, size: 18),
+                          label: const Text(
+                            'Send Spoken Query',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton(
+                          key: const Key('us17_live_voice_close_button'),
+                          onPressed: () {
+                            widget.backendService.stopLiveVoice();
+                            Navigator.of(sheetContext).pop();
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.textPrimary,
+                            side: const BorderSide(
+                              color: AppColors.surfaceHighest,
+                            ),
+                          ),
+                          child: const Text(
+                            'Return to Text Mode',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    ).whenComplete(() {
+      if (mounted) {
+        widget.backendService.stopLiveVoice();
+      }
+    });
+  }
+
+  /// Figma 4-bar white waveform graphic `[8, 14, 16, 10]` used inside the
+  /// circular Live Voice action button (`Key('us17_live_voice_button')`).
+  static Widget buildWaveformGraphic({Color color = AppColors.surfacePure}) {
+    const heights = [8.0, 14.0, 16.0, 10.0];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        for (int i = 0; i < heights.length; i++) ...[
+          Container(
+            width: 2.5,
+            height: heights[i],
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(9999),
+            ),
+          ),
+          if (i < heights.length - 1) const SizedBox(width: 2.5),
+        ],
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasFocus = widget.focusNode.hasFocus;
+    final trimmedText = widget.controller.text.trim();
+    final hasText = trimmedText.isNotEmpty;
+    final isDictating = widget.backendService.isDictating;
+    final isSending = widget.backendService.isSending;
+    final errorText = widget.backendService.lastError;
+    final detectedScript = hasText
+        ? PromptScriptDetector.detect(widget.controller.text)
+        : widget.backendService.detectedScript;
+    final showScriptBadge = hasText || isDictating;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (errorText != null) ...[
+                _buildErrorNotice(errorText),
+                const SizedBox(height: 8),
+              ],
+              if (isDictating) ...[
+                _buildDictationBanner(),
+                const SizedBox(height: 8),
+              ],
+              GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () => widget.focusNode.requestFocus(),
+                child: AnimatedContainer(
+                  key: const Key('us17_floating_prompt_capsule'),
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  constraints: const BoxConstraints(minHeight: 52),
+                  padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+                  decoration: BoxDecoration(
+                    color: hasFocus
+                        ? AppColors.surfacePure
+                        : AppColors.surfaceLow,
+                    borderRadius: BorderRadius.circular(28),
+                    border: hasFocus
+                        ? Border.all(
+                            color: AppColors.primaryBlack,
+                            width: 1.75,
+                          )
+                        : Border.all(
+                            color: AppColors.surfaceHighest,
+                            width: 1.0,
+                          ),
+                    boxShadow: hasFocus
+                        ? [
+                            BoxShadow(
+                              color:
+                                  AppColors.primaryBlack.withValues(alpha: 0.12),
+                              blurRadius: 16,
+                              spreadRadius: 0,
+                              offset: const Offset(0, 6),
+                            ),
+                            BoxShadow(
+                              color:
+                                  AppColors.primaryBlack.withValues(alpha: 0.06),
+                              blurRadius: 6,
+                              spreadRadius: -1,
+                              offset: const Offset(0, 2),
+                            ),
+                          ]
+                        : [
+                            BoxShadow(
+                              color:
+                                  AppColors.primaryBlack.withValues(alpha: 0.10),
+                              blurRadius: 6,
+                              spreadRadius: -1,
+                              offset: const Offset(0, 4),
+                            ),
+                            BoxShadow(
+                              color:
+                                  AppColors.primaryBlack.withValues(alpha: 0.10),
+                              blurRadius: 4,
+                              spreadRadius: -2,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.search,
+                        size: 18,
+                        color: hasFocus
+                            ? AppColors.primaryBlack
+                            : AppColors.textSecondary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          key: const Key('us17_prompt_text_field'),
+                          controller: widget.controller,
+                          focusNode: widget.focusNode,
+                          minLines: 1,
+                          maxLines: 5,
+                          keyboardType: TextInputType.multiline,
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => unawaited(_handleSubmit()),
+                          style: const TextStyle(
+                            fontSize: 14,
+                            height: 20 / 14,
+                            color: AppColors.textPrimary,
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: 'Ask Wakil...',
+                            hintStyle: TextStyle(
+                              fontSize: 14,
+                              color: AppColors.textSecondary,
+                            ),
+                            filled: false,
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(vertical: 10),
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            errorBorder: InputBorder.none,
+                            focusedErrorBorder: InputBorder.none,
+                          ),
+                        ),
+                      ),
+                      if (showScriptBadge) ...[
+                        const SizedBox(width: 6),
+                        _ScriptBadgePill(
+                          key: const Key('us17_script_badge'),
+                          script: detectedScript,
+                        ),
+                      ],
+                      const SizedBox(width: 4),
+                      _buildMicButton(isDictating),
+                      const SizedBox(width: 4),
+                      _buildPrimaryActionButton(
+                        hasText: hasText,
+                        isSending: isSending,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  'Wakil provides statutory legal reference under\nNepalese law, not certified legal advocacy.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 14 / 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textMuted,
+                    letterSpacing: 0.44,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorNotice(String message) {
+    return Container(
+      key: const Key('us17_prompt_error_text'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.errorContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.error_outline,
+            size: 15,
+            color: AppColors.crimsonError,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: AppColors.onErrorContainer,
+              ),
+            ),
+          ),
+          InkWell(
+            onTap: widget.backendService.clearError,
+            child: const Icon(
+              Icons.close,
+              size: 15,
+              color: AppColors.onErrorContainer,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDictationBanner() {
+    return Container(
+      key: const Key('us17_dictation_banner'),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: AppColors.surfacePure,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.primaryBlack, width: 1.25),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primaryBlack.withValues(alpha: 0.06),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: const BoxDecoration(
+                  color: AppColors.primaryBlack,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Voice Dictation Active',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      'Tap Transcribe or select a quick phrase',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                key: const Key('us17_dictation_cancel_button'),
+                onPressed: widget.backendService.toggleMicDictation,
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.textSecondary,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  minimumSize: const Size(0, 30),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text(
+                  'Cancel',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              Material(
+                color: AppColors.primaryBlack,
+                borderRadius: BorderRadius.circular(9999),
+                child: InkWell(
+                  key: const Key('us17_dictation_transcribe_button'),
+                  borderRadius: BorderRadius.circular(9999),
+                  onTap: () => unawaited(_handleTranscribeAction()),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.mic,
+                          size: 13,
+                          color: AppColors.surfacePure,
+                        ),
+                        SizedBox(width: 4),
+                        Text(
+                          'Transcribe',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.surfacePure,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              for (int i = 0; i < _dictationSamples.length; i++)
+                Material(
+                  color: AppColors.surfaceLow,
+                  borderRadius: BorderRadius.circular(9999),
+                  child: InkWell(
+                    key: Key('us17_dictation_sample_$i'),
+                    borderRadius: BorderRadius.circular(9999),
+                    onTap: () => unawaited(
+                      _insertDictationPhrase(_dictationSamples[i].transcript),
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(9999),
+                        border: Border.all(color: AppColors.surfaceHighest),
+                      ),
+                      child: Text(
+                        _dictationSamples[i].label,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMicButton(bool isDictating) {
+    return Tooltip(
+      message: isDictating ? 'Stop voice dictation' : 'Voice input',
+      child: AnimatedContainer(
+        key: const Key('us17_mic_button'),
+        duration: const Duration(milliseconds: 180),
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: isDictating ? AppColors.primaryBlack : Colors.transparent,
+          shape: BoxShape.circle,
+          border: isDictating
+              ? Border.all(color: AppColors.primaryBlack, width: 1.75)
+              : null,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: _handleMicToggle,
+            child: Center(
+              child: Icon(
+                isDictating ? Icons.mic : Icons.mic_none_outlined,
+                size: 20,
+                color: isDictating
+                    ? AppColors.surfacePure
+                    : AppColors.textPrimary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPrimaryActionButton({
+    required bool hasText,
+    required bool isSending,
+  }) {
+    if (hasText) {
+      return Tooltip(
+        message: 'Send legal query',
+        child: Material(
+          key: const Key('us17_send_button'),
+          color: AppColors.primaryBlack,
+          shape: const CircleBorder(),
+          elevation: 0,
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: isSending ? null : () => unawaited(_handleSubmit()),
+            child: SizedBox(
+              width: 40,
+              height: 40,
+              child: Center(
+                child: isSending
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.surfacePure,
+                        ),
+                      )
+                    : const Icon(
+                        Icons.arrow_upward_rounded,
+                        size: 19,
+                        color: AppColors.surfacePure,
+                      ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Tooltip(
+      message: isSending ? 'Consulting Nepalese statutes' : 'Live Voice',
+      child: Material(
+        key: const Key('us17_live_voice_button'),
+        color: AppColors.primaryBlack,
+        shape: const CircleBorder(),
+        elevation: 0,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: isSending ? null : () => unawaited(_openLiveVoiceSheet()),
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Center(
+              child: isSending
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppColors.surfacePure,
+                      ),
+                    )
+                  : buildWaveformGraphic(),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ScriptBadgePill extends StatelessWidget {
+  final DetectedInputScript script;
+
+  const _ScriptBadgePill({
+    super.key,
+    required this.script,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isEnglish = script == DetectedInputScript.english;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: isEnglish ? AppColors.surfaceContainer : AppColors.primaryBlack,
+        borderRadius: BorderRadius.circular(9999),
+        border: Border.all(
+          color: isEnglish ? AppColors.surfaceHighest : AppColors.primaryBlack,
+        ),
+      ),
+      child: Text(
+        script.badgeLabel,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: isEnglish ? AppColors.textPrimary : AppColors.surfacePure,
+          letterSpacing: 0.25,
+        ),
+      ),
+    );
+  }
+}
