@@ -1,16 +1,24 @@
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
+import '../../services/auth_service.dart';
 
 /// US-08: Registration – User Account Sign-Up Screen (Swiss / Gemini Light Monochrome)
 class RegistrationScreen extends StatefulWidget {
   final VoidCallback onToSignIn;
   final Function(String fullName, String email, String phone, String password)
       onRegistrationSuccess;
+  final Future<String?> Function(
+    String fullName,
+    String email,
+    String phone,
+    String password,
+  )? onRegister;
 
   const RegistrationScreen({
     super.key,
     required this.onToSignIn,
     required this.onRegistrationSuccess,
+    this.onRegister,
   });
 
   @override
@@ -24,17 +32,21 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
   final TextEditingController _passwordController = TextEditingController();
 
   bool _isPasswordVisible = false;
+  bool _isSubmitting = false;
   String? _errorMessage;
 
-  void _validateAndSubmit() {
+  Future<void> _validateAndSubmit() async {
+    if (_isSubmitting) {
+      return;
+    }
     setState(() {
       _errorMessage = null;
     });
 
     final name = _nameController.text.trim();
     final email = _emailController.text.trim();
-    final phone =
-        _phoneController.text.trim().replaceAll(' ', '').replaceAll('-', '');
+    final normalizedPhone =
+        AuthService.normalizeNepaliPhone(_phoneController.text);
     final password = _passwordController.text;
 
     if (name.isEmpty) {
@@ -44,16 +56,14 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       return;
     }
 
-    if (email.isEmpty || !email.contains('@') || !email.contains('.')) {
+    if (!AuthService.isValidEmail(email)) {
       setState(() {
         _errorMessage = 'Please enter a valid email address.';
       });
       return;
     }
 
-    final digitsOnly = phone.startsWith('+977') ? phone.substring(4) : phone;
-    if (digitsOnly.length != 10 ||
-        (!digitsOnly.startsWith('98') && !digitsOnly.startsWith('97'))) {
+    if (normalizedPhone == null) {
       setState(() {
         _errorMessage =
             'Please enter a valid 10-digit Nepali mobile number (starts with 98 or 97).';
@@ -68,8 +78,35 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       return;
     }
 
-    final formattedPhone = phone.startsWith('+977') ? phone : '+977$digitsOnly';
-    widget.onRegistrationSuccess(name, email, formattedPhone, password);
+    if (widget.onRegister != null) {
+      setState(() {
+        _isSubmitting = true;
+      });
+      try {
+        final error = await widget.onRegister!(
+          name,
+          email,
+          normalizedPhone,
+          password,
+        );
+        if (!mounted) {
+          return;
+        }
+        if (error != null) {
+          setState(() {
+            _errorMessage = error;
+          });
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isSubmitting = false;
+          });
+        }
+      }
+      return;
+    }
+    widget.onRegistrationSuccess(name, email, normalizedPhone, password);
   }
 
   @override
@@ -331,6 +368,9 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                               padding: const EdgeInsets.only(right: 6),
                               child: IconButton(
                                 key: const Key('registration_password_toggle'),
+                                tooltip: _isPasswordVisible
+                                    ? 'Hide password'
+                                    : 'Show password',
                                 padding: EdgeInsets.zero,
                                 constraints: const BoxConstraints(
                                   minWidth: 36,
@@ -399,7 +439,8 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                               elevation: 0,
                               shape: const StadiumBorder(),
                             ),
-                            onPressed: _validateAndSubmit,
+                            onPressed:
+                                _isSubmitting ? null : _validateAndSubmit,
                             child: const Text(
                               'Create Account',
                               style: TextStyle(

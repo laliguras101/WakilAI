@@ -3,15 +3,60 @@ import '../../constants/app_colors.dart';
 import 'legal_disclaimer_sheet.dart';
 
 /// US-01: Onboarding Splash Screen & Emblem Branding
-class SplashScreen extends StatelessWidget {
+class SplashScreen extends StatefulWidget {
   final VoidCallback onContinueToAuth;
   final VoidCallback onSkipAuth;
+  final bool hasAcceptedDisclaimer;
+  final Future<bool> Function()? checkDisclaimerAccepted;
 
   const SplashScreen({
     super.key,
     required this.onContinueToAuth,
     required this.onSkipAuth,
+    this.hasAcceptedDisclaimer = false,
+    this.checkDisclaimerAccepted,
   });
+
+  @override
+  State<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<SplashScreen> {
+  bool _isCheckingDisclaimer = false;
+
+  Future<void> _handleGetStarted() async {
+    if (_isCheckingDisclaimer) {
+      return;
+    }
+    if (widget.hasAcceptedDisclaimer) {
+      widget.onContinueToAuth();
+      return;
+    }
+    final checkCallback = widget.checkDisclaimerAccepted;
+    if (checkCallback != null) {
+      setState(() {
+        _isCheckingDisclaimer = true;
+      });
+      var accepted = false;
+      try {
+        accepted = await checkCallback();
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isCheckingDisclaimer = false;
+          });
+        }
+      }
+      if (!mounted) {
+        return;
+      }
+      if (accepted) {
+        widget.onContinueToAuth();
+        return;
+      }
+    }
+    _showDisclaimer(context);
+  }
 
   void _showDisclaimer(BuildContext context) {
     showModalBottomSheet(
@@ -21,11 +66,11 @@ class SplashScreen extends StatelessWidget {
       builder: (ctx) => LegalDisclaimerSheet(
         onAccepted: () {
           Navigator.pop(ctx);
-          onContinueToAuth();
+          widget.onContinueToAuth();
         },
         onSkip: () {
           Navigator.pop(ctx);
-          onSkipAuth();
+          widget.onSkipAuth();
         },
       ),
     );
@@ -175,7 +220,7 @@ class SplashScreen extends StatelessWidget {
                                         elevation: 0,
                                         shape: const StadiumBorder(),
                                       ),
-                                      onPressed: () => _showDisclaimer(context),
+                                      onPressed: _handleGetStarted,
                                       child: const Row(
                                         mainAxisAlignment:
                                             MainAxisAlignment.center,
@@ -197,7 +242,7 @@ class SplashScreen extends StatelessWidget {
                                   const SizedBox(height: 8),
                                   TextButton(
                                     key: const Key('skip_to_test_mode'),
-                                    onPressed: onSkipAuth,
+                                    onPressed: widget.onSkipAuth,
                                     child: const Text(
                                       'Explore in Test Mode',
                                       style: TextStyle(
