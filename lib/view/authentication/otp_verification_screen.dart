@@ -9,6 +9,8 @@ class OtpVerificationScreen extends StatefulWidget {
   final VoidCallback onBack;
   final VoidCallback onOtpVerified;
   final int initialTimerSeconds;
+  final Future<String?> Function(String code)? onVerifyOtp;
+  final Future<String?> Function()? onResendCode;
 
   const OtpVerificationScreen({
     super.key,
@@ -16,6 +18,8 @@ class OtpVerificationScreen extends StatefulWidget {
     required this.onBack,
     required this.onOtpVerified,
     this.initialTimerSeconds = 120,
+    this.onVerifyOtp,
+    this.onResendCode,
   });
 
   @override
@@ -26,11 +30,13 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   final List<TextEditingController> _controllers =
       List.generate(6, (_) => TextEditingController());
   final List<FocusNode> _focusNodes = List.generate(6, (_) => FocusNode());
+  final List<String> _previousDigits = List.filled(6, '');
 
   late int _timerSeconds;
   Timer? _countdownTimer;
   String? _statusMessage;
   String? _errorMessage;
+  bool _isSubmitting = false;
 
   @override
   void initState() {
@@ -66,8 +72,9 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   }
 
   void _resetOtpBoxes() {
-    for (final controller in _controllers) {
-      controller.clear();
+    for (int i = 0; i < _controllers.length; i++) {
+      _controllers[i].clear();
+      _previousDigits[i] = '';
     }
     _errorMessage = null;
   }
@@ -79,28 +86,80 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
   }
 
   // US-10: Resend SMS code when timer expires
-  void _resendCodeAction() {
-    if (_timerSeconds == 0) {
-      setState(() {
-        _timerSeconds = 120;
-        _resetOtpBoxes();
-        _statusMessage =
-            'A new 6-digit security OTP was sent to ${widget.phoneNumber}.';
-      });
-      _focusNodes[0].requestFocus();
-      _startTimer();
+  Future<void> _resendCodeAction() async {
+    if (_timerSeconds != 0 || _isSubmitting) {
+      return;
     }
+    if (widget.onResendCode != null) {
+      setState(() {
+        _isSubmitting = true;
+        _errorMessage = null;
+      });
+      try {
+        final error = await widget.onResendCode!();
+        if (!mounted) {
+          return;
+        }
+        if (error != null) {
+          setState(() {
+            _errorMessage = error;
+          });
+          return;
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isSubmitting = false;
+          });
+        }
+      }
+    }
+    setState(() {
+      _timerSeconds = 120;
+      _resetOtpBoxes();
+      _statusMessage =
+          'A new 6-digit security OTP was sent to ${widget.phoneNumber}.';
+    });
+    _focusNodes[0].requestFocus();
+    _startTimer();
   }
 
-  void _verifyOtp() {
+  Future<void> _verifyOtp() async {
+    if (_isSubmitting) {
+      return;
+    }
     final code = _controllers.map((c) => c.text).join();
-    if (code.length == 6) {
-      widget.onOtpVerified();
-    } else {
+    if (code.length != 6) {
       setState(() {
         _errorMessage = 'Please enter all 6 digits of the OTP code.';
       });
+      return;
     }
+    if (widget.onVerifyOtp != null) {
+      setState(() {
+        _isSubmitting = true;
+        _errorMessage = null;
+      });
+      try {
+        final error = await widget.onVerifyOtp!(code);
+        if (!mounted) {
+          return;
+        }
+        if (error != null) {
+          setState(() {
+            _errorMessage = error;
+          });
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isSubmitting = false;
+          });
+        }
+      }
+      return;
+    }
+    widget.onOtpVerified();
   }
 
   @override
@@ -136,7 +195,6 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                 keyboardType: TextInputType.number,
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 textAlign: TextAlign.center,
-                maxLength: 1,
                 style: const TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w600,
@@ -165,10 +223,58 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                   ),
                 ),
                 onChanged: (value) {
-                  if (value.isNotEmpty && index < 5) {
-                    _focusNodes[index + 1].requestFocus();
-                  } else if (value.isEmpty && index > 0) {
-                    _focusNodes[index - 1].requestFocus();
+                  var digits = value.replaceAll(RegExp(r'\D'), '');
+                  final prev = _previousDigits[index];
+                  if (prev.isNotEmpty &&
+                      (digits.length >= 7 ||
+                          (digits.length >= 2 && digits.length <= 5))) {
+                    final withoutLast = digits.substring(0, digits.length - 1);
+                    final withoutFirst = digits.substring(1);
+                    if (digits.startsWith(prev) && digits.endsWith(prev)) {
+                      digits = _controllers[index].selection.baseOffset ==
+                              digits.length - 1
+                          ? withoutLast
+                          : withoutFirst;
+                    } else if (digits.startsWith(prev)) {
+                      digits = withoutFirst;
+                    } else if (digits.endsWith(prev)) {
+                      digits = withoutLast;
+                    }
+                  }
+                  if (digits.length > 1) {
+                    final startIndex = digits.length >= 6 ? 0 : index;
+                    final maxCount = 6 - startIndex;
+                    final slice = digits.length > maxCount
+                        ? digits.substring(0, maxCount)
+                        : digits;
+                    for (int offset = 0; offset < slice.length; offset++) {
+                      final boxIndex = startIndex + offset;
+                      _controllers[boxIndex].value = TextEditingValue(
+                        text: slice[offset],
+                        selection: const TextSelection.collapsed(offset: 1),
+                      );
+                      _previousDigits[boxIndex] = slice[offset];
+                    }
+                    final nextFocusIndex = (startIndex + slice.length) >= 6
+                        ? 5
+                        : (startIndex + slice.length);
+                    _focusNodes[nextFocusIndex].requestFocus();
+                  } else if (digits.length == 1) {
+                    if (_controllers[index].text != digits) {
+                      _controllers[index].value = TextEditingValue(
+                        text: digits,
+                        selection: const TextSelection.collapsed(offset: 1),
+                      );
+                    }
+                    _previousDigits[index] = digits;
+                    if (index < 5) {
+                      _focusNodes[index + 1].requestFocus();
+                    }
+                  } else {
+                    _previousDigits[index] = '';
+                    if (index > 0) {
+                      _focusNodes[index - 1].requestFocus();
+                    }
                   }
                   setState(() {
                     _errorMessage = null;
@@ -536,6 +642,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                                       Expanded(
                                         child: Text(
                                           _errorMessage!,
+                                          key: const Key('otp_error_message'),
                                           style: const TextStyle(
                                             color: AppColors.onErrorContainer,
                                             fontSize: 12,
@@ -565,7 +672,9 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                                     elevation: 0,
                                     shape: const StadiumBorder(),
                                   ),
-                                  onPressed: isAllFilled ? _verifyOtp : null,
+                                  onPressed: (isAllFilled && !_isSubmitting)
+                                      ? _verifyOtp
+                                      : null,
                                   child: const Row(
                                     mainAxisSize: MainAxisSize.min,
                                     mainAxisAlignment: MainAxisAlignment.center,

@@ -556,11 +556,29 @@ class SessionService {
     );
   }
 
+  /// Reads the tri-state legal disclaimer consent value (`true`, `false`, or
+  /// `null` when never persisted).
+  Future<bool?> readDisclaimerAcceptanceState() async {
+    final raw = await _store.read(disclaimerAcceptedKey);
+    if (raw == 'true') {
+      return true;
+    }
+    if (raw == 'false') {
+      return false;
+    }
+    return null;
+  }
+
   /// Returns whether the user previously accepted the mandatory legal disclaimer
   /// (`US-03`).
   Future<bool> hasAcceptedDisclaimer() async {
-    final raw = await _store.read(disclaimerAcceptedKey);
-    return raw == 'true';
+    return (await readDisclaimerAcceptanceState()) == true;
+  }
+
+  /// Returns whether the user explicitly declined the legal disclaimer
+  /// (`disclaimerAcceptedKey == 'false'`), distinguishing `'false'` from unset.
+  Future<bool> hasExplicitlyDeclinedDisclaimer() async {
+    return (await readDisclaimerAcceptanceState()) == false;
   }
 
   /// Persists the legal disclaimer consent state (`US-03`).

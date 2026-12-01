@@ -252,8 +252,12 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
                 child: ElevatedButton(
                   key: const Key('accept_continue_button'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primaryBlack,
-                    foregroundColor: AppColors.surfacePure,
+                    backgroundColor: _hasAgreed
+                        ? AppColors.primaryBlack
+                        : AppColors.surfaceHighest,
+                    foregroundColor: _hasAgreed
+                        ? AppColors.surfacePure
+                        : AppColors.textMuted,
                     elevation: 0,
                     shape: const StadiumBorder(),
                   ),

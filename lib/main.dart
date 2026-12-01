@@ -50,15 +50,22 @@ class _WakilAppState extends State<WakilApp> {
   late final bool _ownsAuthService;
   late AppRouteState _currentRoute;
   late bool _rememberDevice;
+  bool _hasAcceptedDisclaimer = false;
   String _userIdentifier = 'citizen@wakil.gov.np';
   String _registeredPhone = '+977 9841234567';
+  String? _activeVerificationId;
   Future<void> _pendingAuthTask = Future<void>.value();
+  Future<bool>? _pendingDisclaimerCheck;
 
   @override
   void initState() {
     super.initState();
     _ownsAuthService = widget.authService == null;
-    _authService = widget.authService ?? AuthService();
+    final isWidgetTestBinding = WidgetsBinding.instance.runtimeType
+        .toString()
+        .contains('TestWidgetsFlutterBinding');
+    _authService = widget.authService ??
+        (isWidgetTestBinding ? AuthService.localFallback() : AuthService());
     _currentRoute = widget.initialRoute;
     _rememberDevice = _authService.sessionService.rememberDeviceEnabled;
     if (widget.initialRoute == AppRouteState.splash) {
@@ -88,6 +95,13 @@ class _WakilAppState extends State<WakilApp> {
   }
 
   Future<void> _restoreRememberedSessionIfSplash() async {
+    final disclaimerStateFuture =
+        _authService.sessionService.readDisclaimerAcceptanceState();
+    _pendingDisclaimerCheck =
+        disclaimerStateFuture.then((state) => state == true);
+    final disclaimerState = await disclaimerStateFuture;
+    final acceptedDisclaimer = disclaimerState == true;
+    final explicitlyDeclinedDisclaimer = disclaimerState == false;
     final restored = await _authService.restoreSession();
     if (!mounted) {
       return;
@@ -97,11 +111,20 @@ class _WakilAppState extends State<WakilApp> {
         _authService.sessionService.rememberDeviceEnabled;
     if (record != null &&
         record.rememberDevice &&
+        !explicitlyDeclinedDisclaimer &&
         _currentRoute == AppRouteState.splash) {
       setState(() {
+        _hasAcceptedDisclaimer = acceptedDisclaimer;
         _rememberDevice = record.rememberDevice;
       });
       _routeToWorkspace(record.identifier);
+    } else if (_currentRoute == AppRouteState.splash) {
+      setState(() {
+        _hasAcceptedDisclaimer = acceptedDisclaimer;
+        if (_rememberDevice != syncedRememberDevice) {
+          _rememberDevice = syncedRememberDevice;
+        }
+      });
     } else if (_rememberDevice != syncedRememberDevice &&
         _currentRoute != AppRouteState.login) {
       setState(() {
@@ -116,6 +139,20 @@ class _WakilAppState extends State<WakilApp> {
     setState(() {
       _userIdentifier = identifier;
       _currentRoute = isAdmin
+          ? AppRouteState.adminWorkspace
+          : AppRouteState.mainWorkspace;
+    });
+  }
+
+  void _applyAuthSuccess(AuthResult result) {
+    final user = result.user;
+    final identifier = user?.identifier ?? _userIdentifier;
+    final destination = result.destination ??
+        _authService.roleRoutingService.destinationForIdentifier(identifier);
+    setState(() {
+      _userIdentifier = identifier;
+      _rememberDevice = _authService.sessionService.rememberDeviceEnabled;
+      _currentRoute = destination == WorkspaceDestination.adminWorkspace
           ? AppRouteState.adminWorkspace
           : AppRouteState.mainWorkspace;
     });
@@ -310,8 +347,20 @@ class _WakilAppState extends State<WakilApp> {
     switch (_currentRoute) {
       case AppRouteState.splash:
         return SplashScreen(
+          hasAcceptedDisclaimer: _hasAcceptedDisclaimer,
+          checkDisclaimerAccepted: () async {
+            final accepted = await (_pendingDisclaimerCheck ??
+                _authService.sessionService.hasAcceptedDisclaimer());
+            if (mounted && accepted != _hasAcceptedDisclaimer) {
+              setState(() {
+                _hasAcceptedDisclaimer = accepted;
+              });
+            }
+            return accepted;
+          },
           onContinueToAuth: () {
             setState(() {
+              _hasAcceptedDisclaimer = true;
               _currentRoute = AppRouteState.login;
             });
             _runBackground(
@@ -339,6 +388,32 @@ class _WakilAppState extends State<WakilApp> {
               _currentRoute = AppRouteState.passwordRecovery;
             });
           },
+          onAuthenticate: (identifier, password, rememberDevice) async {
+            final result = await _authService.signInWithIdentifierAndPassword(
+              identifier: identifier,
+              password: password,
+              rememberDevice: rememberDevice,
+            );
+            if (!result.isSuccess) {
+              return result.message ?? 'Sign in failed.';
+            }
+            if (mounted) {
+              _applyAuthSuccess(result);
+            }
+            return null;
+          },
+          onGoogleAuthenticate: () async {
+            final result = await _authService.signInWithGoogle(
+              rememberDevice: _rememberDevice,
+            );
+            if (!result.isSuccess) {
+              return result.message ?? 'Google sign-in failed.';
+            }
+            if (mounted) {
+              _applyAuthSuccess(result);
+            }
+            return null;
+          },
           onLoginSuccess: (email) {
             _handleAuthenticatedNavigation(
               email,
@@ -358,6 +433,26 @@ class _WakilAppState extends State<WakilApp> {
               _currentRoute = AppRouteState.login;
             });
           },
+          onRegister: (fullName, email, phone, password) async {
+            final result = await _authService.registerWithDetails(
+              fullName: fullName,
+              email: email,
+              phoneNumber: phone,
+              password: password,
+            );
+            if (!result.isSuccess) {
+              return result.message ?? 'Registration failed.';
+            }
+            if (mounted) {
+              setState(() {
+                _registeredPhone = result.user?.phoneNumber ?? phone;
+                _userIdentifier = result.user?.identifier ?? email;
+                _activeVerificationId = result.verificationId;
+                _currentRoute = AppRouteState.otpVerification;
+              });
+            }
+            return null;
+          },
           onRegistrationSuccess: (fullName, email, phone, password) {
             setState(() {
               _registeredPhone = phone;
@@ -375,6 +470,34 @@ class _WakilAppState extends State<WakilApp> {
               _currentRoute = AppRouteState.registration;
             });
           },
+          onVerifyOtp: (code) async {
+            final result = await _authService.verifyOtp(
+              otpCode: code,
+              verificationId: _activeVerificationId,
+              phoneNumber: _registeredPhone,
+              rememberDevice: _rememberDevice,
+            );
+            if (!result.isSuccess) {
+              return result.message ?? 'Invalid 6-digit OTP verification code.';
+            }
+            if (mounted) {
+              _activeVerificationId = null;
+              _applyAuthSuccess(result);
+            }
+            return null;
+          },
+          onResendCode: () async {
+            final dispatch = await _authService.resendOtp(
+              phoneNumber: _registeredPhone,
+            );
+            if (!dispatch.isSuccess) {
+              return dispatch.message ?? 'Failed to resend OTP.';
+            }
+            if (mounted) {
+              _activeVerificationId = dispatch.verificationId;
+            }
+            return null;
+          },
           onOtpVerified: () {
             _handleAuthenticatedNavigation(
               _userIdentifier,
@@ -390,24 +513,43 @@ class _WakilAppState extends State<WakilApp> {
               _currentRoute = AppRouteState.login;
             });
           },
+          onVerifyIdentity: (identity) async {
+            final result = await _authService.verifyRecoveryIdentity(identity);
+            if (!result.isSuccess) {
+              return result.message;
+            }
+            return null;
+          },
+          onSubmitReset: (identity, newPassword, revokeAllSessions) async {
+            final result = await _authService.resetPassword(
+              identity: identity,
+              newPassword: newPassword,
+              revokeAllSessions: revokeAllSessions,
+            );
+            if (!result.isSuccess) {
+              return result.message;
+            }
+            if (revokeAllSessions && !result.sessionsRevoked) {
+              await _authService.sessionService.revokeAllSessions(
+                identity: identity,
+              );
+            }
+            if (mounted) {
+              setState(() {
+                if (revokeAllSessions || result.sessionsRevoked) {
+                  _rememberDevice = false;
+                }
+                _currentRoute = AppRouteState.login;
+              });
+            }
+            return null;
+          },
           onResetSuccess: (identity, newPassword, revokeAllSessions) {
             setState(() {
               if (revokeAllSessions) {
                 _rememberDevice = false;
               }
               _currentRoute = AppRouteState.login;
-            });
-            _runBackground(() async {
-              final result = await _authService.resetPassword(
-                identity: identity,
-                newPassword: newPassword,
-                revokeAllSessions: revokeAllSessions,
-              );
-              if (revokeAllSessions && !result.sessionsRevoked) {
-                await _authService.sessionService.revokeAllSessions(
-                  identity: identity,
-                );
-              }
             });
           },
         );

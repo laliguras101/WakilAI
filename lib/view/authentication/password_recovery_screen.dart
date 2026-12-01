@@ -1,17 +1,26 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
+import '../../services/auth_service.dart';
 
 /// US-12 & US-13: Password Recovery Screen & 4-Bar Monochrome Strength Gauge
 class PasswordRecoveryScreen extends StatefulWidget {
   final VoidCallback onBack;
   final Function(String identity, String newPassword, bool revokeAllSessions)
       onResetSuccess;
+  final Future<String?> Function(String identity)? onVerifyIdentity;
+  final Future<String?> Function(
+    String identity,
+    String newPassword,
+    bool revokeAllSessions,
+  )? onSubmitReset;
 
   const PasswordRecoveryScreen({
     super.key,
     required this.onBack,
     required this.onResetSuccess,
+    this.onVerifyIdentity,
+    this.onSubmitReset,
   });
 
   @override
@@ -23,26 +32,16 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
   final TextEditingController _passwordController = TextEditingController();
 
   bool _isIdentityVerified = false;
+  String? _verifiedIdentity;
   bool _isPasswordVisible = false;
   bool _revokeAllSessions = true;
+  bool _isSubmitting = false;
   String? _errorMessage;
   String? _statusMessage;
 
   // US-12: 4-Bar Strength evaluation logic
-  int _evaluatePasswordStrength(String password) {
-    if (password.isEmpty) return 0;
-    int score = 0;
-    if (password.length >= 8) score++;
-    if (password.contains(RegExp(r'[A-Z]')) &&
-        password.contains(RegExp(r'[a-z]'))) {
-      score++;
-    }
-    if (password.contains(RegExp(r'[0-9]'))) score++;
-    if (password.contains(RegExp(r'[^A-Za-z0-9]')) || password.length >= 12) {
-      score++;
-    }
-    return score.clamp(1, 4);
-  }
+  int _evaluatePasswordStrength(String password) =>
+      AuthService.evaluatePasswordStrength(password);
 
   String _strengthLabelFor(int strength) {
     switch (strength) {
@@ -59,7 +58,10 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
     }
   }
 
-  void _verifyIdentity() {
+  Future<void> _verifyIdentity() async {
+    if (_isSubmitting) {
+      return;
+    }
     setState(() {
       _errorMessage = null;
     });
@@ -70,28 +72,93 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
       });
       return;
     }
+    if (widget.onVerifyIdentity != null) {
+      setState(() {
+        _isSubmitting = true;
+      });
+      try {
+        final error = await widget.onVerifyIdentity!(identity);
+        if (!mounted) {
+          return;
+        }
+        if (error != null) {
+          setState(() {
+            _errorMessage = error;
+          });
+          return;
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isSubmitting = false;
+          });
+        }
+      }
+    } else {
+      final isValid = AuthService.isValidEmail(identity) ||
+          AuthService.normalizeNepaliPhone(identity) != null;
+      if (!isValid) {
+        setState(() {
+          _errorMessage =
+              'Please enter a valid email address or Nepali mobile number.';
+        });
+        return;
+      }
+    }
     setState(() {
       _isIdentityVerified = true;
+      _verifiedIdentity = identity;
       _statusMessage =
           'Identity verified for $identity. Please set your new password.';
     });
   }
 
-  void _handleSubmitReset() {
+  Future<void> _handleSubmitReset() async {
+    if (_isSubmitting) {
+      return;
+    }
     setState(() {
       _errorMessage = null;
     });
+    final identity = _verifiedIdentity ?? _identityController.text.trim();
     final password = _passwordController.text;
     final score = _evaluatePasswordStrength(password);
-    if (score < 2) {
+    if (password.length < 8 || score < 2) {
       setState(() {
         _errorMessage =
             'Password is too weak. Please use at least 8 characters with letters and numbers.';
       });
       return;
     }
+    if (widget.onSubmitReset != null) {
+      setState(() {
+        _isSubmitting = true;
+      });
+      try {
+        final error = await widget.onSubmitReset!(
+          identity,
+          password,
+          _revokeAllSessions,
+        );
+        if (!mounted) {
+          return;
+        }
+        if (error != null) {
+          setState(() {
+            _errorMessage = error;
+          });
+        }
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isSubmitting = false;
+          });
+        }
+      }
+      return;
+    }
     widget.onResetSuccess(
-      _identityController.text.trim(),
+      identity,
       password,
       _revokeAllSessions,
     );
@@ -306,6 +373,7 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                         TextFormField(
                           key: const Key('recovery_identity_input'),
                           controller: _identityController,
+                          readOnly: _isIdentityVerified,
                           style: const TextStyle(
                             fontSize: 15,
                             color: AppColors.textPrimary,
@@ -329,7 +397,7 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                                 elevation: 0,
                                 shape: const StadiumBorder(),
                               ),
-                              onPressed: _verifyIdentity,
+                              onPressed: _isSubmitting ? null : _verifyIdentity,
                               child: const Text(
                                 'Verify Identity',
                                 style: TextStyle(
@@ -398,6 +466,9 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                                 padding: const EdgeInsets.only(right: 6),
                                 child: IconButton(
                                   key: const Key('recovery_password_toggle'),
+                                  tooltip: _isPasswordVisible
+                                      ? 'Hide password'
+                                      : 'Show password',
                                   icon: Icon(
                                     _isPasswordVisible
                                         ? Icons.visibility
@@ -549,7 +620,8 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                                 elevation: 0,
                                 shape: const StadiumBorder(),
                               ),
-                              onPressed: _handleSubmitReset,
+                              onPressed:
+                                  _isSubmitting ? null : _handleSubmitReset,
                               child: const Text(
                                 'Update Password',
                                 style: TextStyle(

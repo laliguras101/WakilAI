@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -387,6 +388,7 @@ class AuthService implements WakilAuthRepository {
   static Future<void>? _googleSignInInitFuture;
 
   final FirebaseAuth? _firebaseAuthOverride;
+  final FirebaseFirestore? _firestore;
   final SessionService _sessionService;
   final RoleRoutingService _roleRoutingService;
   final PhoneToEmailResolver? _phoneToEmailResolver;
@@ -411,6 +413,7 @@ class AuthService implements WakilAuthRepository {
   /// and test fallback.
   AuthService({
     FirebaseAuth? firebaseAuth,
+    FirebaseFirestore? firestoreOverride,
     SessionService? sessionService,
     RoleRoutingService? roleRoutingService,
     this._phoneToEmailResolver,
@@ -418,6 +421,7 @@ class AuthService implements WakilAuthRepository {
     this._fallbackGoogleEmail = 'citizen.google@wakil.ai',
     this._expectedTestOtp,
   })  : _firebaseAuthOverride = firebaseAuth,
+        _firestore = firestoreOverride,
         _sessionService = sessionService ?? SessionService(),
         _roleRoutingService = roleRoutingService ?? RoleRoutingService();
 
@@ -452,6 +456,13 @@ class AuthService implements WakilAuthRepository {
     return _firebaseAuthOverride ?? FirebaseBootstrap.authOrNull;
   }
 
+  FirebaseFirestore? get _liveFirestore {
+    if (_forceLocalFallback) {
+      return null;
+    }
+    return _firestore ?? FirebaseBootstrap.firestoreOrNull();
+  }
+
   @override
   bool get isLiveBackend => _liveAuth != null;
 
@@ -464,7 +475,21 @@ class AuthService implements WakilAuthRepository {
   /// Validates email format used in Wakil auth forms.
   static bool isValidEmail(String input) {
     final trimmed = input.trim();
-    if (trimmed.isEmpty) {
+    if (trimmed.isEmpty || trimmed.contains('..')) {
+      return false;
+    }
+    final parts = trimmed.split('@');
+    if (parts.length != 2) {
+      return false;
+    }
+    final local = parts[0];
+    final domain = parts[1];
+    if (local.isEmpty ||
+        domain.isEmpty ||
+        local.startsWith('.') ||
+        local.endsWith('.') ||
+        domain.startsWith('.') ||
+        domain.endsWith('.')) {
       return false;
     }
     return RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(trimmed);
@@ -503,8 +528,10 @@ class AuthService implements WakilAuthRepository {
     if (password.isEmpty) {
       return 0;
     }
-    int score = 0;
-    if (password.length >= 8) score++;
+    if (password.length < 8) {
+      return 1;
+    }
+    int score = 1;
     if (password.contains(RegExp(r'[A-Z]')) &&
         password.contains(RegExp(r'[a-z]'))) {
       score++;
@@ -1222,7 +1249,7 @@ class AuthService implements WakilAuthRepository {
             fbUser?.uid ??
             '';
 
-        return await _completeSignIn(
+        final result = await _completeSignIn(
           uid: fbUser?.uid ?? _deterministicUidFor(canonicalIdentifier),
           identifier: canonicalIdentifier,
           email: fbUser?.email ?? pending?.email,
@@ -1233,6 +1260,16 @@ class AuthService implements WakilAuthRepository {
           rememberDevice: rememberDevice,
           isFallbackMode: false,
         );
+        if (result.isSuccess && !result.isFallbackMode && result.user != null) {
+          await _syncVerifiedUserProfileToFirestore(
+            user: result.user!,
+            fullName: fbUser?.displayName ?? pending?.fullName,
+            email: fbUser?.email ?? pending?.email,
+            phoneNumber:
+                fbUser?.phoneNumber ?? resolvedPhone ?? pending?.phoneNumber,
+          );
+        }
+        return result;
       } on FirebaseAuthException catch (e) {
         return AuthResult.failure(
           errorCode: e.code,
@@ -1358,7 +1395,7 @@ class AuthService implements WakilAuthRepository {
       );
     }
 
-    if (evaluatePasswordStrength(newPassword) < 2) {
+    if (newPassword.length < 8 || evaluatePasswordStrength(newPassword) < 2) {
       return PasswordResetResult(
         isSuccess: false,
         normalizedIdentity: verification.normalizedIdentity,
@@ -1551,6 +1588,108 @@ class AuthService implements WakilAuthRepository {
       isFallbackMode: isFallbackMode,
       message: message,
     );
+  }
+
+  Future<void> _syncVerifiedUserProfileToFirestore({
+    required WakilUser user,
+    String? fullName,
+    String? email,
+    String? phoneNumber,
+  }) async {
+    final firestore = _liveFirestore;
+    if (firestore == null || user.uid.trim().isEmpty) {
+      return;
+    }
+
+    const syncTimeout = Duration(seconds: 3);
+    try {
+      final uid = user.uid.trim();
+      final userDocRef = firestore.collection('users').doc(uid);
+      final managedDocRef = userDocRef.collection('managed_users').doc(uid);
+      final settingsDocRef =
+          userDocRef.collection('settings').doc('preferences');
+
+      final existingManaged = await managedDocRef.get().timeout(syncTimeout);
+      if (existingManaged.exists) {
+        await managedDocRef
+            .update(<String, dynamic>{
+              'updatedAt': FieldValue.serverTimestamp(),
+            })
+            .timeout(syncTimeout);
+      } else {
+        final now = DateTime.now().toUtc();
+        final resolvedName = (fullName?.trim().isNotEmpty ?? false)
+            ? fullName!.trim()
+            : ((user.displayName?.trim().isNotEmpty ?? false)
+                ? user.displayName!.trim()
+                : 'Wakil User');
+        final candidateEmail = (email?.trim().isNotEmpty ?? false)
+            ? email!.trim()
+            : (user.email?.trim() ?? '');
+        final resolvedEmail = candidateEmail.length >= 3
+            ? candidateEmail
+            : '$uid@wakil.local';
+        final candidatePhone = (phoneNumber?.trim().isNotEmpty ?? false)
+            ? phoneNumber!.trim()
+            : (user.phoneNumber?.trim() ?? '');
+        final resolvedPhone = candidatePhone.length >= 3
+            ? candidatePhone
+            : '+9779800000000';
+        final joinedLabel =
+            'Joined ${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+
+        await managedDocRef
+            .set(<String, dynamic>{
+              'userId': uid,
+              'fullName': resolvedName.length > 200
+                  ? resolvedName.substring(0, 200)
+                  : resolvedName,
+              'email': resolvedEmail.length > 200
+                  ? resolvedEmail.substring(0, 200)
+                  : resolvedEmail,
+              'phone': resolvedPhone.length > 50
+                  ? resolvedPhone.substring(0, 50)
+                  : resolvedPhone,
+              'accountStatus':
+                  user.role == WakilUserRole.admin ? 'ADMIN' : 'ACTIVE',
+              'joinedLabel': joinedLabel,
+              'queriesCount': 0,
+              'moderationNote': '',
+              'createdAt': FieldValue.serverTimestamp(),
+              'updatedAt': FieldValue.serverTimestamp(),
+            })
+            .timeout(syncTimeout);
+      }
+
+      final disclaimerAccepted = await _sessionService.hasAcceptedDisclaimer();
+      final existingSettings =
+          await settingsDocRef.get().timeout(syncTimeout);
+      if (existingSettings.exists) {
+        await settingsDocRef
+            .update(<String, dynamic>{
+              'disclaimerAccepted': disclaimerAccepted,
+              'updatedAt': FieldValue.serverTimestamp(),
+            })
+            .timeout(syncTimeout);
+      } else {
+        await settingsDocRef
+            .set(<String, dynamic>{
+              'userId': uid,
+              'systemPrompt':
+                  'You are Wakil, an AI legal intelligence assistant grounded exclusively in the Constitution of Nepal and Muluki Codes.',
+              'foundationModel': 'gemini-2.5-flash',
+              'temperature': 0.2,
+              'maxOutputTokens': 2048,
+              'preferredLanguage': 'EN',
+              'disclaimerAccepted': disclaimerAccepted,
+              'createdAt': FieldValue.serverTimestamp(),
+              'updatedAt': FieldValue.serverTimestamp(),
+            })
+            .timeout(syncTimeout);
+      }
+    } catch (error) {
+      debugPrint('Wakil AuthService Firestore profile sync warning: $error');
+    }
   }
 
   void _setCurrentUser(WakilUser? user) {
