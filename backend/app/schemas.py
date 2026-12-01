@@ -312,6 +312,10 @@ class ChatRequest(BaseModel):
         default=None,
         description="Optional per-request LLM provider, model, URL, or API key override.",
     )
+    input_modality: Literal["text", "mic_dictation", "live_voice"] = Field(
+        default="text",
+        description="Client prompt input modality: `text`, `mic_dictation`, or `live_voice`.",
+    )
     stream: bool = Field(default=False, description="Whether streaming SSE is requested.")
 
 
