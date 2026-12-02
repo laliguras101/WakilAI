@@ -344,6 +344,46 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     _scrollChatToBottom();
   }
 
+  Future<void> _handleThreadMenuAction(ChatThread thread, String action) async {
+    switch (action) {
+      case 'pin':
+        await _chatService.togglePin(_effectiveUserId, thread.id);
+        await _refreshThreads();
+        break;
+      case 'rename':
+        await _showRenameDialog(thread);
+        break;
+    }
+  }
+
+  Future<void> _showRenameDialog(ChatThread thread) async {
+    final newTitle = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => _RenameThreadDialog(
+        initialTitle: thread.title,
+        titleText: _tr('Rename Conversation', 'कुराकानीको नाम बदल्नुहोस्'),
+        hintText: _tr(
+          'Enter conversation title',
+          'कुराकानीको शीर्षक लेख्नुहोस्',
+        ),
+        cancelText: _tr('Cancel', 'रद्द गर्नुहोस्'),
+        saveText: _tr('Save', 'सुरक्षित गर्नुहोस्'),
+      ),
+    );
+    if (newTitle == null || newTitle.trim().isEmpty) {
+      return;
+    }
+    await _chatService.renameThread(
+      _effectiveUserId,
+      thread.id,
+      newTitle.trim(),
+    );
+    await _refreshThreads();
+  }
+
+  List<ChatThread> _partitionThreads({required bool pinned}) =>
+      _threads.where((thread) => thread.pinned == pinned).toList();
+
   List<PromptChatSessionRecord> _partitionSessions({required bool pinned}) =>
       _recentSessions.where((session) => session.pinned == pinned).toList();
 
@@ -788,6 +828,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Widget _buildWorkspaceDrawer() {
+    final pinnedThreads = _partitionThreads(pinned: true);
+    final recentThreads = _partitionThreads(pinned: false);
     final pinnedSessions = _partitionSessions(pinned: true);
     final recentSessions = _partitionSessions(pinned: false);
 
@@ -912,6 +954,24 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                           const SizedBox(height: 10),
                         ],
                       ] else ...[
+                        if (pinnedThreads.isNotEmpty) ...[
+                          Text(
+                            _tr('PINNED', 'पिन गरिएका'),
+                            key: const Key('drawer_pinned_section'),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textMuted,
+                              letterSpacing: 0.55,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final thread in pinnedThreads) ...[
+                            _buildChatThreadTile(thread),
+                            const SizedBox(height: 6),
+                          ],
+                          const SizedBox(height: 10),
+                        ],
                         Text(
                           _tr('RECENT INQUIRIES', 'हालैका जिज्ञासाहरू'),
                           key: const Key('drawer_recent_section'),
@@ -923,7 +983,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                           ),
                         ),
                         const SizedBox(height: 8),
-                        if (_threads.isEmpty)
+                        if (recentThreads.isEmpty && pinnedThreads.isEmpty)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 12),
                             child: Text(
@@ -937,16 +997,26 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                               ),
                             ),
                           )
-                        else ...
-                          for (final thread in _threads) ...[
-                            _buildDrawerTile(
-                              icon: Icons.chat_bubble_outline_rounded,
-                              title: thread.title,
-                              subtitle: thread.lastMessage,
-                              onTap: () => unawaited(_selectThread(thread)),
+                        else if (recentThreads.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Text(
+                              _tr(
+                                'No recent conversations.',
+                                'हालैका कुराकानी छैनन्।',
+                              ),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppColors.textSecondary,
+                              ),
                             ),
+                          )
+                        else ...[
+                          for (final thread in recentThreads) ...[
+                            _buildChatThreadTile(thread),
                             const SizedBox(height: 6),
                           ],
+                        ],
                         const SizedBox(height: 10),
                       ],
                       Text(
@@ -1057,6 +1127,94 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     ),
                   ],
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChatThreadTile(ChatThread thread) {
+    final isSelected = thread.id == _activeThreadId;
+    return Material(
+      color: isSelected ? AppColors.surfaceContainer : AppColors.surfaceLow,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        key: Key('chat_thread_tile_${thread.id}'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => unawaited(_selectThread(thread)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+          child: Row(
+            children: [
+              Icon(
+                thread.pinned
+                    ? Icons.push_pin
+                    : Icons.chat_bubble_outline_rounded,
+                size: 16,
+                color: isSelected
+                    ? AppColors.primaryBlack
+                    : AppColors.textSecondary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      thread.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: isSelected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    if (thread.lastMessage.trim().isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        thread.lastMessage,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              PopupMenuButton<String>(
+                key: Key('chat_menu_${thread.id}'),
+                tooltip: _tr('Conversation options', 'कुराकानी विकल्प'),
+                padding: EdgeInsets.zero,
+                icon: const Icon(
+                  Icons.more_vert,
+                  size: 18,
+                  color: AppColors.textSecondary,
+                ),
+                color: AppColors.surfacePure,
+                onSelected: (action) =>
+                    unawaited(_handleThreadMenuAction(thread, action)),
+                itemBuilder: (context) => <PopupMenuEntry<String>>[
+                  PopupMenuItem<String>(
+                    value: 'pin',
+                    child: Text(
+                      thread.pinned
+                          ? _tr('Unpin', 'पिन हटाउनुहोस्')
+                          : _tr('Pin', 'पिन गर्नुहोस्'),
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'rename',
+                    child: Text(_tr('Rename', 'नाम बदल्नुहोस्')),
+                  ),
+                ],
               ),
             ],
           ),
@@ -1490,3 +1648,86 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 }
 
+class _RenameThreadDialog extends StatefulWidget {
+  final String initialTitle;
+  final String titleText;
+  final String hintText;
+  final String cancelText;
+  final String saveText;
+
+  const _RenameThreadDialog({
+    required this.initialTitle,
+    required this.titleText,
+    required this.hintText,
+    required this.cancelText,
+    required this.saveText,
+  });
+
+  @override
+  State<_RenameThreadDialog> createState() => _RenameThreadDialogState();
+}
+
+class _RenameThreadDialogState extends State<_RenameThreadDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialTitle);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surfacePure,
+      surfaceTintColor: Colors.transparent,
+      title: Text(
+        widget.titleText,
+        style: const TextStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+          color: AppColors.textPrimary,
+        ),
+      ),
+      content: TextField(
+        key: const Key('rename_chat_input'),
+        controller: _controller,
+        autofocus: true,
+        maxLength: 200,
+        decoration: InputDecoration(
+          hintText: widget.hintText,
+          filled: true,
+          fillColor: AppColors.surfaceLow,
+        ),
+        onSubmitted: (value) {
+          if (value.trim().isNotEmpty) {
+            Navigator.of(context).pop(value.trim());
+          }
+        },
+      ),
+      actions: [
+        TextButton(
+          key: const Key('rename_chat_cancel_button'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(widget.cancelText),
+        ),
+        ElevatedButton(
+          key: const Key('rename_chat_confirm_button'),
+          onPressed: () {
+            final value = _controller.text.trim();
+            if (value.isNotEmpty) {
+              Navigator.of(context).pop(value);
+            }
+          },
+          child: Text(widget.saveText),
+        ),
+      ],
+    );
+  }
+}
