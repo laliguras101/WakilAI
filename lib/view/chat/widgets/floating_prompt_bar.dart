@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../constants/app_colors.dart';
 import '../../../models/prompt_models.dart';
+import '../../../services/dictation_service.dart';
 import '../../../services/prompt_backend_service.dart';
 
 /// Optional speech-to-text capture hook returning a spoken transcript string.
@@ -34,6 +35,10 @@ class FloatingPromptBar extends StatefulWidget {
   /// action when a native recognizer is connected.
   final PromptDictationCallback? onRequestDictation;
 
+  /// Optional US-18 speech-to-text service coordinating live EN/NP dictation
+  /// and `VOICE` persistence.
+  final DictationService? dictationService;
+
   /// Localized placeholder text shown in the prompt `TextField`.
   final String hintText;
 
@@ -48,9 +53,9 @@ class FloatingPromptBar extends StatefulWidget {
     required this.backendService,
     this.onSubmit,
     this.onRequestDictation,
+    this.dictationService,
     this.hintText = 'Ask Wakil...',
-    this.disclaimerText =
-        'Wakil provides statutory legal reference under\nNepalese law, not certified legal advocacy.',
+    this.disclaimerText = 'Wakil provides statutory legal reference under\nNepalese law, not certified legal advocacy.',
   });
 
   @override
@@ -63,14 +68,8 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
       label: 'English',
       transcript: 'Explain residential tenant security deposit rights in Nepal',
     ),
-    (
-      label: 'नेपाली',
-      transcript: 'घरबहाल धरौटी फिर्ता कानून के छ?',
-    ),
-    (
-      label: 'Nepglish',
-      transcript: 'Gharbahal dafa 391 ke ho?',
-    ),
+    (label: 'नेपाली', transcript: 'घरबहाल धरौटी फिर्ता कानून के छ?'),
+    (label: 'Nepglish', transcript: 'Gharbahal dafa 391 ke ho?'),
   ];
 
   static const List<({String label, String transcript})> _liveVoicePresets = [
@@ -91,12 +90,18 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
 
   late String _lastBackendDraft;
   bool _isSyncingFromBackend = false;
+  String _preDictationDraft = '';
 
   @override
   void initState() {
     super.initState();
     _lastBackendDraft = widget.backendService.draft;
-    _attachListeners(widget.focusNode, widget.controller, widget.backendService);
+    _attachListeners(
+      widget.focusNode,
+      widget.controller,
+      widget.backendService,
+      widget.dictationService,
+    );
     _reconcileInitialDraft();
   }
 
@@ -117,11 +122,20 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
       widget.backendService.addListener(_onBackendChanged);
       _reconcileInitialDraft();
     }
+    if (oldWidget.dictationService != widget.dictationService) {
+      oldWidget.dictationService?.removeListener(_onDictationChanged);
+      widget.dictationService?.addListener(_onDictationChanged);
+    }
   }
 
   @override
   void dispose() {
-    _detachListeners(widget.focusNode, widget.controller, widget.backendService);
+    _detachListeners(
+      widget.focusNode,
+      widget.controller,
+      widget.backendService,
+      widget.dictationService,
+    );
     super.dispose();
   }
 
@@ -129,20 +143,30 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     FocusNode focusNode,
     TextEditingController controller,
     PromptBackendService backendService,
+    DictationService? dictationService,
   ) {
     focusNode.addListener(_onFocusChanged);
     controller.addListener(_onControllerChanged);
     backendService.addListener(_onBackendChanged);
+    dictationService?.addListener(_onDictationChanged);
   }
 
   void _detachListeners(
     FocusNode focusNode,
     TextEditingController controller,
     PromptBackendService backendService,
+    DictationService? dictationService,
   ) {
     focusNode.removeListener(_onFocusChanged);
     controller.removeListener(_onControllerChanged);
     backendService.removeListener(_onBackendChanged);
+    dictationService?.removeListener(_onDictationChanged);
+  }
+
+  void _onDictationChanged() {
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   void _reconcileInitialDraft() {
@@ -206,16 +230,72 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
       await widget.backendService.submitPrompt(text);
       return;
     }
+    final isVoiceDictated =
+        widget.backendService.modality == PromptInputModality.voiceDictation ||
+        widget.backendService.isDictating;
+    final dictation = widget.dictationService;
+    if (dictation != null && dictation.snapshot.isActive) {
+      await dictation.stopDictation();
+    }
     final reply = await widget.backendService.submitPrompt(text);
     if (reply != null) {
+      if (dictation != null && isVoiceDictated) {
+        unawaited(
+          dictation.recordVoiceInquiry(
+            content: text,
+            userIdentifier: widget.backendService.userId,
+            chatId: widget.backendService.chatId,
+            isVoiceOrigin: true,
+          ),
+        );
+      }
       widget.onSubmit?.call();
     }
   }
 
   void _handleMicToggle() {
     widget.backendService.toggleMicDictation();
+    final dictation = widget.dictationService;
     if (widget.backendService.isDictating) {
       widget.focusNode.requestFocus();
+      if (dictation != null) {
+        _preDictationDraft = widget.controller.text;
+        unawaited(_startLiveDictation(dictation));
+      }
+    } else if (dictation != null && dictation.snapshot.isActive) {
+      unawaited(dictation.stopDictation());
+    }
+  }
+
+  Future<void> _startLiveDictation(DictationService dictation) async {
+    await dictation.startDictation(
+      existingDraft: _preDictationDraft,
+      onTranscriptApplied: (mergedText, isFinal) {
+        if (!mounted) {
+          return;
+        }
+        _lastBackendDraft = mergedText;
+        _applyControllerText(mergedText);
+        unawaited(widget.backendService.updateDraft(mergedText));
+        if (isFinal) {
+          widget.focusNode.requestFocus();
+        }
+      },
+    );
+  }
+
+  Future<void> _handleCancelDictation() async {
+    final dictation = widget.dictationService;
+    if (dictation != null) {
+      await dictation.cancelDictation();
+      if (mounted && widget.controller.text != _preDictationDraft) {
+        _lastBackendDraft = _preDictationDraft;
+        _applyControllerText(_preDictationDraft);
+        unawaited(widget.backendService.updateDraft(_preDictationDraft));
+      }
+    }
+    if (widget.backendService.isDictating) {
+      widget.backendService.toggleMicDictation();
     }
   }
 
@@ -228,6 +308,24 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     String? spoken;
     if (widget.onRequestDictation != null) {
       spoken = await widget.onRequestDictation!();
+    } else {
+      final dictation = widget.dictationService;
+      if (dictation != null) {
+        if (dictation.snapshot.isActive) {
+          await dictation.stopDictation();
+          if (widget.controller.text.trim().isNotEmpty) {
+            widget.focusNode.requestFocus();
+            return;
+          }
+        } else {
+          _preDictationDraft = widget.controller.text;
+          await _startLiveDictation(dictation);
+          if (dictation.snapshot.status == DictationStatus.completed ||
+              dictation.snapshot.status == DictationStatus.error) {
+            return;
+          }
+        }
+      }
     }
     final transcript = (spoken != null && spoken.trim().isNotEmpty)
         ? spoken.trim()
@@ -272,8 +370,9 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                             width: 40,
                             height: 4,
                             decoration: BoxDecoration(
-                              color: AppColors.outlineVariant
-                                  .withValues(alpha: 0.6),
+                              color: AppColors.outlineVariant.withValues(
+                                alpha: 0.6,
+                              ),
                               borderRadius: BorderRadius.circular(9999),
                             ),
                           ),
@@ -288,9 +387,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                                 color: AppColors.primaryBlack,
                                 shape: BoxShape.circle,
                               ),
-                              child: Center(
-                                child: buildWaveformGraphic(),
-                              ),
+                              child: Center(child: buildWaveformGraphic()),
                             ),
                             const SizedBox(width: 12),
                             const Expanded(
@@ -345,9 +442,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                           decoration: BoxDecoration(
                             color: AppColors.surfaceLow,
                             borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: AppColors.surfaceHighest,
-                            ),
+                            border: Border.all(color: AppColors.surfaceHighest),
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -561,10 +656,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                         : AppColors.surfaceLow,
                     borderRadius: BorderRadius.circular(28),
                     border: hasFocus
-                        ? Border.all(
-                            color: AppColors.primaryBlack,
-                            width: 1.75,
-                          )
+                        ? Border.all(color: AppColors.primaryBlack, width: 1.75)
                         : Border.all(
                             color: AppColors.surfaceHighest,
                             width: 1.0,
@@ -572,15 +664,17 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                     boxShadow: hasFocus
                         ? [
                             BoxShadow(
-                              color:
-                                  AppColors.primaryBlack.withValues(alpha: 0.12),
+                              color: AppColors.primaryBlack.withValues(
+                                alpha: 0.12,
+                              ),
                               blurRadius: 16,
                               spreadRadius: 0,
                               offset: const Offset(0, 6),
                             ),
                             BoxShadow(
-                              color:
-                                  AppColors.primaryBlack.withValues(alpha: 0.06),
+                              color: AppColors.primaryBlack.withValues(
+                                alpha: 0.06,
+                              ),
                               blurRadius: 6,
                               spreadRadius: -1,
                               offset: const Offset(0, 2),
@@ -588,15 +682,17 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                           ]
                         : [
                             BoxShadow(
-                              color:
-                                  AppColors.primaryBlack.withValues(alpha: 0.10),
+                              color: AppColors.primaryBlack.withValues(
+                                alpha: 0.10,
+                              ),
                               blurRadius: 6,
                               spreadRadius: -1,
                               offset: const Offset(0, 4),
                             ),
                             BoxShadow(
-                              color:
-                                  AppColors.primaryBlack.withValues(alpha: 0.10),
+                              color: AppColors.primaryBlack.withValues(
+                                alpha: 0.10,
+                              ),
                               blurRadius: 4,
                               spreadRadius: -2,
                               offset: const Offset(0, 2),
@@ -728,13 +824,28 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
   }
 
   Widget _buildDictationBanner() {
+    final dictationSnapshot = widget.dictationService?.snapshot;
+    final isError = dictationSnapshot?.status == DictationStatus.error;
+    final isActive = dictationSnapshot?.isActive ?? false;
+    final statusHeadline = isError
+        ? 'Dictation Unavailable'
+        : (dictationSnapshot?.status == DictationStatus.completed
+              ? 'Voice Transcribed'
+              : 'Voice Dictation Active');
+    final statusSubcopy =
+        dictationSnapshot?.statusMessage ??
+        'Tap Transcribe or select a quick phrase';
+
     return Container(
       key: const Key('us17_dictation_banner'),
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       decoration: BoxDecoration(
-        color: AppColors.surfacePure,
+        color: isError ? AppColors.errorContainer : AppColors.surfacePure,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.primaryBlack, width: 1.25),
+        border: Border.all(
+          color: isError ? AppColors.crimsonError : AppColors.primaryBlack,
+          width: 1.25,
+        ),
         boxShadow: [
           BoxShadow(
             color: AppColors.primaryBlack.withValues(alpha: 0.06),
@@ -748,42 +859,107 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
         children: [
           Row(
             children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: const BoxDecoration(
-                  color: AppColors.primaryBlack,
-                  shape: BoxShape.circle,
+              if (false)
+                const SizedBox.shrink()
+              else
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: isError
+                        ? AppColors.crimsonError
+                        : AppColors.primaryBlack,
+                    shape: BoxShape.circle,
+                  ),
                 ),
-              ),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Voice Dictation Active',
+                      statusHeadline,
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
+                        color: isError
+                            ? AppColors.onErrorContainer
+                            : AppColors.textPrimary,
                       ),
                     ),
                     Text(
-                      'Tap Transcribe or select a quick phrase',
+                      statusSubcopy,
+                      key: isError
+                          ? const Key('us18_dictation_error_text')
+                          : null,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11,
-                        color: AppColors.textSecondary,
+                        color: isError
+                            ? AppColors.onErrorContainer
+                            : AppColors.textSecondary,
                       ),
                     ),
                   ],
                 ),
               ),
+              if (false) ...[
+                Material(
+                  color: AppColors.surfaceContainer,
+                  borderRadius: BorderRadius.circular(9999),
+                  child: InkWell(
+                    key: const Key('us18_dictation_locale_toggle'),
+                    borderRadius: BorderRadius.circular(9999),
+                    onTap: () => unawaited(
+                      widget.dictationService!.toggleLocale(
+                        userIdentifier: widget.backendService.userId,
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        dictationSnapshot!.locale.shortBadge,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
+              if (isError && widget.dictationService != null)
+                TextButton(
+                  key: const Key('us18_dictation_retry_button'),
+                  onPressed: () =>
+                      unawaited(_startLiveDictation(widget.dictationService!)),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.onErrorContainer,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text(
+                    'Retry',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
               TextButton(
                 key: const Key('us17_dictation_cancel_button'),
-                onPressed: widget.backendService.toggleMicDictation,
+                onPressed: () => unawaited(_handleCancelDictation()),
                 style: TextButton.styleFrom(
-                  foregroundColor: AppColors.textSecondary,
+                  foregroundColor: isError
+                      ? AppColors.onErrorContainer
+                      : AppColors.textSecondary,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
                     vertical: 4,
@@ -793,10 +969,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                 ),
                 child: const Text(
                   'Cancel',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),
             ],
@@ -818,11 +991,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          Icons.mic,
-                          size: 13,
-                          color: AppColors.surfacePure,
-                        ),
+                        Icon(Icons.mic, size: 13, color: AppColors.surfacePure),
                         SizedBox(width: 4),
                         Text(
                           'Transcribe',
@@ -871,6 +1040,32 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildSoundLevelMeter(double level) {
+    final normalized = level.clamp(0.15, 1.0);
+    final bars = <double>[
+      6.0 + 7.0 * normalized,
+      8.0 + 9.0 * normalized,
+      6.0 + 6.0 * normalized,
+    ];
+    return Row(
+      key: const Key('us18_sound_meter'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (int i = 0; i < bars.length; i++) ...[
+          Container(
+            width: 2.5,
+            height: bars[i],
+            decoration: BoxDecoration(
+              color: AppColors.primaryBlack,
+              borderRadius: BorderRadius.circular(9999),
+            ),
+          ),
+          if (i < bars.length - 1) const SizedBox(width: 2),
+        ],
+      ],
     );
   }
 
@@ -984,10 +1179,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
 class _ScriptBadgePill extends StatelessWidget {
   final DetectedInputScript script;
 
-  const _ScriptBadgePill({
-    super.key,
-    required this.script,
-  });
+  const _ScriptBadgePill({super.key, required this.script});
 
   @override
   Widget build(BuildContext context) {
