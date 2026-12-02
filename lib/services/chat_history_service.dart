@@ -1149,6 +1149,105 @@ class ChatHistoryService {
     }
   }
 
+  /// Loads the persisted language preference (`'EN'` or `'NP'`, or `null` when
+  /// unset) for [userId].
+  Future<String?> loadPreferredLanguage(String userId) async {
+    final safeUid = sanitizeId(userId);
+    final cached = _languageCache[safeUid];
+
+    final firestore = _liveFirestore;
+    if (firestore != null) {
+      try {
+        final doc = await firestore
+            .collection('users')
+            .doc(safeUid)
+            .collection('settings')
+            .doc('preferences')
+            .get()
+            .timeout(_operationTimeout);
+        if (doc.exists) {
+          final remoteLang = doc.data()?['preferredLanguage'];
+          if (remoteLang is String &&
+              (remoteLang == 'EN' || remoteLang == 'NP')) {
+            _languageCache[safeUid] = remoteLang;
+            await _localStore.write(_languageKeyForUser(safeUid), remoteLang);
+            return remoteLang;
+          }
+        }
+      } catch (error) {
+        debugPrint(
+          'Wakil ChatHistoryService loadPreferredLanguage warning: $error',
+        );
+      }
+    }
+
+    if (cached != null) {
+      return cached;
+    }
+
+    final stored = await _localStore.read(_languageKeyForUser(safeUid));
+    if (stored != null && stored.trim().isNotEmpty) {
+      final normalized = normalizeLanguageCode(stored);
+      _languageCache[safeUid] = normalized;
+      return normalized;
+    }
+    return null;
+  }
+
+  /// Persists the preferred language (`'EN'` or `'NP'`) locally and in
+  /// Firestore `/users/{safeUid}/settings/preferences`.
+  Future<String> savePreferredLanguage(
+    String userId,
+    String languageCode,
+  ) async {
+    final safeUid = sanitizeId(userId);
+    final normalized = normalizeLanguageCode(languageCode);
+
+    _languageCache[safeUid] = normalized;
+    await _localStore.write(_languageKeyForUser(safeUid), normalized);
+
+    final firestore = _liveFirestore;
+    if (firestore != null) {
+      try {
+        final settingsRef = firestore
+            .collection('users')
+            .doc(safeUid)
+            .collection('settings')
+            .doc('preferences');
+
+        final existing = await settingsRef.get().timeout(_operationTimeout);
+        if (existing.exists) {
+          await settingsRef
+              .update(<String, dynamic>{
+                'preferredLanguage': normalized,
+                'updatedAt': FieldValue.serverTimestamp(),
+              })
+              .timeout(_operationTimeout);
+        } else {
+          await settingsRef
+              .set(<String, dynamic>{
+                'userId': safeUid,
+                'systemPrompt': _defaultSystemPrompt,
+                'foundationModel': _defaultFoundationModel,
+                'temperature': _defaultTemperature,
+                'maxOutputTokens': _defaultMaxOutputTokens,
+                'preferredLanguage': normalized,
+                'disclaimerAccepted': true,
+                'createdAt': FieldValue.serverTimestamp(),
+                'updatedAt': FieldValue.serverTimestamp(),
+              })
+              .timeout(_operationTimeout);
+        }
+      } catch (error) {
+        debugPrint(
+          'Wakil ChatHistoryService savePreferredLanguage warning: $error',
+        );
+      }
+    }
+
+    return normalized;
+  }
+
   Future<({String answer, List<String> citations, String language})>
   _generateAssistantReply({
     required String query,
