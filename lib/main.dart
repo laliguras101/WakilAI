@@ -35,12 +35,14 @@ class WakilApp extends StatefulWidget {
   final AppRouteState initialRoute;
   final AuthService? authService;
   final ChatHistoryService? chatHistoryService;
+  final DictationService? dictationService;
 
   const WakilApp({
     super.key,
     this.initialRoute = AppRouteState.splash,
     this.authService,
     this.chatHistoryService,
+    this.dictationService,
   });
 
   @override
@@ -68,9 +70,11 @@ class _WakilAppState extends State<WakilApp> {
     final isWidgetTestBinding = WidgetsBinding.instance.runtimeType
         .toString()
         .contains('TestWidgetsFlutterBinding');
-    _authService = widget.authService ??
+    _authService =
+        widget.authService ??
         (isWidgetTestBinding ? AuthService.localFallback() : AuthService());
-    _chatHistoryService = widget.chatHistoryService ??
+    _chatHistoryService =
+        widget.chatHistoryService ??
         (isWidgetTestBinding
             ? ChatHistoryService.localFallback()
             : ChatHistoryService());
@@ -86,9 +90,7 @@ class _WakilAppState extends State<WakilApp> {
   @override
   void dispose() {
     if (_ownsAuthService) {
-      unawaited(
-        _pendingAuthTask.whenComplete(() => _authService.dispose()),
-      );
+      unawaited(_pendingAuthTask.whenComplete(() => _authService.dispose()));
     }
     super.dispose();
   }
@@ -105,10 +107,11 @@ class _WakilAppState extends State<WakilApp> {
   }
 
   Future<void> _restoreRememberedSessionIfSplash() async {
-    final disclaimerStateFuture =
-        _authService.sessionService.readDisclaimerAcceptanceState();
-    _pendingDisclaimerCheck =
-        disclaimerStateFuture.then((state) => state == true);
+    final disclaimerStateFuture = _authService.sessionService
+        .readDisclaimerAcceptanceState();
+    _pendingDisclaimerCheck = disclaimerStateFuture.then(
+      (state) => state == true,
+    );
     final disclaimerState = await disclaimerStateFuture;
     final acceptedDisclaimer = disclaimerState == true;
     final explicitlyDeclinedDisclaimer = disclaimerState == false;
@@ -144,7 +147,8 @@ class _WakilAppState extends State<WakilApp> {
   }
 
   String get _workspaceUserId {
-    final rawUid = _authService.currentUser?.uid ??
+    final rawUid =
+        _authService.currentUser?.uid ??
         _authService.sessionService.activeSession?.userId;
     if (rawUid != null && rawUid.trim().isNotEmpty) {
       return ChatHistoryService.sanitizeId(rawUid);
@@ -166,8 +170,9 @@ class _WakilAppState extends State<WakilApp> {
   }
 
   void _routeToWorkspace(String identifier) {
-    final isAdmin =
-        _authService.roleRoutingService.isAdminIdentifier(identifier);
+    final isAdmin = _authService.roleRoutingService.isAdminIdentifier(
+      identifier,
+    );
     setState(() {
       _userIdentifier = identifier;
       _currentRoute = isAdmin
@@ -182,7 +187,8 @@ class _WakilAppState extends State<WakilApp> {
   void _applyAuthSuccess(AuthResult result) {
     final user = result.user;
     final identifier = user?.identifier ?? _userIdentifier;
-    final destination = result.destination ??
+    final destination =
+        result.destination ??
         _authService.roleRoutingService.destinationForIdentifier(identifier);
     setState(() {
       _userIdentifier = identifier;
@@ -289,9 +295,7 @@ class _WakilAppState extends State<WakilApp> {
         ),
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          foregroundColor: AppColors.primaryBlack,
-        ),
+        style: TextButton.styleFrom(foregroundColor: AppColors.primaryBlack),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
@@ -337,9 +341,7 @@ class _WakilAppState extends State<WakilApp> {
         }),
         checkColor: WidgetStateProperty.all(AppColors.surfacePure),
         side: const BorderSide(color: AppColors.textMuted, width: 1.5),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(4),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
@@ -387,8 +389,9 @@ class _WakilAppState extends State<WakilApp> {
         return SplashScreen(
           hasAcceptedDisclaimer: _hasAcceptedDisclaimer,
           checkDisclaimerAccepted: () async {
-            final accepted = await (_pendingDisclaimerCheck ??
-                _authService.sessionService.hasAcceptedDisclaimer());
+            final accepted =
+                await (_pendingDisclaimerCheck ??
+                    _authService.sessionService.hasAcceptedDisclaimer());
             if (mounted && accepted != _hasAcceptedDisclaimer) {
               setState(() {
                 _hasAcceptedDisclaimer = accepted;
@@ -455,8 +458,9 @@ class _WakilAppState extends State<WakilApp> {
           onLoginSuccess: (email) {
             _handleAuthenticatedNavigation(
               email,
-              authProvider:
-                  email == 'citizen.google@wakil.ai' ? 'google.com' : 'password',
+              authProvider: email == 'citizen.google@wakil.ai'
+                  ? 'google.com'
+                  : 'password',
             );
           },
           onSkipAuth: () {
@@ -608,12 +612,14 @@ class _WakilAppState extends State<WakilApp> {
           userIdentifier: _userIdentifier,
           userId: _workspaceUserId,
           chatHistoryService: _chatHistoryService,
+          dictationService: widget.dictationService,
           initialLanguage: _preferredLanguage,
           onLanguageChanged: (lang) {
             if (mounted) {
               setState(() {
-                _preferredLanguage =
-                    ChatHistoryService.normalizeLanguageCode(lang);
+                _preferredLanguage = ChatHistoryService.normalizeLanguageCode(
+                  lang,
+                );
               });
             }
           },
