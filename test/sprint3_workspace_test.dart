@@ -400,6 +400,38 @@ void main() {
         );
         expect(renameOp.payload!['title'], 'Tenancy Review');
 
+        // Language preferences: create writes all 9 SystemConfig keys, then update patches only preferredLanguage & updatedAt.
+        await service.savePreferredLanguage(uid, 'NP');
+        const prefPath = 'users/$uid/settings/preferences';
+        final prefCreate = fakeFirestore.store.ops.firstWhere(
+          (op) => op.type == 'set' && op.path == prefPath,
+        );
+        expect(
+          prefCreate.payload!.keys.toSet(),
+          equals(<String>{
+            'userId',
+            'systemPrompt',
+            'foundationModel',
+            'temperature',
+            'maxOutputTokens',
+            'preferredLanguage',
+            'disclaimerAccepted',
+            'createdAt',
+            'updatedAt',
+          }),
+        );
+        expect(prefCreate.payload!['preferredLanguage'], 'NP');
+
+        await service.savePreferredLanguage(uid, 'EN');
+        final prefUpdate = fakeFirestore.store.ops.lastWhere(
+          (op) => op.type == 'update' && op.path == prefPath,
+        );
+        expect(
+          prefUpdate.payload!.keys.toSet(),
+          equals(<String>{'preferredLanguage', 'updatedAt'}),
+        );
+        expect(prefUpdate.payload!['preferredLanguage'], 'EN');
+
         // Delete removes child message docs and parent chat doc.
         await service.deleteThread(uid, turn.thread.id);
         expect(fakeFirestore.store.docs.containsKey(userMsgPath), isFalse);
@@ -964,5 +996,83 @@ void main() {
       },
     );
 
+    for (final vp in <Size>[const Size(390, 844), const Size(800, 600)]) {
+      testWidgets(
+        'US-21: EN / ने drawer toggle updates UI labels immediately & persists (${vp.width.toInt()}x${vp.height.toInt()})',
+        (WidgetTester tester) async {
+          await configureViewport(tester, vp);
+          final sharedStore = InMemoryKeyValueStore();
+          final service1 = ChatHistoryService.localFallback(
+            localStore: sharedStore,
+          );
+          String? notifiedLanguage;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: MainWorkspaceScreen(
+                userIdentifier: 'bhugol.gautam1@gmail.com',
+                userId: 'uid_lang_test',
+                chatHistoryService: service1,
+                onLanguageChanged: (lang) => notifiedLanguage = lang,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('Namaste, User'), findsOneWidget);
+          expect(find.text('SUGGESTED TOPICS'), findsOneWidget);
+
+          // Open drawer and verify EN/ने pill + Sign Out are visible with zero overflow.
+          await tester.tap(find.byTooltip('Workspace Menu'));
+          await tester.pumpAndSettle();
+
+          expect(find.byKey(const Key('language_toggle_pill')), findsOneWidget);
+          expect(find.text('Sign Out'), findsOneWidget);
+
+          await tester.tap(find.byKey(const Key('lang_option_np')));
+          await tester.pumpAndSettle();
+
+          expect(notifiedLanguage, 'NP');
+          expect(find.text('+ नयाँ कानुनी जिज्ञासा'), findsOneWidget);
+          expect(find.text('साइन आउट'), findsOneWidget);
+
+          // Close drawer and check main workspace labels switched to Nepali.
+          Navigator.of(tester.element(find.byType(Drawer))).pop();
+          await tester.pumpAndSettle();
+
+          expect(find.text('नमस्ते, प्रयोगकर्ता'), findsOneWidget);
+          expect(find.text('सुझाव गरिएका विषयहरू'), findsOneWidget);
+          expect(
+            find.text('नेपालमा आवासीय घरबहाल सम्झौताको विश्लेषण गर्नुहोस्'),
+            findsOneWidget,
+          );
+
+          // Reload screen with fresh service sharing store -> Nepali persists.
+          final service2 = ChatHistoryService.localFallback(
+            localStore: sharedStore,
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey('reloaded_lang_${vp.width.toInt()}'),
+              home: MainWorkspaceScreen(
+                userIdentifier: 'bhugol.gautam1@gmail.com',
+                userId: 'uid_lang_test',
+                chatHistoryService: service2,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('नमस्ते, प्रयोगकर्ता'), findsOneWidget);
+
+          // Toggle back to EN.
+          await tester.tap(find.byTooltip('Workspace Menu'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('lang_option_en')));
+          await tester.pumpAndSettle();
+          expect(find.text('Sign Out'), findsOneWidget);
+        },
+      );
+    }
   });
 }
