@@ -379,6 +379,66 @@ void main() {
           'Muluki Dewani Samhita 2074, Sec. 383',
         ]);
 
+        // Pin, rename, and delete respect allowed update keys and clean up.
+        await service.togglePin(uid, turn.thread.id);
+        final pinOp = fakeFirestore.store.ops.lastWhere(
+          (op) => op.type == 'update' && op.path == chatDocPath,
+        );
+        expect(
+          pinOp.payload!.keys.toSet(),
+          equals(<String>{'pinned', 'updatedAt'}),
+        );
+        expect(pinOp.payload!['pinned'], isTrue);
+
+        await service.renameThread(uid, turn.thread.id, 'Tenancy Review');
+        final renameOp = fakeFirestore.store.ops.lastWhere(
+          (op) => op.type == 'update' && op.path == chatDocPath,
+        );
+        expect(
+          renameOp.payload!.keys.toSet(),
+          equals(<String>{'title', 'updatedAt'}),
+        );
+        expect(renameOp.payload!['title'], 'Tenancy Review');
+
+        // Delete removes child message docs and parent chat doc.
+        await service.deleteThread(uid, turn.thread.id);
+        expect(fakeFirestore.store.docs.containsKey(userMsgPath), isFalse);
+        expect(fakeFirestore.store.docs.containsKey(assistantMsgPath), isFalse);
+        expect(fakeFirestore.store.docs.containsKey(chatDocPath), isFalse);
+      },
+    );
+
+    test(
+      'loadThreads sorts pinned first then updatedAt descending & local cache persists',
+      () async {
+        final sharedStore = InMemoryKeyValueStore();
+        final service1 = ChatHistoryService.localFallback(
+          localStore: sharedStore,
+        );
+
+        const uid = 'uid_sort_test';
+        final first = await service1.createThread(uid, title: 'First Inquiry');
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        final second = await service1.createThread(
+          uid,
+          title: 'Second Inquiry',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        final third = await service1.createThread(uid, title: 'Third Inquiry');
+
+        // Pin the oldest thread -> should move to index 0; unpinned remain descending.
+        await service1.togglePin(uid, first.id);
+
+        final service2 = ChatHistoryService.localFallback(
+          localStore: sharedStore,
+        );
+        final threads = await service2.loadThreads(uid);
+        expect(threads.map((t) => t.id).toList(), <String>[
+          first.id,
+          third.id,
+          second.id,
+        ]);
+        expect(threads.first.pinned, isTrue);
       },
     );
 
@@ -670,6 +730,140 @@ void main() {
           ),
           findsWidgets,
         );
+      },
+    );
+
+    testWidgets(
+      'US-20: Pinned/Recent 3-dot Pin, Rename dialog, Delete active thread & WakilApp integration',
+      (WidgetTester tester) async {
+        await configureViewport(tester, const Size(800, 600));
+        final service = ChatHistoryService.localFallback();
+        const uid = 'uid_us20';
+
+        final threadA = await service.createThread(
+          uid,
+          title: 'Property Inheritance Claim',
+        );
+        await service.appendTurn(
+          uid,
+          threadA.id,
+          'Property Inheritance Claim',
+          assistantResponse: 'Equal coparcenary shares under Muluki Dewani.',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MainWorkspaceScreen(
+              userIdentifier: 'bhugol.gautam1@gmail.com',
+              userId: uid,
+              chatHistoryService: service,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Open drawer and tap threadA to make it active.
+        await tester.tap(find.byTooltip('Workspace Menu'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(Key('chat_thread_tile_${threadA.id}')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('chat_thread_list')), findsOneWidget);
+
+        // Open drawer, open 3-dot menu -> Pin.
+        await tester.tap(find.byTooltip('Workspace Menu'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(Key('chat_menu_${threadA.id}')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Pin'));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('drawer_pinned_section')), findsOneWidget);
+
+        // 3-dot menu -> Rename via dialog.
+        await tester.tap(find.byKey(Key('chat_menu_${threadA.id}')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Rename'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('rename_chat_input')),
+          'Ancestral Partition Deed',
+        );
+        await tester.tap(find.byKey(const Key('rename_chat_confirm_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Ancestral Partition Deed'), findsWidgets);
+
+        // 3-dot menu -> Delete active thread -> deletes & resets main view to starter state.
+        await tester.tap(find.byKey(Key('chat_menu_${threadA.id}')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Delete'));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(Key('chat_thread_tile_${threadA.id}')), findsNothing);
+        Navigator.of(tester.element(find.byType(Drawer))).pop();
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('chat_thread_list')), findsNothing);
+        expect(
+          find.byKey(const Key('starter_suggestion_card_0')),
+          findsOneWidget,
+        );
+
+        // WakilApp end-to-end wiring smoke check.
+        final authService = AuthService.localFallback();
+        addTearDown(authService.dispose);
+        await tester.pumpWidget(
+          WakilApp(
+            initialRoute: AppRouteState.mainWorkspace,
+            authService: authService,
+            chatHistoryService: service,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final card2Finder = find.byKey(
+          const Key('starter_suggestion_card_2'),
+        );
+        await tester.ensureVisible(card2Finder);
+        await tester.pumpAndSettle();
+        await tester.tap(card2Finder);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('us17_send_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('chat_thread_list')), findsOneWidget);
+        expect(find.textContaining('Companies Act 2063'), findsWidgets);
+
+        // Header New Chat resets view, then US-17 Live Voice submits via ChatHistoryService.
+        await tester.tap(find.byKey(const Key('us17_new_chat_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('us17_live_voice_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('घरबहाल धरौटी नियम'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('us17_live_voice_submit_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('chat_thread_list')), findsOneWidget);
+        final voiceBadgeFinder = find.descendant(
+          of: find.byKey(const Key('chat_thread_list')),
+          matching: find.text('VOICE', skipOffstage: false),
+          skipOffstage: false,
+        );
+        await tester.ensureVisible(voiceBadgeFinder);
+        await tester.pumpAndSettle();
+        expect(find.text('VOICE'), findsOneWidget);
+        final nepaliReplyFinder = find.descendant(
+          of: find.byKey(const Key('chat_thread_list')),
+          matching: find.textContaining('मुलुकी देवानी', skipOffstage: false),
+          skipOffstage: false,
+        );
+        await tester.ensureVisible(nepaliReplyFinder.first);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('मुलुकी देवानी'), findsWidgets);
       },
     );
 
