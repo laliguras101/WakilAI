@@ -998,6 +998,157 @@ class ChatHistoryService {
     );
   }
 
+  /// Toggles the `pinned` status of [threadId] for [userId].
+  Future<ChatThread?> togglePin(String userId, String threadId) async {
+    final safeUid = sanitizeId(userId);
+    final safeChatId = sanitizeId(threadId, fallback: 'chat_default');
+    final cache = await _readCache(safeUid);
+
+    ChatThread? target;
+    for (final thread in cache.threads) {
+      if (thread.id == safeChatId) {
+        target = thread;
+        break;
+      }
+    }
+    if (target == null) {
+      return null;
+    }
+
+    final updated = target.copyWith(
+      pinned: !target.pinned,
+      updatedAt: DateTime.now().toUtc(),
+    );
+
+    final nextThreads = cache.threads
+        .map((t) => t.id == safeChatId ? updated : t)
+        .toList();
+    await _writeCache(
+      safeUid,
+      _UserChatCache(
+        threads: nextThreads,
+        messagesByThread: cache.messagesByThread,
+      ),
+    );
+
+    final firestore = _liveFirestore;
+    if (firestore != null) {
+      try {
+        await firestore
+            .collection('users')
+            .doc(safeUid)
+            .collection('chats')
+            .doc(safeChatId)
+            .update(updated.toFirestoreUpdate(pinned: updated.pinned))
+            .timeout(_operationTimeout);
+      } catch (error) {
+        debugPrint('Wakil ChatHistoryService togglePin warning: $error');
+      }
+    }
+
+    return updated;
+  }
+
+  /// Renames [threadId] for [userId] to [newTitle].
+  Future<ChatThread?> renameThread(
+    String userId,
+    String threadId,
+    String newTitle,
+  ) async {
+    final trimmed = newTitle.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+
+    final safeUid = sanitizeId(userId);
+    final safeChatId = sanitizeId(threadId, fallback: 'chat_default');
+    final cache = await _readCache(safeUid);
+
+    ChatThread? target;
+    for (final thread in cache.threads) {
+      if (thread.id == safeChatId) {
+        target = thread;
+        break;
+      }
+    }
+    if (target == null) {
+      return null;
+    }
+
+    final cleanTitle = clampTitle(trimmed, language: target.language);
+    final updated = target.copyWith(
+      title: cleanTitle,
+      updatedAt: DateTime.now().toUtc(),
+    );
+
+    final nextThreads = cache.threads
+        .map((t) => t.id == safeChatId ? updated : t)
+        .toList();
+    await _writeCache(
+      safeUid,
+      _UserChatCache(
+        threads: nextThreads,
+        messagesByThread: cache.messagesByThread,
+      ),
+    );
+
+    final firestore = _liveFirestore;
+    if (firestore != null) {
+      try {
+        await firestore
+            .collection('users')
+            .doc(safeUid)
+            .collection('chats')
+            .doc(safeChatId)
+            .update(updated.toFirestoreUpdate(title: cleanTitle))
+            .timeout(_operationTimeout);
+      } catch (error) {
+        debugPrint('Wakil ChatHistoryService renameThread warning: $error');
+      }
+    }
+
+    return updated;
+  }
+
+  /// Deletes [threadId] and its child messages for [userId].
+  Future<void> deleteThread(String userId, String threadId) async {
+    final safeUid = sanitizeId(userId);
+    final safeChatId = sanitizeId(threadId, fallback: 'chat_default');
+    final cache = await _readCache(safeUid);
+
+    final nextThreads = cache.threads.where((t) => t.id != safeChatId).toList();
+    final nextMessages = Map<String, List<ChatMessage>>.from(
+      cache.messagesByThread,
+    )..remove(safeChatId);
+
+    await _writeCache(
+      safeUid,
+      _UserChatCache(threads: nextThreads, messagesByThread: nextMessages),
+    );
+
+    final firestore = _liveFirestore;
+    if (firestore != null) {
+      try {
+        final chatRef = firestore
+            .collection('users')
+            .doc(safeUid)
+            .collection('chats')
+            .doc(safeChatId);
+
+        final msgsSnap = await chatRef
+            .collection('messages')
+            .get()
+            .timeout(_operationTimeout);
+        for (final doc in msgsSnap.docs) {
+          await doc.reference.delete().timeout(_operationTimeout);
+        }
+        await chatRef.delete().timeout(_operationTimeout);
+      } catch (error) {
+        debugPrint('Wakil ChatHistoryService deleteThread warning: $error');
+      }
+    }
+  }
+
   Future<({String answer, List<String> citations, String language})>
   _generateAssistantReply({
     required String query,
