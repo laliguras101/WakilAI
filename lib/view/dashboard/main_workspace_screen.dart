@@ -353,6 +353,20 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       case 'rename':
         await _showRenameDialog(thread);
         break;
+      case 'delete':
+        await _chatService.deleteThread(_effectiveUserId, thread.id);
+        if (!mounted) {
+          return;
+        }
+        if (_activeThreadId == thread.id) {
+          setState(() {
+            _activeThreadId = null;
+            _messages = const <ChatMessage>[];
+            _pendingBridgeUserMessage = null;
+          });
+        }
+        await _refreshThreads();
+        break;
     }
   }
 
@@ -1213,6 +1227,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   PopupMenuItem<String>(
                     value: 'rename',
                     child: Text(_tr('Rename', 'नाम बदल्नुहोस्')),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'delete',
+                    child: Text(
+                      _tr('Delete', 'मेटाउनुहोस्'),
+                      style: const TextStyle(color: AppColors.crimsonError),
+                    ),
                   ),
                 ],
               ),
