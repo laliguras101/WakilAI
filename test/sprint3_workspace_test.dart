@@ -1,0 +1,677 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:wakil_ai/main.dart';
+import 'package:wakil_ai/services/services.dart';
+import 'package:wakil_ai/view/dashboard/main_workspace_screen.dart';
+
+class _FirestoreOp {
+  final String type;
+  final String path;
+  final Map<String, dynamic>? payload;
+
+  _FirestoreOp(this.type, this.path, [this.payload]);
+}
+
+class _InMemoryFirestoreStore {
+  final Map<String, Map<String, dynamic>> docs =
+      <String, Map<String, dynamic>>{};
+  final List<_FirestoreOp> ops = <_FirestoreOp>[];
+}
+
+// ignore: subtype_of_sealed_class
+class _FakeDocumentSnapshot extends Fake
+    implements DocumentSnapshot<Map<String, dynamic>> {
+  @override
+  final String id;
+  final Map<String, dynamic>? _data;
+
+  _FakeDocumentSnapshot(this.id, this._data);
+
+  @override
+  bool get exists => _data != null;
+
+  @override
+  Map<String, dynamic>? data() =>
+      _data == null ? null : Map<String, dynamic>.from(_data);
+}
+
+// ignore: subtype_of_sealed_class
+class _FakeQueryDocumentSnapshot extends Fake
+    implements QueryDocumentSnapshot<Map<String, dynamic>> {
+  @override
+  final String id;
+  final Map<String, dynamic> _data;
+  @override
+  final DocumentReference<Map<String, dynamic>> reference;
+
+  _FakeQueryDocumentSnapshot(this.id, this._data, this.reference);
+
+  @override
+  bool get exists => true;
+
+  @override
+  Map<String, dynamic> data() => Map<String, dynamic>.from(_data);
+}
+
+// ignore: subtype_of_sealed_class
+class _FakeQuerySnapshot extends Fake
+    implements QuerySnapshot<Map<String, dynamic>> {
+  @override
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>> docs;
+
+  _FakeQuerySnapshot(this.docs);
+}
+
+// ignore: subtype_of_sealed_class
+class _FakeDocumentReference extends Fake
+    implements DocumentReference<Map<String, dynamic>> {
+  final _InMemoryFirestoreStore _store;
+  @override
+  final String path;
+
+  _FakeDocumentReference(this._store, this.path);
+
+  @override
+  String get id => path.split('/').last;
+
+  @override
+  CollectionReference<Map<String, dynamic>> collection(String collectionPath) {
+    return _FakeCollectionReference(_store, '$path/$collectionPath');
+  }
+
+  @override
+  Future<DocumentSnapshot<Map<String, dynamic>>> get([
+    GetOptions? options,
+  ]) async {
+    _store.ops.add(_FirestoreOp('get', path));
+    return _FakeDocumentSnapshot(id, _store.docs[path]);
+  }
+
+  @override
+  Future<void> set(Map<String, dynamic> data, [SetOptions? options]) async {
+    final copied = Map<String, dynamic>.from(data);
+    _store.docs[path] = copied;
+    _store.ops.add(_FirestoreOp('set', path, copied));
+  }
+
+  @override
+  Future<void> update(Map<Object, Object?> data) async {
+    final existing = Map<String, dynamic>.from(
+      _store.docs[path] ?? <String, dynamic>{},
+    );
+    final updateCopy = <String, dynamic>{};
+    data.forEach((key, value) {
+      final keyStr = key.toString();
+      existing[keyStr] = value;
+      updateCopy[keyStr] = value;
+    });
+    _store.docs[path] = existing;
+    _store.ops.add(_FirestoreOp('update', path, updateCopy));
+  }
+
+  @override
+  Future<void> delete() async {
+    _store.docs.remove(path);
+    _store.ops.add(_FirestoreOp('delete', path));
+  }
+}
+
+// ignore: subtype_of_sealed_class
+class _FakeCollectionReference extends Fake
+    implements CollectionReference<Map<String, dynamic>> {
+  final _InMemoryFirestoreStore _store;
+  @override
+  final String path;
+
+  _FakeCollectionReference(this._store, this.path);
+
+  @override
+  DocumentReference<Map<String, dynamic>> doc([String? docPath]) {
+    final resolved = (docPath == null || docPath.isEmpty)
+        ? 'auto_${_store.ops.length + 1}'
+        : docPath;
+    return _FakeDocumentReference(_store, '$path/$resolved');
+  }
+
+  @override
+  Future<QuerySnapshot<Map<String, dynamic>>> get([GetOptions? options]) async {
+    final prefix = '$path/';
+    final matching = <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+    _store.docs.forEach((docPath, docData) {
+      if (docPath.startsWith(prefix)) {
+        final remainder = docPath.substring(prefix.length);
+        if (!remainder.contains('/')) {
+          matching.add(
+            _FakeQueryDocumentSnapshot(
+              remainder,
+              docData,
+              _FakeDocumentReference(_store, docPath),
+            ),
+          );
+        }
+      }
+    });
+    return _FakeQuerySnapshot(matching);
+  }
+}
+
+// ignore: subtype_of_sealed_class
+class _FakeFirebaseFirestore extends Fake implements FirebaseFirestore {
+  final _InMemoryFirestoreStore store = _InMemoryFirestoreStore();
+
+  @override
+  CollectionReference<Map<String, dynamic>> collection(String collectionPath) {
+    return _FakeCollectionReference(store, collectionPath);
+  }
+}
+
+class _FakeHttpHeaders extends Fake implements HttpHeaders {
+  @override
+  ContentType? contentType;
+}
+
+class _FakeHttpClientResponse extends Fake implements HttpClientResponse {
+  @override
+  final int statusCode;
+  final List<int> _bodyBytes;
+
+  _FakeHttpClientResponse(this.statusCode, String body)
+    : _bodyBytes = utf8.encode(body);
+
+  @override
+  Stream<S> transform<S>(StreamTransformer<List<int>, S> streamTransformer) {
+    return Stream<List<int>>.value(_bodyBytes).transform(streamTransformer);
+  }
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    return Stream<List<int>>.value(_bodyBytes).listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+}
+
+typedef _FakeHttpPostHandler =
+    Future<HttpClientResponse> Function(
+      Uri uri,
+      String method,
+      HttpHeaders headers,
+      String body,
+    );
+
+class _FakeHttpClientRequest extends Fake implements HttpClientRequest {
+  @override
+  final Uri uri;
+  @override
+  final String method;
+  final _FakeHttpPostHandler _onClose;
+  final List<int> _buffer = <int>[];
+
+  @override
+  Encoding encoding = utf8;
+
+  @override
+  final HttpHeaders headers = _FakeHttpHeaders();
+
+  _FakeHttpClientRequest(this.method, this.uri, this._onClose);
+
+  @override
+  void add(List<int> data) {
+    _buffer.addAll(data);
+  }
+
+  @override
+  void write(Object? object) {
+    _buffer.addAll(encoding.encode(object?.toString() ?? ''));
+  }
+
+  @override
+  Future<HttpClientResponse> close() {
+    return _onClose(uri, method, headers, utf8.decode(_buffer));
+  }
+}
+
+class _FakeHttpClient extends Fake implements HttpClient {
+  final _FakeHttpPostHandler _onPost;
+  final VoidCallback? _onClose;
+
+  @override
+  Duration? connectionTimeout;
+
+  _FakeHttpClient({
+    required this._onPost,
+    this._onClose,
+  });
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) async {
+    return _FakeHttpClientRequest('POST', url, _onPost);
+  }
+
+  @override
+  void close({bool force = false}) {
+    _onClose?.call();
+  }
+}
+
+void main() {
+  group('ChatHistoryService unit & Firestore contract tests', () {
+    test(
+      'sanitizeId and deterministicUidFor enforce firestore.rules isValidId',
+      () {
+        final validPattern = RegExp(r'^[a-zA-Z0-9_\-]+$');
+
+        final sanitizedEmail = ChatHistoryService.sanitizeId(
+          'bhugol.gautam1@gmail.com',
+        );
+        expect(validPattern.hasMatch(sanitizedEmail), isTrue);
+        expect(sanitizedEmail.length, inInclusiveRange(1, 128));
+
+        final sanitizedPhone = ChatHistoryService.sanitizeId('+977 9841234567');
+        expect(validPattern.hasMatch(sanitizedPhone), isTrue);
+
+        final emptyFallback = ChatHistoryService.sanitizeId('   ');
+        expect(emptyFallback, 'wakil_user');
+        expect(validPattern.hasMatch(emptyFallback), isTrue);
+
+        final uid = ChatHistoryService.deterministicUidFor(
+          'bhugol.gautam1@gmail.com',
+        );
+        expect(uid, startsWith('local_'));
+        expect(validPattern.hasMatch(uid), isTrue);
+      },
+    );
+
+    test(
+      'Firestore schema, parent-existence gate, and 9-key settings/preferences',
+      () async {
+        final fakeFirestore = _FakeFirebaseFirestore();
+        final store = InMemoryKeyValueStore();
+        final service = ChatHistoryService(
+          firestoreOverride: fakeFirestore,
+          localStore: store,
+          queryResponder: ({required query, required history, required language}) async {
+            return (
+              answer: 'Grounded response for: $query ($language)',
+              citations: const <String>['Muluki Dewani Samhita 2074, Sec. 383'],
+              language: language,
+            );
+          },
+        );
+
+        const uid = 'uid_bhugol_1';
+        final turn = await service.appendTurn(
+          uid,
+          '',
+          'Analyze a residential tenancy agreement in Nepal',
+          language: 'EN',
+        );
+
+        final chatDocPath = 'users/$uid/chats/${turn.thread.id}';
+        final userMsgPath = '$chatDocPath/messages/${turn.userMessage.id}';
+        final assistantMsgPath =
+            '$chatDocPath/messages/${turn.assistantMessage.id}';
+
+        // Parent gate: parent chat doc set must precede both message sets.
+        final setPaths = fakeFirestore.store.ops
+            .where((op) => op.type == 'set')
+            .map((op) => op.path)
+            .toList();
+        expect(setPaths.indexOf(chatDocPath), 0);
+        expect(setPaths.indexOf(userMsgPath), greaterThan(0));
+        expect(
+          setPaths.indexOf(assistantMsgPath),
+          greaterThan(setPaths.indexOf(userMsgPath)),
+        );
+
+        // Exact 7 keys on ChatSession (no `id` key).
+        final chatData = fakeFirestore.store.docs[chatDocPath]!;
+        expect(
+          chatData.keys.toSet(),
+          equals(<String>{
+            'userId',
+            'title',
+            'lastMessage',
+            'pinned',
+            'language',
+            'createdAt',
+            'updatedAt',
+          }),
+        );
+        expect(chatData.containsKey('id'), isFalse);
+        expect(chatData['userId'], uid);
+        expect(chatData['language'], 'EN');
+
+        // Exact 9 keys on ChatMessage.
+        final msgOp = fakeFirestore.store.ops.firstWhere(
+          (op) => op.type == 'set' && op.path == assistantMsgPath,
+        );
+        expect(
+          msgOp.payload!.keys.toSet(),
+          equals(<String>{
+            'userId',
+            'chatId',
+            'sender',
+            'content',
+            'citations',
+            'hasCanvasDoc',
+            'canvasDocId',
+            'flagged',
+            'createdAt',
+          }),
+        );
+        expect(msgOp.payload!['chatId'], turn.thread.id);
+        expect(msgOp.payload!['sender'], 'ASSISTANT');
+        expect(msgOp.payload!['citations'], <String>[
+          'Muluki Dewani Samhita 2074, Sec. 383',
+        ]);
+
+      },
+    );
+
+    test(
+      'FastAPI /api/v1/chat integration parses ChatResponse and falls back offline',
+      () async {
+        Uri? capturedUri;
+        String? capturedMethod;
+        ContentType? capturedContentType;
+        Map<String, dynamic>? capturedRequest;
+        var clientClosed = false;
+
+        HttpClient buildFakeClient({
+          required int statusCode,
+          required String responseBody,
+          Object? throwOnPost,
+        }) {
+          return _FakeHttpClient(
+            onPost: (uri, method, headers, body) async {
+              if (throwOnPost != null) {
+                throw throwOnPost;
+              }
+              capturedUri = uri;
+              capturedMethod = method;
+              capturedContentType = headers.contentType;
+              capturedRequest = jsonDecode(body) as Map<String, dynamic>;
+              return _FakeHttpClientResponse(statusCode, responseBody);
+            },
+            onClose: () => clientClosed = true,
+          );
+        }
+
+        final mockResponseJson = jsonEncode(<String, dynamic>{
+          'answer':
+              'Written tenancy contracts are governed by Muluki Dewani Samhita 2074.',
+          'language': 'EN',
+          'citations': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'doc_id': 'muluki_dewani_2074',
+              'act_name': 'Muluki Dewani Samhita 2074',
+              'citation_label': 'Muluki Dewani Samhita 2074, Sec. 386',
+            },
+            <String, dynamic>{
+              'doc_id': 'muluki_dewani_2074',
+              'act_name': 'Muluki Dewani Samhita 2074',
+              'citation_label': 'Muluki Dewani Samhita 2074, Sec. 386',
+            },
+          ],
+        });
+
+        final liveBackendService = ChatHistoryService(
+          localStore: InMemoryKeyValueStore(),
+          backendBaseUrl: 'http://127.0.0.1:8000/',
+          httpClientFactory: () => buildFakeClient(
+            statusCode: HttpStatus.ok,
+            responseBody: mockResponseJson,
+          ),
+        );
+        final turn1 = await liveBackendService.appendTurn(
+          'uid_http',
+          '',
+          'House rent notice period?',
+          language: 'EN',
+        );
+        expect(capturedUri.toString(), 'http://127.0.0.1:8000/api/v1/chat');
+        expect(capturedMethod, 'POST');
+        expect(capturedContentType?.mimeType, ContentType.json.mimeType);
+        expect(capturedRequest, isNotNull);
+        expect(capturedRequest!['query'], 'House rent notice period?');
+        expect(capturedRequest!['language'], 'EN');
+        expect(capturedRequest!['use_rag'], isTrue);
+        expect(capturedRequest!['web_search'], 'auto');
+        expect(clientClosed, isTrue);
+        expect(
+          turn1.assistantMessage.content,
+          contains('Muluki Dewani Samhita 2074'),
+        );
+        expect(
+          turn1.assistantMessage.citations,
+          equals(<String>['Muluki Dewani Samhita 2074, Sec. 386']),
+        );
+
+        // Second turn verifies lowercase history roles (`user` / `assistant`).
+        await liveBackendService.appendTurn(
+          'uid_http',
+          turn1.thread.id,
+          'What about security deposit?',
+          language: 'EN',
+        );
+        final sentHistory = capturedRequest!['history'] as List<dynamic>;
+        expect(sentHistory.length, 2);
+        expect((sentHistory[0] as Map<String, dynamic>)['role'], 'user');
+        expect((sentHistory[1] as Map<String, dynamic>)['role'], 'assistant');
+
+        // Default production path (no httpClientFactory) uses dart:io HttpClient().
+        var defaultHttpOverridesCalled = false;
+        await HttpOverrides.runZoned(
+          () async {
+            final defaultClientService = ChatHistoryService(
+              localStore: InMemoryKeyValueStore(),
+              backendBaseUrl: 'http://127.0.0.1:8000',
+            );
+            final zonedTurn = await defaultClientService.appendTurn(
+              'uid_zoned',
+              '',
+              'House rent notice period?',
+              language: 'EN',
+            );
+            expect(defaultHttpOverridesCalled, isTrue);
+            expect(
+              zonedTurn.assistantMessage.content,
+              contains('Muluki Dewani Samhita 2074'),
+            );
+          },
+          createHttpClient: (_) {
+            defaultHttpOverridesCalled = true;
+            return buildFakeClient(
+              statusCode: HttpStatus.ok,
+              responseBody: mockResponseJson,
+            );
+          },
+        );
+
+        // HTTP 503 response falls back cleanly to Nepal-law reply.
+        final unavailableService = ChatHistoryService(
+          localStore: InMemoryKeyValueStore(),
+          backendBaseUrl: 'http://127.0.0.1:8000',
+          httpClientFactory: () => buildFakeClient(
+            statusCode: HttpStatus.serviceUnavailable,
+            responseBody: '{"detail":"unavailable"}',
+          ),
+        );
+        final httpFallbackTurn = await unavailableService.appendTurn(
+          'uid_503',
+          '',
+          'House rent notice period?',
+          language: 'EN',
+        );
+        expect(
+          httpFallbackTurn.assistantMessage.content,
+          contains('Muluki Dewani Samhita 2074'),
+        );
+        expect(httpFallbackTurn.assistantMessage.citations, isNotEmpty);
+
+        // SocketException / unreachable backend falls back cleanly (including Nepali UTF-8 queries).
+        final offlineService = ChatHistoryService(
+          localStore: InMemoryKeyValueStore(),
+          backendBaseUrl: 'http://127.0.0.1:1',
+          operationTimeout: const Duration(milliseconds: 250),
+          httpClientFactory: () => buildFakeClient(
+            statusCode: HttpStatus.serviceUnavailable,
+            responseBody: '',
+            throwOnPost: const SocketException('Connection refused'),
+          ),
+        );
+        final fallbackTurn = await offlineService.appendTurn(
+          'uid_offline',
+          '',
+          'नेपालमा घरबहाल सम्झौता',
+          language: 'NP',
+        );
+        expect(fallbackTurn.assistantMessage.content, contains('मुलुकी देवानी'));
+        expect(fallbackTurn.assistantMessage.citations, isNotEmpty);
+      },
+    );
+  });
+
+  group('Sprint 3 Workspace Widget & Integration Tests (US-16, 19, 20, 21)', () {
+    Future<void> configureViewport(WidgetTester tester, Size size) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+    }
+
+    testWidgets(
+      'US-16: 3 starter cards autofill prompt bar, submit persists & reloads thread',
+      (WidgetTester tester) async {
+        await configureViewport(tester, const Size(390, 844));
+        final sharedStore = InMemoryKeyValueStore();
+        final service1 = ChatHistoryService.localFallback(
+          localStore: sharedStore,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MainWorkspaceScreen(
+              userIdentifier: 'bhugol.gautam1@gmail.com',
+              chatHistoryService: service1,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('starter_suggestion_card_0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('starter_suggestion_card_1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('starter_suggestion_card_2')),
+          findsOneWidget,
+        );
+
+        // Closed drawer keeps exactly one TextField in widget tree.
+        expect(find.byType(TextField), findsOneWidget);
+
+        const card0Text = 'Analyze a residential tenancy agreement in Nepal';
+        await tester.tap(find.byKey(const Key('starter_suggestion_card_0')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('us17_floating_prompt_capsule')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('us17_script_badge')), findsOneWidget);
+
+        final queryField = tester.widget<TextField>(
+          find.byKey(const Key('us17_prompt_text_field')),
+        );
+        expect(queryField.controller?.text, card0Text);
+
+        await tester.tap(find.byKey(const Key('us17_send_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('chat_thread_list')), findsOneWidget);
+        expect(find.text(card0Text), findsWidgets);
+        expect(find.textContaining('Muluki Dewani Samhita'), findsWidgets);
+
+        // Reload workspace with fresh service instance backed by same store.
+        final service2 = ChatHistoryService.localFallback(
+          localStore: sharedStore,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            key: const ValueKey('reloaded_workspace'),
+            home: MainWorkspaceScreen(
+              userIdentifier: 'bhugol.gautam1@gmail.com',
+              chatHistoryService: service2,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Workspace Menu'));
+        await tester.pumpAndSettle();
+
+        final drawerThreadTitle = find.descendant(
+          of: find.byType(Drawer),
+          matching: find.textContaining('Analyze a residential tenancy'),
+        );
+        expect(drawerThreadTitle, findsOneWidget);
+
+        await tester.tap(drawerThreadTitle);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('chat_thread_list')), findsOneWidget);
+        final reloadedUserMsgFinder = find.descendant(
+          of: find.byKey(const Key('chat_thread_list')),
+          matching: find.text(card0Text, skipOffstage: false),
+          skipOffstage: false,
+        );
+        await tester.ensureVisible(reloadedUserMsgFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('chat_thread_list')),
+            matching: find.text(card0Text),
+          ),
+          findsOneWidget,
+        );
+        final reloadedAssistantFinder = find.descendant(
+          of: find.byKey(const Key('chat_thread_list')),
+          matching: find.textContaining(
+            'Muluki Dewani Samhita',
+            skipOffstage: false,
+          ),
+          skipOffstage: false,
+        );
+        await tester.ensureVisible(reloadedAssistantFinder.first);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('chat_thread_list')),
+            matching: find.textContaining('Muluki Dewani Samhita'),
+          ),
+          findsWidgets,
+        );
+      },
+    );
+
+  });
+}
