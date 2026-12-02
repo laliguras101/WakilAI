@@ -19,6 +19,8 @@ class MainWorkspaceScreen extends StatefulWidget {
   final ChatHistoryService? chatHistoryService;
   final PromptBackendService? promptBackendService;
   final String? userId;
+  final String initialLanguage;
+  final ValueChanged<String>? onLanguageChanged;
 
   const MainWorkspaceScreen({
     super.key,
@@ -27,6 +29,8 @@ class MainWorkspaceScreen extends StatefulWidget {
     this.chatHistoryService,
     this.promptBackendService,
     this.userId,
+    this.initialLanguage = 'EN',
+    this.onLanguageChanged,
   });
 
   @override
@@ -42,7 +46,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   late final ChatHistoryService _chatService;
   late PromptBackendService _backendService;
   late bool _ownsBackendService;
-  final String _language = 'EN';
+  late String _language;
 
   List<ChatThread> _threads = const <ChatThread>[];
   List<ChatMessage> _messages = const <ChatMessage>[];
@@ -51,6 +55,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   PromptMessageRecord? _pendingBridgeUserMessage;
   String? _activeThreadId;
   String _drawerSearchQuery = '';
+  bool _hasUserLanguageChange = false;
   int _threadsGeneration = 0;
   int _lastMessageCount = 0;
   bool _lastIsSending = false;
@@ -92,6 +97,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     super.initState();
     _chatService =
         widget.chatHistoryService ?? ChatHistoryService.localFallback();
+    _language = ChatHistoryService.normalizeLanguageCode(
+      widget.initialLanguage,
+    );
     _initBackendService();
     if (_usesExternalPromptBackend) {
       unawaited(_initializeExternalBackendState());
@@ -134,6 +142,17 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   @override
   void didUpdateWidget(covariant MainWorkspaceScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.initialLanguage != oldWidget.initialLanguage) {
+      final normalized = ChatHistoryService.normalizeLanguageCode(
+        widget.initialLanguage,
+      );
+      if (normalized != _language) {
+        setState(() {
+          _hasUserLanguageChange = true;
+          _language = normalized;
+        });
+      }
+    }
     if (oldWidget.promptBackendService != widget.promptBackendService) {
       _backendService.removeListener(_onBackendChanged);
       if (_ownsBackendService) {
@@ -184,11 +203,19 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   Future<void> _hydrateWorkspace() async {
     final startGeneration = _threadsGeneration;
     try {
-      final loadedThreads = await _chatService.loadThreads(_effectiveUserId);
+      final results = await Future.wait<Object?>(<Future<Object?>>[
+        _chatService.loadPreferredLanguage(_effectiveUserId),
+        _chatService.loadThreads(_effectiveUserId),
+      ]);
       if (!mounted) {
         return;
       }
+      final savedLang = results[0] as String?;
+      final loadedThreads = results[1] as List<ChatThread>;
       setState(() {
+        if (savedLang != null && !_hasUserLanguageChange) {
+          _language = ChatHistoryService.normalizeLanguageCode(savedLang);
+        }
         if (_threadsGeneration == startGeneration) {
           _threads = loadedThreads;
         }
@@ -398,6 +425,19 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     await _refreshThreads();
   }
 
+  Future<void> _switchLanguage(String languageCode) async {
+    final normalized = ChatHistoryService.normalizeLanguageCode(languageCode);
+    _hasUserLanguageChange = true;
+    if (normalized == _language) {
+      return;
+    }
+    setState(() {
+      _language = normalized;
+    });
+    widget.onLanguageChanged?.call(normalized);
+    await _chatService.savePreferredLanguage(_effectiveUserId, normalized);
+  }
+
   List<ChatThread> _filteredThreads({required bool pinned}) {
     final query = _drawerSearchQuery.trim().toLowerCase();
     return _threads.where((thread) {
@@ -466,6 +506,11 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   focusNode: _queryFocusNode,
                   backendService: _backendService,
                   onSubmit: _scrollChatToBottom,
+                  hintText: _tr('Ask Wakil...', 'वकिललाई सोध्नुहोस्...'),
+                  disclaimerText: _tr(
+                    'Wakil provides statutory legal reference under\nNepalese law, not certified legal advocacy.',
+                    'वकिलले नेपाली कानुनअन्तर्गत वैधानिक सन्दर्भ प्रदान गर्दछ,\nयो प्रमाणित कानुनी वकालत होइन।',
+                  ),
                 ),
               ],
             ),
@@ -1235,6 +1280,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
               const SizedBox(height: 10),
               const Divider(color: AppColors.surfaceHighest, height: 1),
               const SizedBox(height: 10),
+              _buildLanguageToggleFooter(),
+              const SizedBox(height: 10),
               OutlinedButton(
                 onPressed: () {
                   Navigator.of(context).pop();
@@ -1361,6 +1408,81 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 ],
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLanguageToggleFooter() {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Flexible(
+          child: Text(
+            _tr('Language', 'भाषा'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ),
+        Container(
+          key: const Key('language_toggle_pill'),
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceLow,
+            borderRadius: BorderRadius.circular(9999),
+            border: Border.all(color: AppColors.surfaceHighest),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildLanguageOption(
+                optionKey: const Key('lang_option_en'),
+                label: 'EN',
+                selected: !_isNepali,
+                onTap: () => unawaited(_switchLanguage('EN')),
+              ),
+              const SizedBox(width: 2),
+              _buildLanguageOption(
+                optionKey: const Key('lang_option_np'),
+                label: 'ने',
+                selected: _isNepali,
+                onTap: () => unawaited(_switchLanguage('NP')),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLanguageOption({
+    required Key optionKey,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      key: optionKey,
+      borderRadius: BorderRadius.circular(9999),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.primaryBlack : Colors.transparent,
+          borderRadius: BorderRadius.circular(9999),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: selected ? AppColors.surfacePure : AppColors.textSecondary,
           ),
         ),
       ),
