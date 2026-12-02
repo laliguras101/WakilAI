@@ -34,11 +34,13 @@ enum AppRouteState {
 class WakilApp extends StatefulWidget {
   final AppRouteState initialRoute;
   final AuthService? authService;
+  final ChatHistoryService? chatHistoryService;
 
   const WakilApp({
     super.key,
     this.initialRoute = AppRouteState.splash,
     this.authService,
+    this.chatHistoryService,
   });
 
   @override
@@ -47,6 +49,7 @@ class WakilApp extends StatefulWidget {
 
 class _WakilAppState extends State<WakilApp> {
   late final AuthService _authService;
+  late final ChatHistoryService _chatHistoryService;
   late final bool _ownsAuthService;
   late AppRouteState _currentRoute;
   late bool _rememberDevice;
@@ -66,6 +69,10 @@ class _WakilAppState extends State<WakilApp> {
         .contains('TestWidgetsFlutterBinding');
     _authService = widget.authService ??
         (isWidgetTestBinding ? AuthService.localFallback() : AuthService());
+    _chatHistoryService = widget.chatHistoryService ??
+        (isWidgetTestBinding
+            ? ChatHistoryService.localFallback()
+            : ChatHistoryService());
     _currentRoute = widget.initialRoute;
     _rememberDevice = _authService.sessionService.rememberDeviceEnabled;
     if (widget.initialRoute == AppRouteState.splash) {
@@ -131,6 +138,15 @@ class _WakilAppState extends State<WakilApp> {
         _rememberDevice = syncedRememberDevice;
       });
     }
+  }
+
+  String get _workspaceUserId {
+    final rawUid = _authService.currentUser?.uid ??
+        _authService.sessionService.activeSession?.userId;
+    if (rawUid != null && rawUid.trim().isNotEmpty) {
+      return ChatHistoryService.sanitizeId(rawUid);
+    }
+    return ChatHistoryService.deterministicUidFor(_userIdentifier);
   }
 
   void _routeToWorkspace(String identifier) {
@@ -568,6 +584,8 @@ class _WakilAppState extends State<WakilApp> {
       case AppRouteState.mainWorkspace:
         return MainWorkspaceScreen(
           userIdentifier: _userIdentifier,
+          userId: _workspaceUserId,
+          chatHistoryService: _chatHistoryService,
           onSignOut: () {
             setState(() {
               _currentRoute = AppRouteState.login;
