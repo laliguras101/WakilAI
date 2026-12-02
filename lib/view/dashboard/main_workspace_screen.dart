@@ -35,6 +35,7 @@ class MainWorkspaceScreen extends StatefulWidget {
 
 class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   final TextEditingController _queryController = TextEditingController();
+  final TextEditingController _drawerSearchController = TextEditingController();
   final FocusNode _queryFocusNode = FocusNode();
   final ScrollController _chatScrollController = ScrollController();
 
@@ -49,6 +50,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       const <PromptChatSessionRecord>[];
   PromptMessageRecord? _pendingBridgeUserMessage;
   String? _activeThreadId;
+  String _drawerSearchQuery = '';
   int _threadsGeneration = 0;
   int _lastMessageCount = 0;
   bool _lastIsSending = false;
@@ -154,6 +156,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       _backendService.dispose();
     }
     _queryController.dispose();
+    _drawerSearchController.dispose();
     _queryFocusNode.dispose();
     _chatScrollController.dispose();
     super.dispose();
@@ -395,11 +398,33 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     await _refreshThreads();
   }
 
-  List<ChatThread> _partitionThreads({required bool pinned}) =>
-      _threads.where((thread) => thread.pinned == pinned).toList();
+  List<ChatThread> _filteredThreads({required bool pinned}) {
+    final query = _drawerSearchQuery.trim().toLowerCase();
+    return _threads.where((thread) {
+      if (thread.pinned != pinned) {
+        return false;
+      }
+      if (query.isEmpty) {
+        return true;
+      }
+      return thread.title.toLowerCase().contains(query) ||
+          thread.lastMessage.toLowerCase().contains(query);
+    }).toList();
+  }
 
-  List<PromptChatSessionRecord> _partitionSessions({required bool pinned}) =>
-      _recentSessions.where((session) => session.pinned == pinned).toList();
+  List<PromptChatSessionRecord> _filteredSessions({required bool pinned}) {
+    final query = _drawerSearchQuery.trim().toLowerCase();
+    return _recentSessions.where((session) {
+      if (session.pinned != pinned) {
+        return false;
+      }
+      if (query.isEmpty) {
+        return true;
+      }
+      return session.title.toLowerCase().contains(query) ||
+          session.lastMessage.toLowerCase().contains(query);
+    }).toList();
+  }
 
   ChatThread? get _activeThread {
     if (_activeThreadId == null) {
@@ -842,10 +867,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Widget _buildWorkspaceDrawer() {
-    final pinnedThreads = _partitionThreads(pinned: true);
-    final recentThreads = _partitionThreads(pinned: false);
-    final pinnedSessions = _partitionSessions(pinned: true);
-    final recentSessions = _partitionSessions(pinned: false);
+    final pinnedThreads = _filteredThreads(pinned: true);
+    final recentThreads = _filteredThreads(pinned: false);
+    final pinnedSessions = _filteredSessions(pinned: true);
+    final recentSessions = _filteredSessions(pinned: false);
 
     return Drawer(
       backgroundColor: AppColors.surfacePure,
@@ -888,6 +913,98 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 ],
               ),
               const SizedBox(height: 12),
+              KeyedSubtree(
+                key: const Key('us17_drawer_new_chat_button'),
+                child: ElevatedButton.icon(
+                  key: const Key('new_legal_inquiry_button'),
+                  onPressed: () => _startNewLegalInquiry(),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: Text(
+                    _tr('+ New Legal Inquiry', '+ नयाँ कानुनी जिज्ञासा'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primaryBlack,
+                    foregroundColor: AppColors.surfacePure,
+                    elevation: 0,
+                    minimumSize: const Size(double.infinity, 42),
+                    shape: const StadiumBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('drawer_chat_search_input'),
+                controller: _drawerSearchController,
+                onChanged: (value) {
+                  setState(() {
+                    _drawerSearchQuery = value;
+                  });
+                },
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: AppColors.textPrimary,
+                ),
+                decoration: InputDecoration(
+                  hintText: _tr(
+                    'Search legal chats...',
+                    'कानुनी कुराकानी खोज्नुहोस्...',
+                  ),
+                  hintStyle: const TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textMuted,
+                  ),
+                  prefixIcon: const Icon(
+                    Icons.search,
+                    size: 18,
+                    color: AppColors.textSecondary,
+                  ),
+                  suffixIcon: _drawerSearchQuery.isNotEmpty
+                      ? IconButton(
+                          key: const Key('drawer_chat_search_clear'),
+                          icon: const Icon(
+                            Icons.close,
+                            size: 16,
+                            color: AppColors.textSecondary,
+                          ),
+                          onPressed: () {
+                            _drawerSearchController.clear();
+                            setState(() {
+                              _drawerSearchQuery = '';
+                            });
+                          },
+                        )
+                      : null,
+                  filled: true,
+                  fillColor: AppColors.surfaceLow,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(9999),
+                    borderSide: BorderSide.none,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(9999),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(9999),
+                    borderSide: const BorderSide(
+                      color: AppColors.primaryBlack,
+                      width: 1.2,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
               const Divider(color: AppColors.surfaceHighest, height: 1),
               const SizedBox(height: 10),
               Expanded(
@@ -924,7 +1041,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                           ],
                           const SizedBox(height: 10),
                         ],
-                        if (recentSessions.isNotEmpty) ...[
+                        if (recentSessions.isNotEmpty ||
+                            _drawerSearchQuery.trim().isNotEmpty) ...[
                           Text(
                             _tr('RECENT INQUIRIES', 'हालैका जिज्ञासाहरू'),
                             key: const Key('drawer_recent_section'),
@@ -1001,10 +1119,15 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                           Padding(
                             padding: const EdgeInsets.only(bottom: 12),
                             child: Text(
-                              _tr(
-                                'No past legal inquiries yet.',
-                                'अहिलेसम्म कुनै कानुनी कुराकानी छैन।',
-                              ),
+                              _drawerSearchQuery.trim().isNotEmpty
+                                  ? _tr(
+                                      'No matching conversations.',
+                                      'मिल्दो कुराकानी फेला परेन।',
+                                    )
+                                  : _tr(
+                                      'No past legal inquiries yet.',
+                                      'अहिलेसम्म कुनै कानुनी कुराकानी छैन।',
+                                    ),
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: AppColors.textSecondary,
