@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -15,6 +17,9 @@ typedef ChatQueryResponder =
       required List<ChatMessage> history,
       required String language,
     });
+
+/// Factory creating [HttpClient] instances for FastAPI backend calls.
+typedef HttpClientFactory = HttpClient Function();
 
 /// Immutable chat thread metadata matching Firestore `ChatSession` blueprint.
 @immutable
@@ -342,6 +347,7 @@ class ChatHistoryService {
   final SecureKeyValueStore _localStore;
   final ChatQueryResponder? _queryResponder;
   final String? _backendBaseUrl;
+  final HttpClientFactory? _httpClientFactory;
   final bool _forceLocalFallback;
   final Duration _operationTimeout;
 
@@ -353,6 +359,7 @@ class ChatHistoryService {
     SecureKeyValueStore? localStore,
     this._queryResponder,
     this._backendBaseUrl,
+    this._httpClientFactory,
     this._forceLocalFallback = false,
     this._operationTimeout = const Duration(seconds: 3),
   }) : _localStore = localStore ?? ResilientSecureStorage();
@@ -1015,11 +1022,117 @@ class ChatHistoryService {
       }
     }
 
-    if (!_forceLocalFallback && (_backendBaseUrl ?? '').trim().isNotEmpty) {
-      debugPrint('Wakil ChatHistoryService HTTP backend pending integration.');
+    final baseUrl = _backendBaseUrl?.trim();
+    if (!_forceLocalFallback && baseUrl != null && baseUrl.isNotEmpty) {
+      final remote = await _callBackendChat(
+        baseUrl: baseUrl,
+        query: query,
+        history: history,
+        language: normalizedLang,
+      );
+      if (remote != null) {
+        return remote;
+      }
     }
 
     return _buildNepalLawFallbackReply(query: query, language: normalizedLang);
+  }
+
+  Future<({String answer, List<String> citations, String language})?>
+  _callBackendChat({
+    required String baseUrl,
+    required String query,
+    required List<ChatMessage> history,
+    required String language,
+  }) async {
+    final normalizedBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    final uri = Uri.tryParse('$normalizedBase/api/v1/chat');
+    if (uri == null || !uri.hasScheme) {
+      return null;
+    }
+
+    final client =
+        (_httpClientFactory != null ? _httpClientFactory() : HttpClient())
+          ..connectionTimeout = _operationTimeout;
+    try {
+      final request = await client.postUrl(uri).timeout(_operationTimeout);
+      request.headers.contentType = ContentType.json;
+      final historyPayload = history
+          .map(
+            (msg) => <String, String>{
+              'role': msg.sender == 'ASSISTANT' ? 'assistant' : 'user',
+              'content': msg.content,
+            },
+          )
+          .toList();
+
+      final payloadJson = jsonEncode(<String, dynamic>{
+        'query': query,
+        'history': historyPayload,
+        'language': normalizeLanguageCode(language),
+        'use_rag': true,
+        'web_search': 'auto',
+      });
+      request.encoding = utf8;
+      request.add(utf8.encode(payloadJson));
+
+      final response = await request.close().timeout(_operationTimeout);
+      if (response.statusCode != HttpStatus.ok) {
+        return null;
+      }
+
+      final rawBody = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(_operationTimeout);
+      final decoded = jsonDecode(rawBody);
+      if (decoded is! Map<String, dynamic>) {
+        return null;
+      }
+
+      final answer = (decoded['answer'] as String? ?? '').trim();
+      if (answer.isEmpty) {
+        return null;
+      }
+
+      final responseLang = normalizeLanguageCode(
+        decoded['language'] as String? ?? language,
+      );
+      final citationsRaw = decoded['citations'];
+      final extractedCitations = <String>[];
+      final seenCitations = <String>{};
+      if (citationsRaw is List) {
+        for (final entry in citationsRaw) {
+          String label = '';
+          if (entry is Map<String, dynamic>) {
+            label =
+                (entry['citation_label'] as String? ??
+                        entry['act_name'] as String? ??
+                        entry['doc_id'] as String? ??
+                        '')
+                    .trim();
+          } else if (entry is String) {
+            label = entry.trim();
+          }
+          if (label.isNotEmpty && seenCitations.add(label)) {
+            extractedCitations.add(label);
+          }
+        }
+      }
+
+      return (
+        answer: answer,
+        citations: clampCitations(extractedCitations),
+        language: responseLang,
+      );
+    } catch (error) {
+      debugPrint('Wakil ChatHistoryService backend chat fallback: $error');
+      return null;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   static ({String answer, List<String> citations, String language})
