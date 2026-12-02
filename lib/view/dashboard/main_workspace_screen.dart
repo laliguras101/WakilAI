@@ -49,6 +49,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       const <PromptChatSessionRecord>[];
   PromptMessageRecord? _pendingBridgeUserMessage;
   String? _activeThreadId;
+  int _threadsGeneration = 0;
   int _lastMessageCount = 0;
   bool _lastIsSending = false;
 
@@ -178,13 +179,16 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Future<void> _hydrateWorkspace() async {
+    final startGeneration = _threadsGeneration;
     try {
       final loadedThreads = await _chatService.loadThreads(_effectiveUserId);
       if (!mounted) {
         return;
       }
       setState(() {
-        _threads = loadedThreads;
+        if (_threadsGeneration == startGeneration) {
+          _threads = loadedThreads;
+        }
       });
     } catch (error) {
       debugPrint('Wakil MainWorkspaceScreen hydrate warning: $error');
@@ -192,8 +196,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Future<void> _refreshThreads() async {
+    final refreshGeneration = ++_threadsGeneration;
     final loaded = await _chatService.loadThreads(_effectiveUserId);
-    if (!mounted) {
+    if (!mounted || _threadsGeneration != refreshGeneration) {
       return;
     }
     setState(() {
@@ -236,6 +241,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   ) async {
     final effectiveLang = (_isNepali || language == 'NP') ? 'NP' : 'EN';
     final sender = modality == PromptInputModality.liveVoice ? 'VOICE' : 'USER';
+    final submitGeneration = ++_threadsGeneration;
 
     try {
       final result = await _chatService.appendTurn(
@@ -256,7 +262,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           _pendingBridgeUserMessage = null;
           _activeThreadId = result.thread.id;
           _messages = persistedMessages;
-          _threads = updatedThreads;
+          if (_threadsGeneration == submitGeneration) {
+            _threads = updatedThreads;
+          }
         });
         _scrollChatToBottom();
       }
@@ -339,6 +347,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   List<PromptChatSessionRecord> _partitionSessions({required bool pinned}) =>
       _recentSessions.where((session) => session.pinned == pinned).toList();
 
+  ChatThread? get _activeThread {
+    if (_activeThreadId == null) {
+      return null;
+    }
+    for (final thread in _threads) {
+      if (thread.id == _activeThreadId) {
+        return thread;
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final hasActiveConversation = _usesExternalPromptBackend
@@ -410,7 +430,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Widget _buildActiveConversationView() {
-    final activeTitle = _tr('New Legal Inquiry', 'नयाँ कानुनी जिज्ञासा');
+    final activeTitle =
+        _activeThread?.title ??
+        _tr('New Legal Inquiry', 'नयाँ कानुनी जिज्ञासा');
     final isSending = _backendService.isSending;
 
     final List<Widget> threadItems = _usesExternalPromptBackend
