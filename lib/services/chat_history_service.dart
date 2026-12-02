@@ -512,6 +512,9 @@ class ChatHistoryService {
   static List<ChatThread> _sortThreads(Iterable<ChatThread> threads) {
     final sorted = threads.toList()
       ..sort((a, b) {
+        if (a.pinned != b.pinned) {
+          return a.pinned ? -1 : 1;
+        }
         final timeCmp = b.updatedAt.compareTo(a.updatedAt);
         if (timeCmp != 0) {
           return timeCmp;
