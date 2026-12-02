@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
 import '../../models/prompt_models.dart';
 import '../../services/chat_history_service.dart';
+import '../../services/dictation_service.dart';
 import '../../services/prompt_backend_service.dart';
 import '../../services/prompt_database_service.dart';
 import '../../services/session_service.dart';
@@ -18,6 +19,7 @@ class MainWorkspaceScreen extends StatefulWidget {
   final VoidCallback? onSignOut;
   final ChatHistoryService? chatHistoryService;
   final PromptBackendService? promptBackendService;
+  final DictationService? dictationService;
   final String? userId;
   final String initialLanguage;
   final ValueChanged<String>? onLanguageChanged;
@@ -28,6 +30,7 @@ class MainWorkspaceScreen extends StatefulWidget {
     this.onSignOut,
     this.chatHistoryService,
     this.promptBackendService,
+    this.dictationService,
     this.userId,
     this.initialLanguage = 'EN',
     this.onLanguageChanged,
@@ -46,6 +49,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   late final ChatHistoryService _chatService;
   late PromptBackendService _backendService;
   late bool _ownsBackendService;
+  late DictationService _dictationService;
+  late bool _ownsDictationService;
   late String _language;
 
   List<ChatThread> _threads = const <ChatThread>[];
@@ -70,7 +75,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     (
       icon: Icons.account_balance_outlined,
       enPrompt: 'Muluki Dewani Samhita guidelines on inheritance',
-      npPrompt: 'अंशबन्डा र उत्तराधिकारसम्बन्धी मुलुकी देवानी संहिता मार्गदर्शन',
+      npPrompt:
+          'अंशबन्डा र उत्तराधिकारसम्बन्धी मुलुकी देवानी संहिता मार्गदर्शन',
     ),
     (
       icon: Icons.domain_add_outlined,
@@ -100,6 +106,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     _language = ChatHistoryService.normalizeLanguageCode(
       widget.initialLanguage,
     );
+    _ownsDictationService = widget.dictationService == null;
+    _dictationService =
+        widget.dictationService ??
+        DictationService(initialLocale: DictationLocale.fromCode(_language));
     _initBackendService();
     if (_usesExternalPromptBackend) {
       unawaited(_initializeExternalBackendState());
@@ -151,7 +161,22 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           _hasUserLanguageChange = true;
           _language = normalized;
         });
+        unawaited(
+          _dictationService.setLocale(
+            DictationLocale.fromCode(normalized),
+            userIdentifier: _effectiveUserId,
+          ),
+        );
       }
+    }
+    if (oldWidget.dictationService != widget.dictationService) {
+      if (_ownsDictationService) {
+        _dictationService.dispose();
+      }
+      _ownsDictationService = widget.dictationService == null;
+      _dictationService =
+          widget.dictationService ??
+          DictationService(initialLocale: DictationLocale.fromCode(_language));
     }
     if (oldWidget.promptBackendService != widget.promptBackendService) {
       _backendService.removeListener(_onBackendChanged);
@@ -173,6 +198,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     _backendService.removeListener(_onBackendChanged);
     if (_ownsBackendService) {
       _backendService.dispose();
+    }
+    if (_ownsDictationService) {
+      _dictationService.dispose();
     }
     _queryController.dispose();
     _drawerSearchController.dispose();
@@ -435,6 +463,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       _language = normalized;
     });
     widget.onLanguageChanged?.call(normalized);
+    unawaited(
+      _dictationService.setLocale(
+        DictationLocale.fromCode(normalized),
+        userIdentifier: _effectiveUserId,
+      ),
+    );
     await _chatService.savePreferredLanguage(_effectiveUserId, normalized);
   }
 
@@ -505,6 +539,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   controller: _queryController,
                   focusNode: _queryFocusNode,
                   backendService: _backendService,
+                  dictationService: _dictationService,
                   onSubmit: _scrollChatToBottom,
                   hintText: _tr('Ask Wakil...', 'वकिललाई सोध्नुहोस्...'),
                   disclaimerText: _tr(
