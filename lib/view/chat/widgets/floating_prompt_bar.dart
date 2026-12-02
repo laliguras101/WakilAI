@@ -34,6 +34,12 @@ class FloatingPromptBar extends StatefulWidget {
   /// action when a native recognizer is connected.
   final PromptDictationCallback? onRequestDictation;
 
+  /// Localized placeholder text shown in the prompt `TextField`.
+  final String hintText;
+
+  /// Localized legal disclaimer displayed beneath the prompt capsule.
+  final String disclaimerText;
+
   /// Creates a [FloatingPromptBar].
   const FloatingPromptBar({
     super.key,
@@ -42,6 +48,9 @@ class FloatingPromptBar extends StatefulWidget {
     required this.backendService,
     this.onSubmit,
     this.onRequestDictation,
+    this.hintText = 'Ask Wakil...',
+    this.disclaimerText =
+        'Wakil provides statutory legal reference under\nNepalese law, not certified legal advocacy.',
   });
 
   @override
@@ -620,15 +629,17 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                             height: 20 / 14,
                             color: AppColors.textPrimary,
                           ),
-                          decoration: const InputDecoration(
-                            hintText: 'Ask Wakil...',
-                            hintStyle: TextStyle(
+                          decoration: InputDecoration(
+                            hintText: widget.hintText,
+                            hintStyle: const TextStyle(
                               fontSize: 14,
                               color: AppColors.textSecondary,
                             ),
                             filled: false,
                             isDense: true,
-                            contentPadding: EdgeInsets.symmetric(vertical: 10),
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 10,
+                            ),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
@@ -656,12 +667,12 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                 ),
               ),
               const SizedBox(height: 8),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Text(
-                  'Wakil provides statutory legal reference under\nNepalese law, not certified legal advocacy.',
+                  widget.disclaimerText,
                   textAlign: TextAlign.center,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 11,
                     height: 14 / 11,
                     fontWeight: FontWeight.w600,
