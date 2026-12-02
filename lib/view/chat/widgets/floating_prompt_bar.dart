@@ -859,8 +859,8 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
         children: [
           Row(
             children: [
-              if (false)
-                const SizedBox.shrink()
+              if (isActive && dictationSnapshot != null)
+                _buildSoundLevelMeter(dictationSnapshot.soundLevel)
               else
                 Container(
                   width: 8,
@@ -904,7 +904,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                   ],
                 ),
               ),
-              if (false) ...[
+              if (widget.dictationService != null) ...[
                 Material(
                   color: AppColors.surfaceContainer,
                   borderRadius: BorderRadius.circular(9999),
