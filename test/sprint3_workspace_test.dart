@@ -734,6 +734,103 @@ void main() {
     );
 
     testWidgets(
+      'US-19: Drawer + New Legal Inquiry pill resets active chat & search filters Pinned and Recent threads',
+      (WidgetTester tester) async {
+        await configureViewport(tester, const Size(390, 844));
+        final service = ChatHistoryService.localFallback();
+        const uid = 'uid_us19';
+
+        final pinned = await service.createThread(
+          uid,
+          title: 'Cybercrime Bail Petition',
+        );
+        await service.appendTurn(
+          uid,
+          pinned.id,
+          'Cybercrime Bail Petition',
+          assistantResponse: 'Electronic Transactions Act Sec. 47 guidance.',
+        );
+        await service.togglePin(uid, pinned.id);
+
+        final recent = await service.createThread(
+          uid,
+          title: 'Tenancy Deposit Dispute',
+        );
+        await service.appendTurn(
+          uid,
+          recent.id,
+          'Tenancy Deposit Dispute',
+          assistantResponse: 'Muluki Dewani Samhita House Rent rules.',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MainWorkspaceScreen(
+              userIdentifier: 'bhugol.gautam1@gmail.com',
+              userId: uid,
+              chatHistoryService: service,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Open drawer and tap pinned thread to make it active.
+        await tester.tap(find.byTooltip('Workspace Menu'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(Key('chat_thread_tile_${pinned.id}')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('chat_thread_list')), findsOneWidget);
+        expect(
+          find.textContaining('Electronic Transactions Act Sec. 47 guidance.'),
+          findsOneWidget,
+        );
+
+        // Open drawer again: test keyword search across both Pinned & Recent.
+        await tester.tap(find.byTooltip('Workspace Menu'));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('drawer_pinned_section')), findsOneWidget);
+        expect(find.byKey(const Key('drawer_recent_section')), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('drawer_chat_search_input')),
+          'Tenancy',
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(Key('chat_thread_tile_${recent.id}')),
+          findsOneWidget,
+        );
+        expect(find.byKey(Key('chat_thread_tile_${pinned.id}')), findsNothing);
+
+        await tester.enterText(
+          find.byKey(const Key('drawer_chat_search_input')),
+          'Cybercrime',
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(Key('chat_thread_tile_${pinned.id}')),
+          findsOneWidget,
+        );
+        expect(find.byKey(Key('chat_thread_tile_${recent.id}')), findsNothing);
+
+        // Tap + New Legal Inquiry pill -> resets workspace to empty starter view & closes drawer.
+        await tester.tap(find.byKey(const Key('new_legal_inquiry_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('chat_thread_list')), findsNothing);
+        expect(
+          find.byKey(const Key('starter_suggestion_card_0')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
       'US-20: Pinned/Recent 3-dot Pin, Rename dialog, Delete active thread & WakilApp integration',
       (WidgetTester tester) async {
         await configureViewport(tester, const Size(800, 600));
