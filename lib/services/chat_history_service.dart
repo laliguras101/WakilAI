@@ -408,13 +408,34 @@ class ChatHistoryService {
     return 'local_${hash.toRadixString(16)}';
   }
 
-  /// Maps `'EN'` / `'NP'` / `'NE'` / `'ने'` into `'EN'` or `'NP'`.
-  static String normalizeLanguageCode(String? code) {
-    final normalized = (code ?? '').trim().toUpperCase();
-    if (normalized == 'NP' || normalized == 'NE' || normalized == 'ने') {
+  /// Attempts to map `'EN'` / `'ENGLISH'` / `'NP'` / `'NE'` / `'NEPALI'` /
+  /// `'ने'` / `'नेपाली'` (case-insensitive) into `'EN'` or `'NP'`, returning
+  /// `null` if missing or unrecognized.
+  static String? tryNormalizeLanguageCode(Object? code) {
+    if (code is! String) {
+      return null;
+    }
+    final normalized = code.trim().toUpperCase();
+    if (normalized.isEmpty) {
+      return null;
+    }
+    if (normalized == 'NP' ||
+        normalized == 'NE' ||
+        normalized == 'NEPALI' ||
+        normalized == 'ने' ||
+        normalized == 'नेपाली') {
       return 'NP';
     }
-    return 'EN';
+    if (normalized == 'EN' || normalized == 'ENGLISH') {
+      return 'EN';
+    }
+    return null;
+  }
+
+  /// Maps language codes and aliases (`'EN'`, `'ENGLISH'`, `'NP'`, `'NE'`,
+  /// `'NEPALI'`, `'ने'`, `'नेपाली'`) into `'EN'` or `'NP'`, defaulting to `'EN'`.
+  static String normalizeLanguageCode(String? code) {
+    return tryNormalizeLanguageCode(code) ?? 'EN';
   }
 
   /// Normalizes message sender into `'USER'`, `'ASSISTANT'`, or `'VOICE'`.
@@ -1149,8 +1170,26 @@ class ChatHistoryService {
     }
   }
 
+  /// Returns the cached or locally stored language preference (`'EN'` or `'NP'`,
+  /// or `null` when unset or unrecognized) without querying Firestore.
+  Future<String?> loadLocalPreferredLanguage(String userId) async {
+    final safeUid = sanitizeId(userId);
+    final cached = _languageCache[safeUid];
+    if (cached != null) {
+      return cached;
+    }
+
+    final stored = await _localStore.read(_languageKeyForUser(safeUid));
+    final normalized = tryNormalizeLanguageCode(stored);
+    if (normalized != null) {
+      _languageCache[safeUid] = normalized;
+      return normalized;
+    }
+    return null;
+  }
+
   /// Loads the persisted language preference (`'EN'` or `'NP'`, or `null` when
-  /// unset) for [userId].
+  /// unset or unrecognized) for [userId].
   Future<String?> loadPreferredLanguage(String userId) async {
     final safeUid = sanitizeId(userId);
     final cached = _languageCache[safeUid];
@@ -1166,9 +1205,10 @@ class ChatHistoryService {
             .get()
             .timeout(_operationTimeout);
         if (doc.exists) {
-          final remoteLang = doc.data()?['preferredLanguage'];
-          if (remoteLang is String &&
-              (remoteLang == 'EN' || remoteLang == 'NP')) {
+          final remoteLang = tryNormalizeLanguageCode(
+            doc.data()?['preferredLanguage'],
+          );
+          if (remoteLang != null) {
             _languageCache[safeUid] = remoteLang;
             await _localStore.write(_languageKeyForUser(safeUid), remoteLang);
             return remoteLang;
@@ -1186,8 +1226,8 @@ class ChatHistoryService {
     }
 
     final stored = await _localStore.read(_languageKeyForUser(safeUid));
-    if (stored != null && stored.trim().isNotEmpty) {
-      final normalized = normalizeLanguageCode(stored);
+    final normalized = tryNormalizeLanguageCode(stored);
+    if (normalized != null) {
       _languageCache[safeUid] = normalized;
       return normalized;
     }
@@ -1198,8 +1238,9 @@ class ChatHistoryService {
   /// Firestore `/users/{safeUid}/settings/preferences`.
   Future<String> savePreferredLanguage(
     String userId,
-    String languageCode,
-  ) async {
+    String languageCode, {
+    bool disclaimerAccepted = true,
+  }) async {
     final safeUid = sanitizeId(userId);
     final normalized = normalizeLanguageCode(languageCode);
 
@@ -1232,7 +1273,7 @@ class ChatHistoryService {
                 'temperature': _defaultTemperature,
                 'maxOutputTokens': _defaultMaxOutputTokens,
                 'preferredLanguage': normalized,
-                'disclaimerAccepted': true,
+                'disclaimerAccepted': disclaimerAccepted,
                 'createdAt': FieldValue.serverTimestamp(),
                 'updatedAt': FieldValue.serverTimestamp(),
               })
@@ -1399,6 +1440,9 @@ class ChatHistoryService {
     if (q.contains('tenancy') ||
         q.contains('rent') ||
         q.contains('lease') ||
+        q.contains('gharbahal') ||
+        q.contains('gharbeti') ||
+        q.contains('bhada') ||
         q.contains('घरबहाल') ||
         q.contains('भाडा')) {
       return isNp
@@ -1406,8 +1450,8 @@ class ChatHistoryService {
               answer:
                   'नेपालमा आवासीय घरबहाल सम्झौता मुलुकी देवानी संहिता, २०७४ (भाग ४, परिच्छेद ९ — घरबहाल सम्बन्धी व्यवस्था) अन्तर्गत पर्दछ। मुख्य बुँदाहरू: (१) २०,००० रुपैयाँभन्दा बढी मासिक भाडा वा दीर्घकालीन बहाल भए लिखित सम्झौता अनिवार्य हुन्छ; (२) घरधनीले उचित मर्मत र शान्तिपूर्ण भोगचलन सुनिश्चित गर्नुपर्छ र बहालवाला पक्षले समयमै भाडा बुझाउनुपर्छ; (३) सम्झौता अन्त्य गर्न लिखित सूचना अवधि (सामान्यतया ३५ दिन वा सम्झौतामा तोकिएको अवधि) पालना गर्नुपर्दछ।',
               citations: const <String>[
-                'Muluki Dewani Samhita 2074, Part 4 Ch. 9 (House Rent)',
-                'Local Government Operation Act 2074',
+                'मुलुकी देवानी संहिता, २०७४, भाग ४ परिच्छेद ९ (घरबहाल)',
+                'स्थानीय सरकार सञ्चालन ऐन, २०७४',
               ],
               language: 'NP',
             )
@@ -1425,6 +1469,8 @@ class ChatHistoryService {
     if (q.contains('inheritance') ||
         q.contains('partition') ||
         q.contains('property') ||
+        q.contains('ansha') ||
+        q.contains('sampatti') ||
         q.contains('अंश') ||
         q.contains('उत्तराधिकार')) {
       return isNp
@@ -1432,8 +1478,8 @@ class ChatHistoryService {
               answer:
                   'मुलुकी देवानी संहिता, २०७४ (भाग ३, परिच्छेद १० र ११ — अंशबन्डा र अपुताली) अनुसार पति, पत्नी, बाबु, आमा, छोरा र छोरी समान अंशियार मानिन्छन्। वैवाहिक स्थितिको भेदभावबिना छोराछोरीलाई पैतृक सम्पत्तिमा समान हक रहन्छ, र अंशबन्डा लिखित रूपमा पारित गरी मालपोत कार्यालयबाट दाखिल खारेज गराउनुपर्दछ।',
               citations: const <String>[
-                'Muluki Dewani Samhita 2074, Part 3 Ch. 10 (Partition)',
-                'Constitution of Nepal 2072, Art. 18 & Art. 25',
+                'मुलुकी देवानी संहिता, २०७४, भाग ३ परिच्छेद १० (अंशबन्डा)',
+                'नेपालको संविधान, २०७२, धारा १८ र २५',
               ],
               language: 'NP',
             )
@@ -1452,14 +1498,15 @@ class ChatHistoryService {
         q.contains('register') ||
         q.contains('kathmandu') ||
         q.contains('ngo') ||
-        q.contains('कम्पनी')) {
+        q.contains('कम्पनी') ||
+        q.contains('दर्ता')) {
       return isNp
           ? (
               answer:
                   'नेपालमा प्राइभेट लिमिटेड कम्पनी दर्ता गर्न कम्पनी ऐन, २०६३ (दफा ४–५) बमोजिम कम्पनी रजिष्ट्रारको कार्यालय (OCR) को अनलाइन पोर्टलमार्फत नाम स्वीकृति लिनुपर्दछ। त्यसपछि प्रबन्धपत्र (MOA), नियमावली (AOA), संस्थापकको नागरिकता तथा शुल्क बुझाई दर्ता प्रमाणपत्र प्राप्त भएपछि आन्तरिक राजस्व कार्यालयबाट स्थायी लेखा नम्बर (PAN/VAT) र स्थानीय तहमा व्यवसाय दर्ता गर्नुपर्दछ।',
               citations: const <String>[
-                'Companies Act 2063, Sections 4–6',
-                'Industrial Enterprises Act 2076',
+                'कम्पनी ऐन, २०६३, दफा ४–६',
+                'औद्योगिक व्यवसाय ऐन, २०७६',
               ],
               language: 'NP',
             )
@@ -1469,6 +1516,36 @@ class ChatHistoryService {
               citations: const <String>[
                 'Companies Act 2063, Sections 4–6',
                 'Industrial Enterprises Act 2076',
+              ],
+              language: 'EN',
+            );
+    }
+
+    if (q.contains('constitution') ||
+        q.contains('fundamental') ||
+        q.contains('citizenship') ||
+        q.contains('samvidhan') ||
+        q.contains('sambidhan') ||
+        q.contains('nagarikta') ||
+        q.contains('संविधान') ||
+        q.contains('मौलिक हक') ||
+        q.contains('नागरिकता')) {
+      return isNp
+          ? (
+              answer:
+                  'नेपालको संविधान, २०७२ को भाग २ (धारा १०–१५) ले नागरिकताको हक र भाग ३ (धारा १६–४६) ले मौलिक हकहरू सुनिश्चित गरेको छ। धारा १८ ले समानताको हक, धारा २० ले न्याय तथा स्वच्छ सुनुवाइको हक र धारा २८ ले गोपनीयताको हक प्रत्याभूत गर्दछ भने मौलिक हक हनन भएमा धारा ४६ र १३३ बमोजिम सर्वोच्च अदालतमा संवैधानिक उपचार खोज्न सकिन्छ।',
+              citations: const <String>[
+                'नेपालको संविधान, २०७२, धारा १०–१५',
+                'नेपालको संविधान, २०७२, धारा १८ र २८',
+              ],
+              language: 'NP',
+            )
+          : (
+              answer:
+                  'The Constitution of Nepal 2072 guarantees citizenship rights under Part 2 (Articles 10–15) and fundamental rights under Part 3 (Articles 16–46), including equality before law (Art. 18), fair justice and legal aid (Art. 20), and privacy (Art. 28), enforceable via constitutional petitions before the Supreme Court or High Courts (Art. 46, 133, 144).',
+              citations: const <String>[
+                'Constitution of Nepal 2072, Art. 10–15',
+                'Constitution of Nepal 2072, Art. 18 & Art. 28',
               ],
               language: 'EN',
             );
@@ -1486,8 +1563,8 @@ class ChatHistoryService {
               answer:
                   'विद्युतीय कारोबार ऐन, २०६३ (दफा ४७) तथा मुलुकी फौजदारी कार्यविधि संहिता, २०७४ अनुसार अनलाइन मानहानी वा साइबर अपराधसम्बन्धी मुद्दा काठमाडौं जिल्ला अदालत वा अधिकारप्राप्त अदालतमा दायर हुन्छन्। धरौटी (Bail) सम्बन्धी निर्णय दफा ६७–६८ बमोजिम कसुरको गम्भीरता, प्रमाण नष्ट हुने जोखिम र अभियुक्तको पृष्ठभूमि हेरी तारेख वा धरौटमा रिहा गर्ने आदेश गरिन्छ।',
               citations: const <String>[
-                'Electronic Transactions Act 2063, Sec. 47',
-                'Muluki Criminal Procedure Code 2074, Sec. 67–68',
+                'विद्युतीय कारोबार ऐन, २०६३, दफा ४७',
+                'मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८',
               ],
               language: 'NP',
             )
@@ -1507,9 +1584,9 @@ class ChatHistoryService {
             answer:
                 'तपाईंको जिज्ञासा ("$query") नेपालको संविधान २०७२, मुलुकी देवानी संहिता २०७४ तथा मुलुकी अपराध संहिता २०७४ का सान्दर्भिक प्रावधानहरूअनुसार समीक्षा गरिएको छ। विषयवस्तुअनुसार लिखित सम्झौता, प्रमाण कागजात र अधिकारप्राप्त निकाय वा जिल्ला अदालतमा हदम्यादभित्र निवेदन दिनु आवश्यक हुन्छ। थप स्पष्टताका लागि सम्बन्धित ऐन वा दफा उल्लेख गर्नुहोस्।',
             citations: const <String>[
-              'Constitution of Nepal 2072',
-              'Muluki Dewani Samhita 2074',
-              'Muluki Apradh Samhita 2074',
+              'नेपालको संविधान, २०७२',
+              'मुलुकी देवानी संहिता, २०७४',
+              'मुलुकी अपराध संहिता, २०७४',
             ],
             language: 'NP',
           )
