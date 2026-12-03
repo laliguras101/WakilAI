@@ -40,6 +40,13 @@ class FloatingPromptBar extends StatefulWidget {
   /// Localized legal disclaimer displayed beneath the prompt capsule.
   final String disclaimerText;
 
+  /// Active UI language code (`'EN'` or `'NP'`).
+  final String preferredLanguage;
+
+  static const String _defaultHintEn = 'Ask Wakil...';
+  static const String _defaultDisclaimerEn =
+      'Wakil provides statutory legal reference under\nNepalese law, not certified legal advocacy.';
+
   /// Creates a [FloatingPromptBar].
   const FloatingPromptBar({
     super.key,
@@ -48,9 +55,9 @@ class FloatingPromptBar extends StatefulWidget {
     required this.backendService,
     this.onSubmit,
     this.onRequestDictation,
-    this.hintText = 'Ask Wakil...',
-    this.disclaimerText =
-        'Wakil provides statutory legal reference under\nNepalese law, not certified legal advocacy.',
+    this.hintText = _defaultHintEn,
+    this.disclaimerText = _defaultDisclaimerEn,
+    this.preferredLanguage = 'EN',
   });
 
   @override
@@ -58,7 +65,7 @@ class FloatingPromptBar extends StatefulWidget {
 }
 
 class _FloatingPromptBarState extends State<FloatingPromptBar> {
-  static const List<({String label, String transcript})> _dictationSamples = [
+  static const List<({String label, String transcript})> _dictationSamplesEn = [
     (
       label: 'English',
       transcript: 'Explain residential tenant security deposit rights in Nepal',
@@ -73,7 +80,22 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     ),
   ];
 
-  static const List<({String label, String transcript})> _liveVoicePresets = [
+  static const List<({String label, String transcript})> _dictationSamplesNp = [
+    (
+      label: 'नेपाली',
+      transcript: 'घरबहाल धरौटी फिर्ता कानून के छ?',
+    ),
+    (
+      label: 'अंग्रेजी',
+      transcript: 'Explain residential tenant security deposit rights in Nepal',
+    ),
+    (
+      label: 'नेपग्लिस',
+      transcript: 'Gharbahal dafa 391 ke ho?',
+    ),
+  ];
+
+  static const List<({String label, String transcript})> _liveVoicePresetsEn = [
     (
       label: 'Tenant deposit refund law',
       transcript:
@@ -89,8 +111,57 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     ),
   ];
 
+  static const List<({String label, String transcript})> _liveVoicePresetsNp = [
+    (
+      label: 'घरबहाल धरौटी नियम',
+      transcript: 'घरबहाल धरौटी फिर्ता सम्बन्धी कानून के छ?',
+    ),
+    (
+      label: 'भाडावाल धरौटी फिर्ता कानुन',
+      transcript: 'नेपालमा घरबहाल धरौटी फिर्तासम्बन्धी भाडावालको हक के छ?',
+    ),
+    (
+      label: 'मुलुकी देवानी दफा ३९१',
+      transcript: 'घरबहाल दफा ३९१ र धरौटीबारे कानुनी व्यवस्था के छ?',
+    ),
+  ];
+
   late String _lastBackendDraft;
   bool _isSyncingFromBackend = false;
+
+  bool get _isNepali {
+    final normalized = widget.preferredLanguage.trim().toUpperCase();
+    return normalized == 'NP' || normalized == 'NE' || normalized == 'ने';
+  }
+
+  String _tr(String en, String np) => _isNepali ? np : en;
+
+  List<({String label, String transcript})> get _dictationSamples =>
+      _isNepali ? _dictationSamplesNp : _dictationSamplesEn;
+
+  List<({String label, String transcript})> get _liveVoicePresets =>
+      _isNepali ? _liveVoicePresetsNp : _liveVoicePresetsEn;
+
+  String get _effectiveHintText =>
+      (_isNepali && widget.hintText == FloatingPromptBar._defaultHintEn)
+          ? 'वकिललाई सोध्नुहोस्...'
+          : widget.hintText;
+
+  String get _effectiveDisclaimerText =>
+      (_isNepali &&
+              widget.disclaimerText == FloatingPromptBar._defaultDisclaimerEn)
+          ? 'वकिलले नेपाली कानुनअन्तर्गत वैधानिक सन्दर्भ प्रदान गर्दछ,\nयो प्रमाणित कानुनी वकालत होइन।'
+          : widget.disclaimerText;
+
+  String _localizeError(String rawError) {
+    if (!_isNepali) {
+      return rawError;
+    }
+    if (rawError == 'Please enter a legal question before sending.') {
+      return 'कृपया पठाउनुअघि कानुनी प्रश्न लेख्नुहोस्।';
+    }
+    return rawError;
+  }
 
   @override
   void initState() {
@@ -293,23 +364,29 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                               ),
                             ),
                             const SizedBox(width: 12),
-                            const Expanded(
+                            Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'Wakil Live Voice',
-                                    style: TextStyle(
+                                    _tr(
+                                      'Wakil Live Voice',
+                                      'वकिल प्रत्यक्ष आवाज',
+                                    ),
+                                    style: const TextStyle(
                                       fontSize: 18,
                                       fontWeight: FontWeight.w600,
                                       color: AppColors.textPrimary,
                                       letterSpacing: -0.4,
                                     ),
                                   ),
-                                  SizedBox(height: 2),
+                                  const SizedBox(height: 2),
                                   Text(
-                                    'Speak in English, नेपाली, or Nepglish',
-                                    style: TextStyle(
+                                    _tr(
+                                      'Speak in English, नेपाली, or Nepglish',
+                                      'नेपाली, अंग्रेजी वा नेपग्लिसमा बोल्नुहोस्',
+                                    ),
+                                    style: const TextStyle(
                                       fontSize: 12,
                                       color: AppColors.textSecondary,
                                     ),
@@ -326,9 +403,9 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                                 color: AppColors.primaryBlack,
                                 borderRadius: BorderRadius.circular(9999),
                               ),
-                              child: const Text(
-                                'LIVE',
-                                style: TextStyle(
+                              child: Text(
+                                _tr('LIVE', 'प्रत्यक्ष'),
+                                style: const TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w700,
                                   color: AppColors.surfacePure,
@@ -363,10 +440,13 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                                     ),
                                   ),
                                   const SizedBox(width: 8),
-                                  const Expanded(
+                                  Expanded(
                                     child: Text(
-                                      'Listening for statutory query',
-                                      style: TextStyle(
+                                      _tr(
+                                        'Listening for statutory query',
+                                        'कानुनी प्रश्न सुनिँदैछ',
+                                      ),
+                                      style: const TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w600,
                                         color: AppColors.textSecondary,
@@ -391,9 +471,12 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        const Text(
-                          'QUICK VOICE QUERIES',
-                          style: TextStyle(
+                        Text(
+                          _tr(
+                            'QUICK VOICE QUERIES',
+                            'द्रुत आवाज प्रश्नहरू',
+                          ),
+                          style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
                             color: AppColors.textMuted,
@@ -448,9 +531,12 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                             }
                           },
                           icon: const Icon(Icons.graphic_eq, size: 18),
-                          label: const Text(
-                            'Send Spoken Query',
-                            style: TextStyle(
+                          label: Text(
+                            _tr(
+                              'Send Spoken Query',
+                              'बोलेको प्रश्न पठाउनुहोस्',
+                            ),
+                            style: const TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w600,
                             ),
@@ -469,9 +555,12 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                               color: AppColors.surfaceHighest,
                             ),
                           ),
-                          child: const Text(
-                            'Return to Text Mode',
-                            style: TextStyle(
+                          child: Text(
+                            _tr(
+                              'Return to Text Mode',
+                              'टेक्स्ट मोडमा फर्कनुहोस्',
+                            ),
+                            style: const TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
                             ),
@@ -539,7 +628,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (errorText != null) ...[
-                _buildErrorNotice(errorText),
+                _buildErrorNotice(_localizeError(errorText)),
                 const SizedBox(height: 8),
               ],
               if (isDictating) ...[
@@ -630,7 +719,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                             color: AppColors.textPrimary,
                           ),
                           decoration: InputDecoration(
-                            hintText: widget.hintText,
+                            hintText: _effectiveHintText,
                             hintStyle: const TextStyle(
                               fontSize: 14,
                               color: AppColors.textSecondary,
@@ -670,7 +759,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Text(
-                  widget.disclaimerText,
+                  _effectiveDisclaimerText,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 11,
@@ -716,10 +805,13 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
           ),
           InkWell(
             onTap: widget.backendService.clearError,
-            child: const Icon(
-              Icons.close,
-              size: 15,
-              color: AppColors.onErrorContainer,
+            child: Tooltip(
+              message: _tr('Dismiss error', 'त्रुटि हटाउनुहोस्'),
+              child: const Icon(
+                Icons.close,
+                size: 15,
+                color: AppColors.onErrorContainer,
+              ),
             ),
           ),
         ],
@@ -757,21 +849,27 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                 ),
               ),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Voice Dictation Active',
-                      style: TextStyle(
+                      _tr(
+                        'Voice Dictation Active',
+                        'आवाज डिक्टेसन सक्रिय छ',
+                      ),
+                      style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
                         color: AppColors.textPrimary,
                       ),
                     ),
                     Text(
-                      'Tap Transcribe or select a quick phrase',
-                      style: TextStyle(
+                      _tr(
+                        'Tap Transcribe or select a quick phrase',
+                        'बोलेको पाठ लेख्न वा द्रुत वाक्य छान्न थिच्नुहोस्',
+                      ),
+                      style: const TextStyle(
                         fontSize: 11,
                         color: AppColors.textSecondary,
                       ),
@@ -779,23 +877,29 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                   ],
                 ),
               ),
-              TextButton(
-                key: const Key('us17_dictation_cancel_button'),
-                onPressed: widget.backendService.toggleMicDictation,
-                style: TextButton.styleFrom(
-                  foregroundColor: AppColors.textSecondary,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  minimumSize: const Size(0, 30),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              Tooltip(
+                message: _tr(
+                  'Stop voice dictation',
+                  'आवाज डिक्टेसन रोक्नुहोस्',
                 ),
-                child: const Text(
-                  'Cancel',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                child: TextButton(
+                  key: const Key('us17_dictation_cancel_button'),
+                  onPressed: widget.backendService.toggleMicDictation,
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.textSecondary,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(
+                    _tr('Cancel', 'रद्द गर्नुहोस्'),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
@@ -806,33 +910,42 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
             spacing: 6,
             runSpacing: 6,
             children: [
-              Material(
-                color: AppColors.primaryBlack,
-                borderRadius: BorderRadius.circular(9999),
-                child: InkWell(
-                  key: const Key('us17_dictation_transcribe_button'),
+              Tooltip(
+                message: _tr(
+                  'Insert spoken transcript',
+                  'बोलेको पाठ थप्नुहोस्',
+                ),
+                child: Material(
+                  color: AppColors.primaryBlack,
                   borderRadius: BorderRadius.circular(9999),
-                  onTap: () => unawaited(_handleTranscribeAction()),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.mic,
-                          size: 13,
-                          color: AppColors.surfacePure,
-                        ),
-                        SizedBox(width: 4),
-                        Text(
-                          'Transcribe',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
+                  child: InkWell(
+                    key: const Key('us17_dictation_transcribe_button'),
+                    borderRadius: BorderRadius.circular(9999),
+                    onTap: () => unawaited(_handleTranscribeAction()),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.mic,
+                            size: 13,
                             color: AppColors.surfacePure,
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 4),
+                          Text(
+                            _tr('Transcribe', 'ट्रान्सक्राइब'),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.surfacePure,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -876,7 +989,9 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
 
   Widget _buildMicButton(bool isDictating) {
     return Tooltip(
-      message: isDictating ? 'Stop voice dictation' : 'Voice input',
+      message: isDictating
+          ? _tr('Stop voice dictation', 'आवाज डिक्टेसन रोक्नुहोस्')
+          : _tr('Voice dictation', 'आवाज डिक्टेसन'),
       child: AnimatedContainer(
         key: const Key('us17_mic_button'),
         duration: const Duration(milliseconds: 180),
@@ -915,7 +1030,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
   }) {
     if (hasText) {
       return Tooltip(
-        message: 'Send legal query',
+        message: _tr('Send prompt', 'प्रश्न पठाउनुहोस्'),
         child: Material(
           key: const Key('us17_send_button'),
           color: AppColors.primaryBlack,
@@ -950,7 +1065,12 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     }
 
     return Tooltip(
-      message: isSending ? 'Consulting Nepalese statutes' : 'Live Voice',
+      message: isSending
+          ? _tr(
+              'Consulting Nepalese statutes...',
+              'नेपाली कानुन विश्लेषण गरिँदै...',
+            )
+          : _tr('Live Voice Consultation', 'प्रत्यक्ष आवाज परामर्श'),
       child: Material(
         key: const Key('us17_live_voice_button'),
         color: AppColors.primaryBlack,
