@@ -70,5 +70,61 @@ void main() {
       },
     );
 
+    testWidgets(
+      'US-17: Floating pill prompt bar highlights on focus & detects EN/NE/Nepglish input',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MainWorkspaceScreen(
+              userIdentifier: 'rishavbhattarai101@gmail.com',
+              onSignOut: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final capsuleFinder = find.byKey(
+          const Key('us17_floating_prompt_capsule'),
+        );
+        final inputFinder = find.byKey(const Key('us17_prompt_text_field'));
+        expect(capsuleFinder, findsOneWidget);
+        expect(inputFinder, findsOneWidget);
+        expect(find.byKey(const Key('us17_mic_button')), findsOneWidget);
+        expect(find.byKey(const Key('us17_live_voice_button')), findsOneWidget);
+
+        await tester.tap(inputFinder);
+        await tester.pumpAndSettle();
+
+        final capsule = tester.widget<AnimatedContainer>(capsuleFinder);
+        final decoration = capsule.decoration! as BoxDecoration;
+        final border = decoration.border! as Border;
+        expect(border.top.color, AppColors.primaryBlack);
+
+        await tester.enterText(
+          inputFinder,
+          'Gharbeti le 7 din ma nikalna milcha?',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('us17_script_badge')),
+            matching: find.text('Nepglish'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('us17_send_button')), findsOneWidget);
+
+        await tester.enterText(inputFinder, 'घरबेटीले ७ दिनमा निकाल्न मिल्छ?');
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('us17_script_badge')),
+            matching: find.text('नेपाली'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
   });
 }
