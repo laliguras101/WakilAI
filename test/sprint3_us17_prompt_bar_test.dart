@@ -463,6 +463,80 @@ void main() {
         expect(service.messages.length, 2);
       },
     );
+
+    test(
+      'US-21: setPreferredLanguage(NP) forces NP for EN/Roman queries, localizes errors & dictation, while EN preserves Devanagari auto-detection',
+      () async {
+        final store = InMemoryKeyValueStore();
+        final db = PromptDatabaseService(
+          store: store,
+          firestoreProvider: () => null,
+          defaultUserId: 'uid_us21_backend',
+        );
+        final capturedLanguages = <String>[];
+
+        final service = PromptBackendService(
+          databaseService: db,
+          userId: 'uid_us21_backend',
+          transport: (query, language, modality, history) async {
+            capturedLanguages.add(language);
+            return PromptRagReply(
+              answer: 'Reply ($language)',
+              language: language,
+              citations: const <String>['Constitution of Nepal 2072, Art. 1'],
+            );
+          },
+        );
+        addTearDown(service.dispose);
+
+        // Under default 'EN': English sends 'EN', Devanagari auto-detects 'NP'.
+        expect(service.preferredLanguage, 'EN');
+        expect(await service.submitPrompt('   '), isNull);
+        expect(
+          service.lastError,
+          'Please enter a legal question before sending.',
+        );
+        expect(
+          service.dictationSamples.first,
+          'Explain residential tenant security deposit rights in Nepal',
+        );
+
+        await service.submitPrompt('Explain tenant deposit rights');
+        await service.submitPrompt('घरबहाल धरौटी फिर्ता कानून के छ?');
+        expect(capturedLanguages, <String>['EN', 'NP']);
+
+        // Under 'NP': English and Romanized Nepglish both send 'NP'.
+        service.setPreferredLanguage('ने');
+        expect(service.preferredLanguage, 'NP');
+
+        expect(await service.submitPrompt('   '), isNull);
+        expect(
+          service.lastError,
+          'कृपया कानुनी प्रश्न लेख्नुहोस् वा माइक्रोफोन थिच्नुहोस्।',
+        );
+
+        final dictationText = await service.startDictation(populateDraft: true);
+        expect(
+          dictationText,
+          'नेपालमा आवासीय घरबहाल सम्झौता र धरौटी फिर्ता कानून के छ?',
+        );
+        expect(
+          service.voicePromptMessage,
+          'नेपाली वा अंग्रेजीमा कानुनी प्रश्न बोल्नुहोस्...',
+        );
+        expect(service.dictationSamples.first, dictationText);
+
+        await service.submitPrompt('Explain tenant deposit rights');
+        await service.submitPrompt('Gharbahal dafa 391 ke ho?');
+        expect(capturedLanguages.sublist(2), <String>['NP', 'NP']);
+
+        expect(await service.submitVoiceTranscript('   '), isNull);
+        expect(
+          service.lastError,
+          'आवाज पहिचान भएन। कृपया पुनः बोल्नुहोस् वा कानुनी प्रश्न लेख्नुहोस्।',
+        );
+      },
+    );
   });
 
   group('US-17 Widget — FloatingPromptBar', () {
@@ -633,6 +707,138 @@ void main() {
         expect(service.isLiveVoiceActive, isFalse);
       },
     );
+
+    for (final vp in viewports) {
+      testWidgets(
+        'US-21: standalone FloatingPromptBar(preferredLanguage: NP) localizes dictation, Live Voice, empty error, and syncs RAG language (${vp.label})',
+        (WidgetTester tester) async {
+          configureViewport(tester, vp.size);
+
+          final store = InMemoryKeyValueStore();
+          final db = PromptDatabaseService(
+            store: store,
+            firestoreProvider: () => null,
+            defaultUserId: 'uid_prompt_np_${vp.size.width.toInt()}',
+          );
+          final capturedLanguages = <String>[];
+          final service = PromptBackendService(
+            databaseService: db,
+            userId: 'uid_prompt_np_${vp.size.width.toInt()}',
+            transport: (query, language, modality, history) async {
+              capturedLanguages.add(language);
+              return PromptRagReply(
+                answer: 'Nepali answer for $query ($language)',
+                language: language,
+                citations: const <String>['मुलुकी देवानी संहिता, २०७४, दफा ३९१'],
+              );
+            },
+          );
+          addTearDown(service.dispose);
+
+          final controller = TextEditingController();
+          final focusNode = FocusNode();
+          addTearDown(controller.dispose);
+          addTearDown(focusNode.dispose);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: FloatingPromptBar(
+                    controller: controller,
+                    focusNode: focusNode,
+                    backendService: service,
+                    preferredLanguage: 'NP',
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // initState synced PromptBackendService.preferredLanguage -> 'NP'.
+          expect(service.preferredLanguage, 'NP');
+          expect(find.text('वकिललाई सोध्नुहोस्...'), findsOneWidget);
+
+          // Empty prompt submit produces Nepali validation banner.
+          await tester.tap(find.byKey(const Key('us17_prompt_text_field')));
+          await tester.pumpAndSettle();
+          await tester.testTextInput.receiveAction(TextInputAction.send);
+          await tester.pumpAndSettle();
+          expect(
+            find.text('कृपया कानुनी प्रश्न लेख्नुहोस् वा माइक्रोफोन थिच्नुहोस्।'),
+            findsOneWidget,
+          );
+
+          // English text submitted under standalone NP sends language 'NP'.
+          await tester.enterText(
+            find.byKey(const Key('us17_prompt_text_field')),
+            'Tenant security deposit rights',
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('us17_send_button')));
+          await tester.pumpAndSettle();
+          expect(capturedLanguages, <String>['NP']);
+
+          // Mic opens localized Nepali dictation banner & Transcribe inserts Nepali sample.
+          await tester.tap(find.byKey(const Key('us17_mic_button')));
+          await tester.pumpAndSettle();
+          expect(find.text('आवाज डिक्टेसन सक्रिय छ'), findsOneWidget);
+          expect(find.text('ट्रान्सक्राइब'), findsOneWidget);
+          expect(find.text('रद्द गर्नुहोस्'), findsOneWidget);
+
+          await tester.tap(
+            find.byKey(const Key('us17_dictation_transcribe_button')),
+          );
+          await tester.pumpAndSettle();
+          expect(controller.text, 'घरबहाल धरौटी फिर्ता कानून के छ?');
+
+          await tester.tap(
+            find.byKey(const Key('us17_dictation_cancel_button')),
+          );
+          await tester.enterText(
+            find.byKey(const Key('us17_prompt_text_field')),
+            '',
+          );
+          await tester.pumpAndSettle();
+
+          // Live Voice modal renders in Nepali without overflow & sends 'NP'.
+          await tester.tap(find.byKey(const Key('us17_live_voice_button')));
+          await tester.pumpAndSettle();
+          expect(find.text('वकिल प्रत्यक्ष आवाज'), findsOneWidget);
+          expect(find.text('प्रत्यक्ष'), findsOneWidget);
+          expect(find.text('बोलेको प्रश्न पठाउनुहोस्'), findsOneWidget);
+          expect(find.text('टेक्स्ट मोडमा फर्कनुहोस्'), findsOneWidget);
+
+          await tester.tap(
+            find.byKey(const Key('us17_live_voice_submit_button')),
+          );
+          await tester.pumpAndSettle();
+          expect(capturedLanguages, <String>['NP', 'NP']);
+
+          // didUpdateWidget syncs language changes back to 'EN'.
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: FloatingPromptBar(
+                    controller: controller,
+                    focusNode: focusNode,
+                    backendService: service,
+                    preferredLanguage: 'EN',
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(service.preferredLanguage, 'EN');
+          expect(find.text('Ask Wakil...'), findsOneWidget);
+        },
+      );
+    }
   });
 
   group('US-17 Integration — MainWorkspaceScreen End-to-End', () {
