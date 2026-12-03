@@ -34,11 +34,13 @@ enum AppRouteState {
 class WakilApp extends StatefulWidget {
   final AppRouteState initialRoute;
   final AuthService? authService;
+  final ChatHistoryService? chatHistoryService;
 
   const WakilApp({
     super.key,
     this.initialRoute = AppRouteState.splash,
     this.authService,
+    this.chatHistoryService,
   });
 
   @override
@@ -47,10 +49,12 @@ class WakilApp extends StatefulWidget {
 
 class _WakilAppState extends State<WakilApp> {
   late final AuthService _authService;
+  late final ChatHistoryService _chatHistoryService;
   late final bool _ownsAuthService;
   late AppRouteState _currentRoute;
   late bool _rememberDevice;
   bool _hasAcceptedDisclaimer = false;
+  String _preferredLanguage = 'EN';
   String _userIdentifier = 'citizen@wakil.gov.np';
   String _registeredPhone = '+977 9841234567';
   String? _activeVerificationId;
@@ -66,10 +70,16 @@ class _WakilAppState extends State<WakilApp> {
         .contains('TestWidgetsFlutterBinding');
     _authService = widget.authService ??
         (isWidgetTestBinding ? AuthService.localFallback() : AuthService());
+    _chatHistoryService = widget.chatHistoryService ??
+        (isWidgetTestBinding
+            ? ChatHistoryService.localFallback()
+            : ChatHistoryService());
     _currentRoute = widget.initialRoute;
     _rememberDevice = _authService.sessionService.rememberDeviceEnabled;
     if (widget.initialRoute == AppRouteState.splash) {
       _runBackground(_restoreRememberedSessionIfSplash);
+    } else if (widget.initialRoute == AppRouteState.mainWorkspace) {
+      _runBackground(() => _loadPreferredLanguageFor(_workspaceUserId));
     }
   }
 
@@ -133,6 +143,28 @@ class _WakilAppState extends State<WakilApp> {
     }
   }
 
+  String get _workspaceUserId {
+    final rawUid = _authService.currentUser?.uid ??
+        _authService.sessionService.activeSession?.userId;
+    if (rawUid != null && rawUid.trim().isNotEmpty) {
+      return ChatHistoryService.sanitizeId(rawUid);
+    }
+    return ChatHistoryService.deterministicUidFor(_userIdentifier);
+  }
+
+  Future<void> _loadPreferredLanguageFor(String userId) async {
+    final saved = await _chatHistoryService.loadPreferredLanguage(userId);
+    if (!mounted || saved == null) {
+      return;
+    }
+    final normalized = ChatHistoryService.normalizeLanguageCode(saved);
+    if (normalized != _preferredLanguage) {
+      setState(() {
+        _preferredLanguage = normalized;
+      });
+    }
+  }
+
   void _routeToWorkspace(String identifier) {
     final isAdmin =
         _authService.roleRoutingService.isAdminIdentifier(identifier);
@@ -142,6 +174,9 @@ class _WakilAppState extends State<WakilApp> {
           ? AppRouteState.adminWorkspace
           : AppRouteState.mainWorkspace;
     });
+    if (!isAdmin) {
+      _runBackground(() => _loadPreferredLanguageFor(_workspaceUserId));
+    }
   }
 
   void _applyAuthSuccess(AuthResult result) {
@@ -156,6 +191,9 @@ class _WakilAppState extends State<WakilApp> {
           ? AppRouteState.adminWorkspace
           : AppRouteState.mainWorkspace;
     });
+    if (destination != WorkspaceDestination.adminWorkspace) {
+      _runBackground(() => _loadPreferredLanguageFor(_workspaceUserId));
+    }
   }
 
   void _handleAuthenticatedNavigation(
@@ -568,6 +606,17 @@ class _WakilAppState extends State<WakilApp> {
       case AppRouteState.mainWorkspace:
         return MainWorkspaceScreen(
           userIdentifier: _userIdentifier,
+          userId: _workspaceUserId,
+          chatHistoryService: _chatHistoryService,
+          initialLanguage: _preferredLanguage,
+          onLanguageChanged: (lang) {
+            if (mounted) {
+              setState(() {
+                _preferredLanguage =
+                    ChatHistoryService.normalizeLanguageCode(lang);
+              });
+            }
+          },
           onSignOut: () {
             setState(() {
               _currentRoute = AppRouteState.login;
