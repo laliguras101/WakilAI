@@ -129,10 +129,9 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
   late String _lastBackendDraft;
   bool _isSyncingFromBackend = false;
 
-  bool get _isNepali {
-    final normalized = widget.preferredLanguage.trim().toUpperCase();
-    return normalized == 'NP' || normalized == 'NE' || normalized == 'ने';
-  }
+  bool get _isNepali =>
+      PromptBackendService.normalizeLanguageCode(widget.preferredLanguage) ==
+      'NP';
 
   String _tr(String en, String np) => _isNepali ? np : en;
 
@@ -158,7 +157,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
       return rawError;
     }
     if (rawError == 'Please enter a legal question before sending.') {
-      return 'कृपया पठाउनुअघि कानुनी प्रश्न लेख्नुहोस्।';
+      return 'कृपया कानुनी प्रश्न लेख्नुहोस् वा माइक्रोफोन थिच्नुहोस्।';
     }
     return rawError;
   }
@@ -167,6 +166,10 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
   void initState() {
     super.initState();
     _lastBackendDraft = widget.backendService.draft;
+    widget.backendService.setPreferredLanguage(
+      widget.preferredLanguage,
+      notify: false,
+    );
     _attachListeners(widget.focusNode, widget.controller, widget.backendService);
     _reconcileInitialDraft();
   }
@@ -185,8 +188,17 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     if (oldWidget.backendService != widget.backendService) {
       oldWidget.backendService.removeListener(_onBackendChanged);
       _lastBackendDraft = widget.backendService.draft;
+      widget.backendService.setPreferredLanguage(
+        widget.preferredLanguage,
+        notify: false,
+      );
       widget.backendService.addListener(_onBackendChanged);
       _reconcileInitialDraft();
+    } else if (oldWidget.preferredLanguage != widget.preferredLanguage) {
+      widget.backendService.setPreferredLanguage(
+        widget.preferredLanguage,
+        notify: false,
+      );
     }
   }
 
@@ -274,10 +286,13 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     }
     final text = widget.controller.text;
     if (text.trim().isEmpty) {
-      await widget.backendService.submitPrompt(text);
+      await widget.backendService.submitPrompt(text, widget.preferredLanguage);
       return;
     }
-    final reply = await widget.backendService.submitPrompt(text);
+    final reply = await widget.backendService.submitPrompt(
+      text,
+      widget.preferredLanguage,
+    );
     if (reply != null) {
       widget.onSubmit?.call();
     }
@@ -522,7 +537,10 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                           key: const Key('us17_live_voice_submit_button'),
                           onPressed: () async {
                             final submitFuture = widget.backendService
-                                .submitLiveVoicePrompt(selectedTranscript);
+                                .submitLiveVoicePrompt(
+                                  selectedTranscript,
+                                  preferredLanguage: widget.preferredLanguage,
+                                );
                             Navigator.of(sheetContext).pop();
                             final reply = await submitFuture;
                             widget.backendService.stopLiveVoice();
