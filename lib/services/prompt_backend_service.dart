@@ -148,8 +148,8 @@ class PromptBackendService extends ChangeNotifier {
       : List<String>.unmodifiable(_englishDictationSamples);
 
   /// Updates [preferredLanguage] (`'EN'` or `'NP'`) and notifies listeners only
-  /// when the normalized preference actually changes.
-  void setPreferredLanguage(String language) {
+  /// when the normalized preference actually changes and [notify] is `true`.
+  void setPreferredLanguage(String language, {bool notify = true}) {
     final normalized = normalizeLanguageCode(language);
     if (normalized == _preferredLanguage) {
       return;
@@ -160,7 +160,9 @@ class PromptBackendService extends ChangeNotifier {
     } else if (_isLiveVoiceActive) {
       _voicePromptMessage = _liveVoicePromptFor(normalized);
     }
-    _notifySafe();
+    if (notify) {
+      _notifySafe();
+    }
   }
 
   /// Whether microphone dictation mode is currently active.

@@ -112,12 +112,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     final external = widget.promptBackendService;
     _ownsBackendService = external == null;
     _backendService = external ?? _createBridgedBackendService();
+    _backendService.setPreferredLanguage(_language, notify: false);
     _attachBackend(_backendService);
   }
 
   PromptBackendService _createBridgedBackendService() {
     return PromptBackendService(
       userId: _effectiveUserId,
+      initialLanguage: _language,
       databaseService: PromptDatabaseService(
         store: InMemoryKeyValueStore(),
         firestoreProvider: () => null,
@@ -151,6 +153,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           _hasUserLanguageChange = true;
           _language = normalized;
         });
+        _backendService.setPreferredLanguage(normalized, notify: false);
       }
     }
     if (oldWidget.promptBackendService != widget.promptBackendService) {
@@ -195,6 +198,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           _language = normalized;
         });
       }
+      _backendService.setPreferredLanguage(normalized);
     } catch (error) {
       debugPrint('Wakil language load warning: $error');
     }
@@ -560,11 +564,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     final normalized = ChatHistoryService.normalizeLanguageCode(languageCode);
     _hasUserLanguageChange = true;
     if (normalized == _language) {
+      _backendService.setPreferredLanguage(normalized);
       return;
     }
     setState(() {
       _language = normalized;
     });
+    _backendService.setPreferredLanguage(normalized);
     widget.onLanguageChanged?.call(normalized);
     try {
       await _chatService.savePreferredLanguage(_effectiveUserId, normalized);
