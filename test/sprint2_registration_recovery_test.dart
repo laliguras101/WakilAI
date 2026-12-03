@@ -570,6 +570,85 @@ void main() {
         expect(fallbackFirestore.store.docs, isEmpty);
       },
     );
+
+    test(
+      'AuthService.verifyOtp preserves existing Firestore or local preferredLanguage instead of overwriting with EN',
+      () async {
+        // Case 1: Existing Firestore settings/preferences doc has 'ne' -> normalized/preserved as 'NP'.
+        final fakeFirestore = _FakeFirebaseFirestore();
+        const existingUid = 'uid_existing_np';
+        fakeFirestore.store.docs['users/$existingUid/settings/preferences'] =
+            <String, dynamic>{
+          'userId': existingUid,
+          'preferredLanguage': 'ne',
+          'disclaimerAccepted': false,
+        };
+        final existingUser = _FakeUser(
+          uid: existingUid,
+          email: 'existing.np@wakil.np',
+          phoneNumber: '+9779841000111',
+          displayName: 'Existing NP User',
+        );
+        final existingSessionService = SessionService(
+          store: InMemoryKeyValueStore(),
+        );
+        await existingSessionService.setDisclaimerAccepted(true);
+
+        final existingAuth = AuthService(
+          firebaseAuth: _FakeFirebaseAuth(existingUser),
+          firestoreOverride: fakeFirestore,
+          sessionService: existingSessionService,
+          roleRoutingService: RoleRoutingService(firestore: fakeFirestore),
+        );
+        addTearDown(existingAuth.dispose);
+
+        final existingRes = await existingAuth.verifyOtp(
+          otpCode: '742918',
+          verificationId: 'live_ver_existing',
+          phoneNumber: '+9779841000111',
+        );
+        expect(existingRes.isSuccess, isTrue);
+        final preservedDoc =
+            fakeFirestore.store.docs['users/$existingUid/settings/preferences']!;
+        expect(preservedDoc['preferredLanguage'], 'NP');
+        expect(preservedDoc['disclaimerAccepted'], isTrue);
+
+        // Case 2: No Firestore doc yet, local store holds 'NP' -> created doc uses 'NP'.
+        final localPrefFirestore = _FakeFirebaseFirestore();
+        const localUid = 'uid_local_np';
+        final localPrefStore = InMemoryKeyValueStore();
+        await localPrefStore.write('wakil.prefs.language.$localUid', 'ने');
+        final localUser = _FakeUser(
+          uid: localUid,
+          email: 'local.np@wakil.np',
+          phoneNumber: '+9779841000222',
+          displayName: 'Local NP User',
+        );
+        final localSessionService = SessionService(
+          store: InMemoryKeyValueStore(),
+        );
+        await localSessionService.setDisclaimerAccepted(true);
+
+        final localPrefAuth = AuthService(
+          firebaseAuth: _FakeFirebaseAuth(localUser),
+          firestoreOverride: localPrefFirestore,
+          sessionService: localSessionService,
+          roleRoutingService: RoleRoutingService(firestore: localPrefFirestore),
+          preferencesStore: localPrefStore,
+        );
+        addTearDown(localPrefAuth.dispose);
+
+        final localRes = await localPrefAuth.verifyOtp(
+          otpCode: '742918',
+          verificationId: 'live_ver_local',
+          phoneNumber: '+9779841000222',
+        );
+        expect(localRes.isSuccess, isTrue);
+        final createdDoc = localPrefFirestore
+            .store.docs['users/$localUid/settings/preferences']!;
+        expect(createdDoc['preferredLanguage'], 'NP');
+      },
+    );
   });
 
   group('Sprint 2 — US-11 OTP Clear Code & Multi-Digit Paste', () {
