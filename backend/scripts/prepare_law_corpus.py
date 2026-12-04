@@ -116,7 +116,7 @@ STRICT ACCURACY & SCHEMA RULES:
    - FULL COVERAGE MANDATE: Transcribe EVERY sub-section `(1)`, `(2)`, `(क)`, `(ख)`, proviso (`तर`), explanation (`स्पष्टीकरण`), and EVERY Schedule (`अनुसूची` / `Schedule`) table, province, district, row, and item verbatim across ALL pages in the batch (e.g., all Provinces 1–7 in Constitution Schedule-4, all tariff/fee rows). NEVER truncate, summarize, or emit `[omitted]` / `*(Note: Due to the length...)`.
 4. CRITICAL SCRIPT INTEGRITY: NEVER output Cyrillic (`а`, `л`), Greek (`ι`, `δ`, `β`), Arabic (`پ`, `ا`), Hebrew (`ט`), Armenian (`ե`, `լ`), Thai (`ต`, `า`), Tibetan (`ྈ`), Korean Hangul (`리`, `의`), Gujarati/Gurmukhi/Indic (`સ`, `ਾ`), Japanese Kana (`ゅ`), Latin Extended (`ọ`), English filler words (`and`, `or`, `the`) inside Nepali sentences (use `र`, `वा`), or mixed Latin letters inside Nepali words (never `चलाun`, `नлаग्ने`, `आपूm` — write pure Devanagari `आफू`/`आफूसँग`). Every Nepali word MUST be pure Unicode Devanagari.
 5. Preserve EVERY Bikram Sambat date (e.g., २०६७।१०।६, २०२६।५।१९), Act number (e.g., २०२६ सालको ऐन नं. १७), and section/article number accurately. Cross-check digits/dates against the supplied PDF reference text, while reading Devanagari spelling visually from the page images.
-6. Omit watermarks (`www.lawcommission.gov.np`, diagonal `नेपाल कानून आयोग`) and bare page numbers.
+6. Omit watermarks (`www.lawcommission.gov.np`, diagonal `नेपाल कानून आयोग`), bare page numbers, and leading Wingdings/Symbol amendment-footnote dingbats (, , , ) before clause markers — never transcribe dingbats as Greek/Coptic/foreign symbols (e.g., never `ϡ`, `Δ`, `Ψ`).
 7. Include ONLY the language(s) actually printed in the images. Do NOT invent translations or `{TODO: ...}`.
 8. If a section or Schedule starts mid-sentence/mid-table at the top of page 1 of this image batch (continuation from the prior page), open that fragment with `## Section cont: Continued` and `- @section: Continued` so nothing is lost.
 
@@ -608,14 +608,14 @@ class _KeyPool:
         self._clients: dict[str, genai.Client] = {
             k: genai.Client(
                 api_key=k,
-                http_options=types.HttpOptions(timeout=25000, retry_options=types.HttpRetryOptions(attempts=1)),
+                http_options=types.HttpOptions(timeout=30000, retry_options=types.HttpRetryOptions(attempts=1)),
             )
             for k in keys
         }
         self._slow_clients: dict[str, genai.Client] = {
             k: genai.Client(
                 api_key=k,
-                http_options=types.HttpOptions(timeout=55000, retry_options=types.HttpRetryOptions(attempts=1)),
+                http_options=types.HttpOptions(timeout=32000, retry_options=types.HttpRetryOptions(attempts=1)),
             )
             for k in keys
         }
@@ -697,6 +697,11 @@ class _KeyPool:
                 )
             else:
                 seconds = min(90.0, seconds * err_hits)
+                if err_hits >= 2:
+                    self._model_backoff_until[model] = max(
+                        self._model_backoff_until.get(model, 0.0),
+                        now + min(30.0, 10.0 * (err_hits - 1)),
+                    )
             self._cooldown_until[pair] = max(self._cooldown_until.get(pair, 0.0), now + seconds)
 
     def mark_dead(self, key: str, model: Optional[str] = None) -> None:
@@ -783,6 +788,32 @@ def _merge_converted_slices(slices_md: list[str]) -> str:
     return normalize_devanagari_text("\n\n---\n\n".join(blocks).strip()) + "\n"
 
 
+def _call_with_hard_timeout(
+    client: genai.Client,
+    model: str,
+    contents: list[Any],
+    config: types.GenerateContentConfig,
+    timeout_s: float = 45.0,
+) -> Any:
+    """Guard against Windows/httpx socket hangs by enforcing a daemon-thread wall-clock deadline."""
+    result: dict[str, Any] = {}
+
+    def _target() -> None:
+        try:
+            result["resp"] = client.models.generate_content(model=model, contents=contents, config=config)
+        except Exception as exc:
+            result["exc"] = exc
+
+    t = threading.Thread(target=_target, daemon=True)
+    t.start()
+    t.join(timeout=timeout_s)
+    if t.is_alive():
+        raise TimeoutError(f"Hard wall-clock timeout ({timeout_s:.0f}s) calling {model}")
+    if "exc" in result:
+        raise result["exc"]
+    return result.get("resp")
+
+
 def _process_slice(
     pdf_path: Path,
     *,
@@ -833,7 +864,7 @@ def _process_slice(
 
     converted_md: Optional[str] = None
     last_err = ""
-    max_attempts = max(12, min(24, max(1, key_pool.active_count()) * 2))
+    max_attempts = 10
     for _attempt in range(max_attempts):
         ready_models = [m for m in models if key_pool.is_ready_now(m)]
         if not ready_models:
@@ -846,13 +877,15 @@ def _process_slice(
             key_str = ""
             try:
                 key_str, client = key_pool.acquire(mdl)
-                resp = client.models.generate_content(
-                    model=mdl,
-                    contents=contents,
-                    config=types.GenerateContentConfig(
+                resp = _call_with_hard_timeout(
+                    client,
+                    mdl,
+                    contents,
+                    types.GenerateContentConfig(
                         system_instruction=_GEMINI_SYSTEM_PROMPT,
                         temperature=0.0,
                     ),
+                    timeout_s=45.0,
                 )
                 candidate = normalize_devanagari_text(_strip_code_fences(resp.text or ""))
                 if _is_slice_acceptable(candidate):
@@ -1076,6 +1109,9 @@ def _parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = _parse_args()
     data_root: Path = args.data_root
     out_root: Path = args.out_dir or (data_root / "law_commission_md_clean")
