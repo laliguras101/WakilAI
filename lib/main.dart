@@ -62,6 +62,7 @@ class _WakilAppState extends State<WakilApp> {
   String? _activeVerificationId;
   Future<void> _pendingAuthTask = Future<void>.value();
   Future<bool>? _pendingDisclaimerCheck;
+  int _languageSessionGeneration = 0;
 
   @override
   void initState() {
@@ -70,14 +71,22 @@ class _WakilAppState extends State<WakilApp> {
     final isWidgetTestBinding = WidgetsBinding.instance.runtimeType
         .toString()
         .contains('TestWidgetsFlutterBinding');
-    _authService =
-        widget.authService ??
-        (isWidgetTestBinding ? AuthService.localFallback() : AuthService());
     _chatHistoryService =
         widget.chatHistoryService ??
         (isWidgetTestBinding
             ? ChatHistoryService.localFallback()
             : ChatHistoryService());
+    _authService =
+        widget.authService ??
+        (isWidgetTestBinding
+            ? AuthService.localFallback(
+                preferredLanguageResolver:
+                    _chatHistoryService.loadLocalPreferredLanguage,
+              )
+            : AuthService(
+                preferredLanguageResolver:
+                    _chatHistoryService.loadLocalPreferredLanguage,
+              ));
     _currentRoute = widget.initialRoute;
     _rememberDevice = _authService.sessionService.rememberDeviceEnabled;
     if (widget.initialRoute == AppRouteState.splash) {
@@ -157,8 +166,12 @@ class _WakilAppState extends State<WakilApp> {
   }
 
   Future<void> _loadPreferredLanguageFor(String userId) async {
+    final generation = _languageSessionGeneration;
     final saved = await _chatHistoryService.loadPreferredLanguage(userId);
-    if (!mounted || saved == null) {
+    if (!mounted ||
+        _languageSessionGeneration != generation ||
+        _currentRoute != AppRouteState.mainWorkspace ||
+        saved == null) {
       return;
     }
     final normalized = ChatHistoryService.normalizeLanguageCode(saved);
@@ -167,6 +180,15 @@ class _WakilAppState extends State<WakilApp> {
         _preferredLanguage = normalized;
       });
     }
+  }
+
+  void _handleSignOut() {
+    _languageSessionGeneration++;
+    setState(() {
+      _preferredLanguage = 'EN';
+      _currentRoute = AppRouteState.login;
+    });
+    _runBackground(() => _authService.signOut());
   }
 
   void _routeToWorkspace(String identifier) {
@@ -599,12 +621,7 @@ class _WakilAppState extends State<WakilApp> {
       case AppRouteState.adminWorkspace:
         return AdminWorkspaceScreen(
           userEmail: _userIdentifier,
-          onSignOut: () {
-            setState(() {
-              _currentRoute = AppRouteState.login;
-            });
-            _runBackground(() => _authService.signOut());
-          },
+          onSignOut: _handleSignOut,
         );
 
       case AppRouteState.mainWorkspace:
@@ -623,12 +640,7 @@ class _WakilAppState extends State<WakilApp> {
               });
             }
           },
-          onSignOut: () {
-            setState(() {
-              _currentRoute = AppRouteState.login;
-            });
-            _runBackground(() => _authService.signOut());
-          },
+          onSignOut: _handleSignOut,
         );
     }
   }

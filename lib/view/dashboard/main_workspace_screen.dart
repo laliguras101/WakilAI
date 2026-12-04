@@ -122,12 +122,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     final external = widget.promptBackendService;
     _ownsBackendService = external == null;
     _backendService = external ?? _createBridgedBackendService();
+    _backendService.setPreferredLanguage(_language, notify: false);
     _attachBackend(_backendService);
   }
 
   PromptBackendService _createBridgedBackendService() {
     return PromptBackendService(
       userId: _effectiveUserId,
+      initialLanguage: _language,
       databaseService: PromptDatabaseService(
         store: InMemoryKeyValueStore(),
         firestoreProvider: () => null,
@@ -167,6 +169,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             userIdentifier: _effectiveUserId,
           ),
         );
+        _backendService.setPreferredLanguage(normalized, notify: false);
       }
     }
     if (oldWidget.dictationService != widget.dictationService) {
@@ -209,8 +212,65 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     super.dispose();
   }
 
+  Future<void> _loadSavedLanguagePreference() async {
+    try {
+      final savedLang = await _chatService.loadPreferredLanguage(
+        _effectiveUserId,
+      );
+      if (!mounted || savedLang == null || _hasUserLanguageChange) {
+        return;
+      }
+      final normalized = ChatHistoryService.normalizeLanguageCode(savedLang);
+      if (normalized != _language) {
+        setState(() {
+          _language = normalized;
+        });
+        unawaited(
+          _dictationService.setLocale(
+            DictationLocale.fromCode(normalized),
+            userIdentifier: _effectiveUserId,
+          ),
+        );
+      }
+      _backendService.setPreferredLanguage(normalized);
+    } catch (error) {
+      debugPrint('Wakil language load warning: $error');
+    }
+  }
+
+  void _showFeedbackSnackBar(String message, {bool isError = false}) {
+    if (!mounted) {
+      return;
+    }
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) {
+      return;
+    }
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            message,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: AppColors.surfacePure,
+            ),
+          ),
+          backgroundColor: isError
+              ? AppColors.crimsonError
+              : AppColors.primaryBlack,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
   Future<void> _initializeExternalBackendState() async {
-    await _backendService.restoreDraft();
+    await Future.wait<void>(<Future<void>>[
+      _loadSavedLanguagePreference(),
+      _backendService.restoreDraft(),
+    ]);
     await _refreshRecentSessions();
   }
 
@@ -230,38 +290,55 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   Future<void> _hydrateWorkspace() async {
     final startGeneration = _threadsGeneration;
-    try {
-      final results = await Future.wait<Object?>(<Future<Object?>>[
-        _chatService.loadPreferredLanguage(_effectiveUserId),
-        _chatService.loadThreads(_effectiveUserId),
-      ]);
-      if (!mounted) {
-        return;
-      }
-      final savedLang = results[0] as String?;
-      final loadedThreads = results[1] as List<ChatThread>;
-      setState(() {
-        if (savedLang != null && !_hasUserLanguageChange) {
-          _language = ChatHistoryService.normalizeLanguageCode(savedLang);
+    await Future.wait<void>(<Future<void>>[
+      _loadSavedLanguagePreference(),
+      () async {
+        try {
+          final loadedThreads = await _chatService.loadThreads(
+            _effectiveUserId,
+          );
+          if (!mounted) {
+            return;
+          }
+          setState(() {
+            if (_threadsGeneration == startGeneration) {
+              _threads = loadedThreads;
+            }
+          });
+        } catch (error) {
+          debugPrint('Wakil MainWorkspaceScreen hydrate warning: $error');
+          _showFeedbackSnackBar(
+            _tr(
+              'Unable to load legal conversations.',
+              'कानुनी कुराकानी लोड गर्न सकिएन।',
+            ),
+            isError: true,
+          );
         }
-        if (_threadsGeneration == startGeneration) {
-          _threads = loadedThreads;
-        }
-      });
-    } catch (error) {
-      debugPrint('Wakil MainWorkspaceScreen hydrate warning: $error');
-    }
+      }(),
+    ]);
   }
 
   Future<void> _refreshThreads() async {
     final refreshGeneration = ++_threadsGeneration;
-    final loaded = await _chatService.loadThreads(_effectiveUserId);
-    if (!mounted || _threadsGeneration != refreshGeneration) {
-      return;
+    try {
+      final loaded = await _chatService.loadThreads(_effectiveUserId);
+      if (!mounted || _threadsGeneration != refreshGeneration) {
+        return;
+      }
+      setState(() {
+        _threads = loaded;
+      });
+    } catch (error) {
+      debugPrint('Wakil refresh threads warning: $error');
+      _showFeedbackSnackBar(
+        _tr(
+          'Unable to refresh conversations.',
+          'कुराकानी सूची अद्यावधिक गर्न सकिएन।',
+        ),
+        isError: true,
+      );
     }
-    setState(() {
-      _threads = loaded;
-    });
   }
 
   void _onBackendChanged() {
@@ -387,43 +464,92 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   Future<void> _selectThread(ChatThread thread) async {
     Navigator.of(context).pop();
-    final loadedMessages = await _chatService.loadMessages(
-      _effectiveUserId,
-      thread.id,
-    );
-    if (!mounted) {
-      return;
+    try {
+      final loadedMessages = await _chatService.loadMessages(
+        _effectiveUserId,
+        thread.id,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _activeThreadId = thread.id;
+        _messages = loadedMessages;
+        _pendingBridgeUserMessage = null;
+      });
+      _scrollChatToBottom();
+    } catch (error) {
+      debugPrint('Wakil select thread warning: $error');
+      _showFeedbackSnackBar(
+        _tr(
+          'Unable to load this conversation.',
+          'यो कुराकानी लोड गर्न सकिएन।',
+        ),
+        isError: true,
+      );
     }
-    setState(() {
-      _activeThreadId = thread.id;
-      _messages = loadedMessages;
-      _pendingBridgeUserMessage = null;
-    });
-    _scrollChatToBottom();
+  }
+
+  Future<void> _selectExternalSession(String sessionId) async {
+    Navigator.of(context).pop();
+    try {
+      await _backendService.loadSession(sessionId);
+    } catch (error) {
+      debugPrint('Wakil load session warning: $error');
+      _showFeedbackSnackBar(
+        _tr(
+          'Unable to load this conversation.',
+          'यो कुराकानी लोड गर्न सकिएन।',
+        ),
+        isError: true,
+      );
+    }
   }
 
   Future<void> _handleThreadMenuAction(ChatThread thread, String action) async {
     switch (action) {
       case 'pin':
-        await _chatService.togglePin(_effectiveUserId, thread.id);
-        await _refreshThreads();
+        try {
+          await _chatService.togglePin(_effectiveUserId, thread.id);
+          await _refreshThreads();
+        } catch (error) {
+          debugPrint('Wakil toggle pin warning: $error');
+          _showFeedbackSnackBar(
+            _tr(
+              'Could not update pin status.',
+              'पिन स्थिति अद्यावधिक गर्न सकिएन।',
+            ),
+            isError: true,
+          );
+        }
         break;
       case 'rename':
         await _showRenameDialog(thread);
         break;
       case 'delete':
-        await _chatService.deleteThread(_effectiveUserId, thread.id);
-        if (!mounted) {
-          return;
+        try {
+          await _chatService.deleteThread(_effectiveUserId, thread.id);
+          if (!mounted) {
+            return;
+          }
+          if (_activeThreadId == thread.id) {
+            setState(() {
+              _activeThreadId = null;
+              _messages = const <ChatMessage>[];
+              _pendingBridgeUserMessage = null;
+            });
+          }
+          await _refreshThreads();
+        } catch (error) {
+          debugPrint('Wakil delete thread warning: $error');
+          _showFeedbackSnackBar(
+            _tr(
+              'Could not delete conversation.',
+              'कुराकानी मेटाउन सकिएन।',
+            ),
+            isError: true,
+          );
         }
-        if (_activeThreadId == thread.id) {
-          setState(() {
-            _activeThreadId = null;
-            _messages = const <ChatMessage>[];
-            _pendingBridgeUserMessage = null;
-          });
-        }
-        await _refreshThreads();
         break;
     }
   }
@@ -438,6 +564,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           'Enter conversation title',
           'कुराकानीको शीर्षक लेख्नुहोस्',
         ),
+        emptyErrorText: _tr(
+          'Please enter a title',
+          'कृपया शीर्षक लेख्नुहोस्',
+        ),
         cancelText: _tr('Cancel', 'रद्द गर्नुहोस्'),
         saveText: _tr('Save', 'सुरक्षित गर्नुहोस्'),
       ),
@@ -445,23 +575,36 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     if (newTitle == null || newTitle.trim().isEmpty) {
       return;
     }
-    await _chatService.renameThread(
-      _effectiveUserId,
-      thread.id,
-      newTitle.trim(),
-    );
-    await _refreshThreads();
+    try {
+      await _chatService.renameThread(
+        _effectiveUserId,
+        thread.id,
+        newTitle.trim(),
+      );
+      await _refreshThreads();
+    } catch (error) {
+      debugPrint('Wakil rename thread warning: $error');
+      _showFeedbackSnackBar(
+        _tr(
+          'Could not rename conversation.',
+          'कुराकानीको नाम बदल्न सकिएन।',
+        ),
+        isError: true,
+      );
+    }
   }
 
   Future<void> _switchLanguage(String languageCode) async {
     final normalized = ChatHistoryService.normalizeLanguageCode(languageCode);
     _hasUserLanguageChange = true;
     if (normalized == _language) {
+      _backendService.setPreferredLanguage(normalized);
       return;
     }
     setState(() {
       _language = normalized;
     });
+    _backendService.setPreferredLanguage(normalized);
     widget.onLanguageChanged?.call(normalized);
     unawaited(
       _dictationService.setLocale(
@@ -469,7 +612,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         userIdentifier: _effectiveUserId,
       ),
     );
-    await _chatService.savePreferredLanguage(_effectiveUserId, normalized);
+    try {
+      await _chatService.savePreferredLanguage(_effectiveUserId, normalized);
+    } catch (error) {
+      debugPrint('Wakil save language warning: $error');
+      _showFeedbackSnackBar(
+        _tr(
+          'Could not save language preference.',
+          'भाषा छनोट सुरक्षित गर्न सकिएन।',
+        ),
+        isError: true,
+      );
+    }
   }
 
   List<ChatThread> _filteredThreads({required bool pinned}) {
@@ -540,6 +694,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   focusNode: _queryFocusNode,
                   backendService: _backendService,
                   dictationService: _dictationService,
+                  preferredLanguage: _language,
                   onSubmit: _scrollChatToBottom,
                   hintText: _tr('Ask Wakil...', 'वकिललाई सोध्नुहोस्...'),
                   disclaimerText: _tr(
@@ -757,7 +912,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     ),
                     const SizedBox(width: 4),
                     Text(
-                      isVoice ? 'VOICE' : 'DICTATION',
+                      isVoice
+                          ? _tr('VOICE', 'आवाज')
+                          : _tr('DICTATION', 'डिक्टेसन'),
                       style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.w700,
@@ -1047,6 +1204,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   suffixIcon: _drawerSearchQuery.isNotEmpty
                       ? IconButton(
                           key: const Key('drawer_chat_search_clear'),
+                          tooltip: _tr('Clear search', 'खोजी हटाउनुहोस्'),
                           icon: const Icon(
                             Icons.close,
                             size: 16,
@@ -1110,12 +1268,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                               icon: Icons.push_pin,
                               title: session.title,
                               subtitle: session.lastMessage,
-                              onTap: () {
-                                Navigator.of(context).pop();
-                                unawaited(
-                                  _backendService.loadSession(session.id),
-                                );
-                              },
+                              onTap: () =>
+                                  unawaited(_selectExternalSession(session.id)),
                             ),
                             const SizedBox(height: 6),
                           ],
@@ -1154,12 +1308,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                                 icon: Icons.chat_bubble_outline,
                                 title: session.title,
                                 subtitle: session.lastMessage,
-                                onTap: () {
-                                  Navigator.of(context).pop();
-                                  unawaited(
-                                    _backendService.loadSession(session.id),
-                                  );
-                                },
+                                onTap: () => unawaited(
+                                  _selectExternalSession(session.id),
+                                ),
                               ),
                               const SizedBox(height: 6),
                             ],
@@ -1315,6 +1466,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
               const SizedBox(height: 10),
               const Divider(color: AppColors.surfaceHighest, height: 1),
               const SizedBox(height: 10),
+              _buildDrawerUserProfileRow(),
+              const SizedBox(height: 10),
               _buildLanguageToggleFooter(),
               const SizedBox(height: 10),
               OutlinedButton(
@@ -1326,7 +1479,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   foregroundColor: AppColors.textPrimary,
                   side: const BorderSide(color: AppColors.surfaceHighest),
                   shape: const StadiumBorder(),
-                  minimumSize: const Size(double.infinity, 44),
+                  minimumSize: const Size(double.infinity, 42),
                 ),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -1449,6 +1602,100 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
+  ({String initials, String displayName, String identifier})
+  _resolveUserIdentity() {
+    final raw = widget.userIdentifier.trim();
+    if (raw.isEmpty) {
+      return (
+        initials: 'W',
+        displayName: _tr('Legal User', 'कानुनी प्रयोगकर्ता'),
+        identifier: 'citizen@wakil.gov.np',
+      );
+    }
+    final localPart = raw.contains('@') ? raw.split('@').first : raw;
+    final letterTokens = localPart
+        .split(RegExp(r'[.\s_\-+]+'))
+        .map((t) => t.replaceAll(RegExp(r'[^a-zA-Z]'), ''))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    final String initials;
+    if (letterTokens.length >= 2) {
+      initials =
+          '${letterTokens[0][0]}${letterTokens[1][0]}'.toUpperCase();
+    } else if (letterTokens.isNotEmpty) {
+      final single = letterTokens.first;
+      initials = (single.length >= 2 ? single.substring(0, 2) : single)
+          .toUpperCase();
+    } else {
+      initials = raw.startsWith('+') && raw.length > 1
+          ? raw[1].toUpperCase()
+          : raw[0].toUpperCase();
+    }
+    final displayName = letterTokens.isNotEmpty
+        ? letterTokens
+              .map(
+                (w) => '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}',
+              )
+              .join(' ')
+        : raw;
+    return (initials: initials, displayName: displayName, identifier: raw);
+  }
+
+  Widget _buildDrawerUserProfileRow() {
+    final identity = _resolveUserIdentity();
+    return Row(
+      key: const Key('drawer_user_profile_row'),
+      children: [
+        Container(
+          width: 34,
+          height: 34,
+          decoration: const BoxDecoration(
+            color: Color(0xFFE3E1EC),
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            identity.initials,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                identity.displayName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              if (identity.identifier != identity.displayName)
+                Text(
+                  identity.identifier,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildLanguageToggleFooter() {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1465,11 +1712,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             ),
           ),
         ),
+        const SizedBox(width: 8),
         Container(
           key: const Key('language_toggle_pill'),
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(
-            color: AppColors.surfaceLow,
+            color: AppColors.surfaceContainer,
             borderRadius: BorderRadius.circular(9999),
             border: Border.all(color: AppColors.surfaceHighest),
           ),
@@ -1482,7 +1730,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 selected: !_isNepali,
                 onTap: () => unawaited(_switchLanguage('EN')),
               ),
-              const SizedBox(width: 2),
+              Container(
+                width: 1,
+                height: 16,
+                margin: const EdgeInsets.symmetric(horizontal: 2),
+                color: AppColors.outlineVariant.withValues(alpha: 0.7),
+              ),
               _buildLanguageOption(
                 optionKey: const Key('lang_option_np'),
                 label: 'ने',
@@ -1502,22 +1755,29 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      key: optionKey,
-      borderRadius: BorderRadius.circular(9999),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: selected ? AppColors.primaryBlack : Colors.transparent,
-          borderRadius: BorderRadius.circular(9999),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: selected ? AppColors.surfacePure : AppColors.textSecondary,
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: optionKey,
+        borderRadius: BorderRadius.circular(9999),
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 36),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.primaryBlack : Colors.transparent,
+            borderRadius: BorderRadius.circular(9999),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected
+                  ? AppColors.surfacePure
+                  : AppColors.textOnVariant,
+            ),
           ),
         ),
       ),
@@ -1599,13 +1859,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 width: 40,
                 height: 40,
                 child: IconButton(
+                  key: const Key('workspace_menu_button'),
                   padding: EdgeInsets.zero,
                   icon: const Icon(
                     Icons.menu,
                     color: AppColors.textPrimary,
                     size: 22,
                   ),
-                  tooltip: 'Workspace Menu',
+                  tooltip: _tr('Workspace Menu', 'कार्यक्षेत्र मेनु'),
                   onPressed: () {
                     if (_usesExternalPromptBackend) {
                       unawaited(_refreshRecentSessions());
@@ -1953,6 +2214,7 @@ class _RenameThreadDialog extends StatefulWidget {
   final String initialTitle;
   final String titleText;
   final String hintText;
+  final String emptyErrorText;
   final String cancelText;
   final String saveText;
 
@@ -1960,6 +2222,7 @@ class _RenameThreadDialog extends StatefulWidget {
     required this.initialTitle,
     required this.titleText,
     required this.hintText,
+    required this.emptyErrorText,
     required this.cancelText,
     required this.saveText,
   });
@@ -1970,6 +2233,7 @@ class _RenameThreadDialog extends StatefulWidget {
 
 class _RenameThreadDialogState extends State<_RenameThreadDialog> {
   late final TextEditingController _controller;
+  String? _validationError;
 
   @override
   void initState() {
@@ -1981,6 +2245,17 @@ class _RenameThreadDialogState extends State<_RenameThreadDialog> {
   void dispose() {
     _controller.dispose();
     super.dispose();
+  }
+
+  void _submit() {
+    final value = _controller.text.trim();
+    if (value.isEmpty) {
+      setState(() {
+        _validationError = widget.emptyErrorText;
+      });
+      return;
+    }
+    Navigator.of(context).pop(value);
   }
 
   @override
@@ -2003,14 +2278,18 @@ class _RenameThreadDialogState extends State<_RenameThreadDialog> {
         maxLength: 200,
         decoration: InputDecoration(
           hintText: widget.hintText,
+          errorText: _validationError,
           filled: true,
           fillColor: AppColors.surfaceLow,
         ),
-        onSubmitted: (value) {
-          if (value.trim().isNotEmpty) {
-            Navigator.of(context).pop(value.trim());
+        onChanged: (value) {
+          if (_validationError != null && value.trim().isNotEmpty) {
+            setState(() {
+              _validationError = null;
+            });
           }
         },
+        onSubmitted: (_) => _submit(),
       ),
       actions: [
         TextButton(
@@ -2020,12 +2299,7 @@ class _RenameThreadDialogState extends State<_RenameThreadDialog> {
         ),
         ElevatedButton(
           key: const Key('rename_chat_confirm_button'),
-          onPressed: () {
-            final value = _controller.text.trim();
-            if (value.isNotEmpty) {
-              Navigator.of(context).pop(value);
-            }
-          },
+          onPressed: _submit,
           child: Text(widget.saveText),
         ),
       ],
