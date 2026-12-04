@@ -26,6 +26,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Wakil needs microphone access to dictate legal questions in Nepali and English.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Wakil uses speech recognition to transcribe your dictated legal queries.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -40,6 +40,7 @@ WakilAI/
 │   │   └── app_colors.dart                 # AppColors Swiss / Gemini Light Monochrome tokens & semantic aliases
 │   ├── services/
 │   │   ├── services.dart                   # Barrel export for Wakil backend/session services
+│   │   ├── dictation_service.dart          # US-18 Speech-to-Text dictation, EN/NP locale & VOICE persistence
 │   │   ├── firebase_bootstrap.dart         # FirebaseBootstrap (live init + deterministic localFallback)
 │   │   ├── auth_service.dart               # WakilAuthRepository & AuthService (Auth, Google, OTP, Recovery, Test Mode)
 │   │   ├── session_service.dart            # SessionService, ResilientSecureStorage, Remember Device & Revocation
@@ -194,6 +195,7 @@ Wakil is designed to run cleanly without crashing when `google-services.json` or
 | **US-12** | **Dual Identity Verification & 4-Bar Strength Gauge** | `PasswordRecoveryScreen` enforces Step 1 email/`+977` identity verification (`Key('recovery_identity_input')`, `Key('recovery_verify_identity_button')`, rendering `'Identity verified for <identity>...'`) before unlocking Step 2 with a live 4-bar strength gauge (`Key('password_strength_gauge')`, `Key('password_strength_label')`: `None`, `Weak`, `Fair`, `Strong`, `Very Strong`). |
 | **US-13** | **Global Session Revocation** | `PasswordRecoveryScreen` provides `'Global Session Revocation'` (`Key('global_session_revocation_switch')`, default `true`). On reset, `SessionService.revokeAllSessions` increments `revocationEpoch`, clears persisted session records and remembered identifiers, rotates `deviceId`, signs out Firebase Auth, and triggers any configured `RemoteSessionRevocationHook`. |
 | **US-14** | **Role-Based Workspace Routing** | `RoleRoutingService` and `WakilApp` deterministically route identifiers containing `'admin'` or ending with `'@wakil.gov.np'` (or Firestore `managed_users` records with `accountStatus == 'ADMIN'`) to `AdminWorkspaceScreen` (`Key('admin_workspace_screen')`, `'Admin Console Workspace'`), and all other users to `MainWorkspaceScreen` (`Key('citizen_workspace_screen')`, `'Main Legal Workspace'`). |
+| **US-18** | **Speech-to-Text Voice Dictation** | `DictationService` (`MethodChannelSpeechEngine` + `FallbackSpeechEngine`), `FloatingPromptBar`, and `MainWorkspaceScreen` support Nepali (`ne-NP`) and English (`en-US`) dictation from the prompt bar Mic button (`Key('us17_mic_button')`), persist `preferredLanguage` (`EN`/`NP`) in `SystemConfig`, log `VOICE` messages to Firestore `ChatSession`/`ChatMessage`, and expose `/api/v1/dictation/normalize` in FastAPI. |
 
 ---
 
@@ -226,6 +228,7 @@ Executes the full automated suite across all three test files:
 - `test/widget_test.dart` — Sprint 1–2 user story widget tests (`US-01`–`US-14`)
 - `test/dynamic_user_flow_test.dart` — End-to-end Critical User Journey (CUJ) flows
 - `test/phase0_alignment_test.dart` — Phase 0 design-token assertions, service unit tests (`FirebaseBootstrap`, `SessionService`, `RoleRoutingService`, `AuthService.localFallback`), and responsive (`390x844` & `800x600`) widget alignment tests
+- `test/rishav_bhattarai_sprint3_qa_test.dart` — Sprint 3 QA verification suite (`US-15`, `US-17`, `US-18`)
 
 ### 4. Firestore Security Rules Emulator Tests (`firestore.test.js`, port `8085`)
 
