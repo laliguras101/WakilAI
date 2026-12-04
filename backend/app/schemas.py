@@ -467,3 +467,40 @@ class OpenAIChatCompletionResponse(BaseModel):
     usage: OpenAIUsage = Field(default_factory=OpenAIUsage)
     wakil_citations: list[RetrievedChunk] = Field(default_factory=list)
     wakil_web_results: list[WebSearchResult] = Field(default_factory=list)
+
+
+class DictationNormalizeRequest(BaseModel):
+    """US-18 speech-to-text transcript normalization request."""
+
+    transcript: str = Field(
+        ...,
+        min_length=1,
+        max_length=10000,
+        description="Raw speech-to-text transcript in English, Nepali, or Nepglish.",
+    )
+    locale: Literal["auto", "en-US", "ne-NP"] = Field(
+        default="auto",
+        description="Speech recognizer locale hint.",
+    )
+
+
+class DictationNormalizeResponse(BaseModel):
+    """Normalized voice transcript and extracted Nepalese legal metadata (`US-18`)."""
+
+    normalized_text: str = Field(..., description="Cleaned prompt text ready for chat submission.")
+    detected_language: Literal["EN", "NP"] = Field(
+        ...,
+        description="Resolved Firestore language tag (`EN` or `NP`).",
+    )
+    sender: Literal["VOICE"] = Field(
+        default="VOICE",
+        description="Canonical ChatMessage sender role for dictated queries.",
+    )
+    section_numbers: list[str] = Field(
+        default_factory=list,
+        description="Extracted statutory section/article numbers.",
+    )
+    expanded_tokens: list[str] = Field(
+        default_factory=list,
+        description="Bilingual Nepglish/Devanagari legal search tokens.",
+    )
