@@ -58,6 +58,9 @@ _STRONG_NEPGLISH_TOKENS: frozenset[str] = frozenset(
         "chhodpatra",
         "sambandha",
         "bicched",
+        "nikalna",
+        "nikalne",
+        "dharauti",
     }
 )
 
@@ -68,6 +71,10 @@ _GENERAL_NEPGLISH_TOKENS: frozenset[str] = frozenset(
         "kina",
         "kun",
         "kasto",
+        "din",
+        "mahina",
+        "myad",
+        "suchana",
         "tapai",
         "hamro",
         "mero",
