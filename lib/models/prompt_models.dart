@@ -152,12 +152,19 @@ class PromptScriptDetector {
     'bhannuhos',
     'kati',
     'kasari',
+    'nikalna',
+    'nikalne',
+    'dharauti',
   };
 
   static const Set<String> _generalNepglishTokens = <String>{
     'ho',
     'ra',
     'le',
+    'din',
+    'mahina',
+    'suchana',
+    'myad',
     'ma',
     'ko',
     'lai',
@@ -209,6 +216,62 @@ class PromptScriptDetector {
     }
 
     return DetectedInputScript.english;
+  }
+
+  static const Map<String, String> _nepglishToStatutoryTerm =
+      <String, String>{
+        'gharbeti': 'landlord',
+        'gharbheti': 'landlord',
+        'gharbahal': 'house rent tenancy',
+        'bahal': 'rent tenancy',
+        'bhada': 'rent',
+        'dharauti': 'security deposit',
+        'nikalna': 'evict vacate',
+        'nikalne': 'evict vacate',
+        'din': 'days',
+        'mahina': 'months',
+        'suchana': 'notice',
+        'myad': 'notice period',
+        'dafa': 'section',
+        'dhara': 'article',
+        'kanun': 'law statute',
+        'kanoon': 'law statute',
+        'samvidhan': 'constitution',
+        'sambidhan': 'constitution',
+        'muluki': 'muluki civil code',
+        'dewani': 'civil',
+        'faujdari': 'criminal',
+        'ansha': 'inheritance partition',
+        'bibaha': 'marriage',
+        'bihaha': 'marriage',
+        'chhodpatra': 'divorce',
+        'bicched': 'divorce',
+        'adalat': 'court',
+        'mudda': 'case lawsuit',
+      };
+
+  /// Normalizes Romanized Nepglish legal terms into English statutory equivalents
+  /// for RAG query augmentation (`US-23`).
+  static String normalizeNepglishForRag(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      return '';
+    }
+    final tokens = _asciiWordPattern
+        .allMatches(trimmed.toLowerCase())
+        .map((m) => m.group(0)!)
+        .toList();
+    final expansions = <String>[];
+    for (final token in tokens) {
+      final mapped = _nepglishToStatutoryTerm[token];
+      if (mapped != null && !trimmed.toLowerCase().contains(mapped)) {
+        expansions.add(mapped);
+      }
+    }
+    if (expansions.isEmpty) {
+      return trimmed;
+    }
+    return '$trimmed (${expansions.join(', ')})';
   }
 }
 
@@ -454,6 +517,12 @@ class PromptMessageRecord {
   /// Whether this assistant response was flagged for legal audit.
   final bool flagged;
 
+  /// Optional user feedback (`'up'`, `'down'`, or `null`).
+  final String? feedback;
+
+  /// Transient UI flag indicating the assistant message is currently streaming.
+  final bool isStreaming;
+
   /// UTC timestamp of message creation.
   final DateTime createdAt;
 
@@ -471,6 +540,8 @@ class PromptMessageRecord {
     this.hasCanvasDoc = false,
     this.canvasDocId = '',
     this.flagged = false,
+    this.feedback,
+    this.isStreaming = false,
   })  : sender = _normalizeMessageSender(sender),
         citations = List<String>.unmodifiable(citations);
 
@@ -487,6 +558,9 @@ class PromptMessageRecord {
     bool? hasCanvasDoc,
     String? canvasDocId,
     bool? flagged,
+    String? feedback,
+    bool clearFeedback = false,
+    bool? isStreaming,
     DateTime? createdAt,
   }) {
     return PromptMessageRecord(
@@ -501,6 +575,8 @@ class PromptMessageRecord {
       hasCanvasDoc: hasCanvasDoc ?? this.hasCanvasDoc,
       canvasDocId: canvasDocId ?? this.canvasDocId,
       flagged: flagged ?? this.flagged,
+      feedback: clearFeedback ? null : (feedback ?? this.feedback),
+      isStreaming: isStreaming ?? this.isStreaming,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -509,6 +585,7 @@ class PromptMessageRecord {
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
+      if (feedback != null) 'feedback': feedback,
       ...toFirestoreMap(),
     };
   }
@@ -554,6 +631,7 @@ class PromptMessageRecord {
       hasCanvasDoc: json['hasCanvasDoc'] as bool? ?? false,
       canvasDocId: json['canvasDocId'] as String? ?? '',
       flagged: json['flagged'] as bool? ?? false,
+      feedback: json['feedback'] as String?,
       createdAt: _parseTimestamp(json['createdAt']),
     );
   }
@@ -651,5 +729,208 @@ class PromptRagReply {
       isFallback: false,
       latencyMs: (json['latency_ms'] as num?)?.toDouble(),
     );
+  }
+}
+
+/// Numbered statutory takeaway item (`01`, `02`, `03`) rendered inside a
+/// Legal Assessment card (`US-25`).
+@immutable
+class LegalTakeaway {
+  /// Two-digit display index (e.g. `'01'`, `'02'`, `'03'`).
+  final String number;
+
+  /// Concise statutory rule heading.
+  final String title;
+
+  /// Actionable rule detail or statutory mandate.
+  final String detail;
+
+  /// Creates a [LegalTakeaway].
+  const LegalTakeaway({
+    required this.number,
+    required this.title,
+    required this.detail,
+  });
+}
+
+/// Structured sections parsed from an assistant legal response for rendering
+/// the Sprint 4 Legal Assessment dossier card (`US-24`, `US-25`).
+@immutable
+class LegalAssessmentSections {
+  /// Primary legal analysis prose (English or Nepali depending on query).
+  final String englishAnalysis;
+
+  /// Bilingual Nepali legal summary (*नेपाली कानुनी सार*).
+  final String nepaliSummary;
+
+  /// Numbered statutory takeaways (`01`, `02`, `03`).
+  final List<LegalTakeaway> takeaways;
+
+  /// Optional informational boundary note.
+  final String? note;
+
+  /// Creates a [LegalAssessmentSections].
+  const LegalAssessmentSections({
+    required this.englishAnalysis,
+    required this.nepaliSummary,
+    this.takeaways = const <LegalTakeaway>[],
+    this.note,
+  });
+
+  static final RegExp _numberedItemPattern = RegExp(
+    r'^\s*(?:0?(\d{1,2})|[१२३४५६७८९०]{1,2})[\.\)]\s+(.+)$',
+  );
+  static final RegExp _boldSplitPattern = RegExp(
+    r'^\*\*(.+?)\*\*\s*[:\-–—]?\s*(.*)$',
+  );
+
+  /// Parses [content] into [LegalAssessmentSections], extracting numbered
+  /// statutory takeaways and an explicit or synthesized *नेपाली कानुनी सार* box.
+  factory LegalAssessmentSections.parse(
+    String content, {
+    List<String> citations = const <String>[],
+  }) {
+    final trimmed = content.trim();
+    if (trimmed.isEmpty) {
+      return const LegalAssessmentSections(
+        englishAnalysis: '',
+        nepaliSummary: '',
+      );
+    }
+
+    final lines = trimmed.split('\n');
+    final analysisLines = <String>[];
+    final nepaliSummaryLines = <String>[];
+    final takeaways = <LegalTakeaway>[];
+    String? noteLine;
+
+    bool inNepaliSummarySection = false;
+
+    for (final rawLine in lines) {
+      final line = rawLine.trim();
+      if (line.isEmpty) {
+        if (!inNepaliSummarySection && analysisLines.isNotEmpty) {
+          analysisLines.add('');
+        }
+        continue;
+      }
+
+      final lower = line.toLowerCase();
+      if (line.contains('नेपाली कानुनी सार')) {
+        inNepaliSummarySection = true;
+        final colonIdx = line.indexOf(':');
+        if (colonIdx != -1 && colonIdx + 1 < line.length) {
+          final after = line.substring(colonIdx + 1).trim();
+          if (after.isNotEmpty) {
+            nepaliSummaryLines.add(after);
+          }
+        }
+        continue;
+      }
+
+      if (lower.startsWith('note:') ||
+          line.startsWith('नोट:') ||
+          lower.startsWith('disclaimer:')) {
+        inNepaliSummarySection = false;
+        noteLine = line;
+        continue;
+      }
+
+      if (inNepaliSummarySection) {
+        nepaliSummaryLines.add(line);
+        continue;
+      }
+
+      final numMatch = _numberedItemPattern.firstMatch(line);
+      if (numMatch != null) {
+        final rawDigits = numMatch.group(1);
+        final numIndex = rawDigits != null
+            ? int.tryParse(rawDigits) ?? (takeaways.length + 1)
+            : (takeaways.length + 1);
+        final body = (numMatch.group(2) ?? '').trim();
+        final boldMatch = _boldSplitPattern.firstMatch(body);
+        String title;
+        String detail;
+        if (boldMatch != null) {
+          title = (boldMatch.group(1) ?? '').trim();
+          detail = (boldMatch.group(2) ?? '').trim();
+          if (detail.isEmpty) {
+            detail = title;
+          }
+        } else {
+          final colonIdx = body.indexOf(':');
+          if (colonIdx > 0 && colonIdx < 48) {
+            title = body.substring(0, colonIdx).trim();
+            detail = body.substring(colonIdx + 1).trim();
+          } else {
+            title = 'Statutory Mandate';
+            detail = body;
+          }
+        }
+        takeaways.add(
+          LegalTakeaway(
+            number: numIndex.toString().padLeft(2, '0'),
+            title: title,
+            detail: detail,
+          ),
+        );
+        continue;
+      }
+
+      analysisLines.add(line);
+    }
+
+    final cleanedAnalysis = analysisLines.join('\n').trim();
+    final explicitNepaliSummary = nepaliSummaryLines.join('\n').trim();
+    final resolvedNepaliSummary = explicitNepaliSummary.isNotEmpty
+        ? explicitNepaliSummary
+        : _buildDefaultNepaliSummary(trimmed, citations: citations);
+
+    return LegalAssessmentSections(
+      englishAnalysis: cleanedAnalysis.isNotEmpty ? cleanedAnalysis : trimmed,
+      nepaliSummary: resolvedNepaliSummary,
+      takeaways: List<LegalTakeaway>.unmodifiable(takeaways),
+      note: noteLine,
+    );
+  }
+
+  static String _buildDefaultNepaliSummary(
+    String content, {
+    List<String> citations = const <String>[],
+  }) {
+    final lower = content.toLowerCase();
+    if (lower.contains('tenancy') ||
+        lower.contains('landlord') ||
+        lower.contains('rent') ||
+        lower.contains('gharbeti') ||
+        lower.contains('386') ||
+        lower.contains('391') ||
+        lower.contains('394') ||
+        content.contains('घरबहाल')) {
+      return 'मुलुकी देवानी संहिता, २०७४ (दफा ३८६–३९४) अनुसार घरबहाल खाली गराउन कम्तीमा ३५ दिनको पूर्व लिखित सूचना दिनुपर्छ र सम्झौता अनुसार धरौटी फिर्ता गर्नुपर्छ।';
+    }
+    if (lower.contains('inheritance') ||
+        lower.contains('partition') ||
+        lower.contains('ansha') ||
+        lower.contains('205') ||
+        content.contains('अंश')) {
+      return 'मुलुकी देवानी संहिता, २०७४ (दफा २०५–२३९) अनुसार पैतृक सम्पत्तिमा छोरा, छोरी तथा पति/पत्नी सबै अंशियारको समान हक लाग्दछ।';
+    }
+    if (lower.contains('company') ||
+        lower.contains('registration') ||
+        lower.contains('ocr') ||
+        content.contains('कम्पनी')) {
+      return 'कम्पनी ऐन, २०६३ अनुसार प्राइभेट कम्पनी दर्ताका लागि कम्पनी रजिस्ट्रारको कार्यालय (OCR) मा प्रबन्धपत्र र नियमावली सहित निवेदन पेश गर्नुपर्छ।';
+    }
+    if (lower.contains('constitution') ||
+        lower.contains('privacy') ||
+        lower.contains('fundamental') ||
+        content.contains('संविधान')) {
+      return 'नेपालको संविधान, २०७२ ले मौलिक हक (समानता, न्याय र गोपनीयता) को संरक्षण तथा हनन भएमा संवैधानिक उपचारको हक सुनिश्चित गरेको छ।';
+    }
+    if (citations.isNotEmpty) {
+      return 'उल्लेखित नेपाली कानुनी सन्दर्भ (${citations.take(2).join(', ')}) अनुसार सम्बन्धित दफा र कार्यविधि पालना गर्नु आवश्यक हुन्छ।';
+    }
+    return 'नेपालको प्रचलित संविधान तथा संहिताहरूका आधारमा प्रस्तुत गरिएको संक्षिप्त कानुनी विश्लेषण।';
   }
 }
