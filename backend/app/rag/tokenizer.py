@@ -116,6 +116,13 @@ NEPGLISH_STATUTORY_ALIASES: dict[str, tuple[str, ...]] = {
     "wakil": ("lawyer", "advocate", "counsel", "वकिल"),
     "praman": ("evidence", "proof", "प्रमाण"),
     "company": ("company", "corporate", "कम्पनी"),
+    "nikalna": ("evict", "eviction", "vacate", "remove", "निष्कासन", "खाली"),
+    "nikalne": ("evict", "eviction", "vacate", "remove", "निष्कासन", "खाली"),
+    "dharauti": ("deposit", "security", "bail", "धरौटी"),
+    "din": ("day", "days", "notice", "दिन"),
+    "mahina": ("month", "months", "महिना"),
+    "suchana": ("notice", "notification", "सूचना"),
+    "myad": ("deadline", "period", "limitation", "म्याद"),
 }
 
 # Cross-lingual Devanagari -> English/Nepglish aliases for bilingual statute retrieval
