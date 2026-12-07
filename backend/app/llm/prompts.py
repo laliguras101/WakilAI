@@ -717,6 +717,48 @@ def _split_line_numbered_items(answer: str) -> list[str]:
     return raw_items
 
 
+_SUBSECTION_PREFIX_TOKENS: frozenset[str] = frozenset(
+    {
+        "sec",
+        "sec.",
+        "section",
+        "sections",
+        "art",
+        "art.",
+        "article",
+        "articles",
+        "rule",
+        "rules",
+        "clause",
+        "clauses",
+        "sub-section",
+        "subsection",
+        "दफा",
+        "धारा",
+        "नियम",
+        "उपदफा",
+    }
+)
+
+
+def _is_valid_inline_paren_start(answer: str, match: re.Match[str]) -> bool:
+    """Reject statutory subsection markers such as `Section 391 (1)` or `दफा ३९१ (१)`."""
+    prefix = answer[: match.start()].rstrip()
+    if not prefix:
+        return True
+    tokens = prefix.split()
+    if not tokens:
+        return True
+    last = tokens[-1].lower().rstrip(".,;:")
+    if last in _SUBSECTION_PREFIX_TOKENS or f"{last}." in _SUBSECTION_PREFIX_TOKENS:
+        return False
+    if len(tokens) >= 2 and re.fullmatch(r"[0-9\u0966-\u096F]+[a-zA-Z]*", last):
+        prev = tokens[-2].lower().rstrip(".,;:")
+        if prev in _SUBSECTION_PREFIX_TOKENS or f"{prev}." in _SUBSECTION_PREFIX_TOKENS:
+            return False
+    return True
+
+
 def _split_inline_paren_items(answer: str) -> list[str]:
     """Extract inline `(1) ...; (2) ...` or `(१) ...; (२) ...` takeaway clauses."""
     matches = list(_INLINE_PAREN_MARKER_RE.finditer(answer))
@@ -727,12 +769,12 @@ def _split_inline_paren_items(answer: str) -> list[str]:
     parsed_nums = [int(_to_ascii_digits(m.group("num"))) for m in matches]
     best_run: list[re.Match[str]] = []
     for idx, num in enumerate(parsed_nums):
-        if num != 1:
+        if num != 1 or not _is_valid_inline_paren_start(answer, matches[idx]):
             continue
         run = [matches[idx]]
         expected = 2
         for jdx in range(idx + 1, len(matches)):
-            if parsed_nums[jdx] == expected:
+            if parsed_nums[jdx] == expected and _is_valid_inline_paren_start(answer, matches[jdx]):
                 run.append(matches[jdx])
                 expected += 1
         if len(run) >= 2 and len(run) >= len(best_run):
@@ -764,7 +806,11 @@ def _split_inline_paren_items(answer: str) -> list[str]:
             segment.strip(),
             flags=re.IGNORECASE,
         ).strip()
-        if not segment or len(segment) < 2:
+        if (
+            not segment
+            or len(segment) < 6
+            or segment.lower() in {"and", "or", "र", "वा", "तथा"}
+        ):
             return []
         items.append(segment)
 
