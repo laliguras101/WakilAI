@@ -165,6 +165,8 @@ class ChatMessage {
   final bool hasCanvasDoc;
   final String canvasDocId;
   final bool flagged;
+  final String? feedback;
+  final bool isStreaming;
   final DateTime createdAt;
 
   const ChatMessage({
@@ -177,6 +179,8 @@ class ChatMessage {
     required this.hasCanvasDoc,
     required this.canvasDocId,
     required this.flagged,
+    this.feedback,
+    this.isStreaming = false,
     required this.createdAt,
   });
 
@@ -190,6 +194,9 @@ class ChatMessage {
     bool? hasCanvasDoc,
     String? canvasDocId,
     bool? flagged,
+    String? feedback,
+    bool clearFeedback = false,
+    bool? isStreaming,
     DateTime? createdAt,
   }) {
     return ChatMessage(
@@ -202,6 +209,8 @@ class ChatMessage {
       hasCanvasDoc: hasCanvasDoc ?? this.hasCanvasDoc,
       canvasDocId: canvasDocId ?? this.canvasDocId,
       flagged: flagged ?? this.flagged,
+      feedback: clearFeedback ? null : (feedback ?? this.feedback),
+      isStreaming: isStreaming ?? this.isStreaming,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -217,6 +226,7 @@ class ChatMessage {
       'hasCanvasDoc': hasCanvasDoc,
       'canvasDocId': canvasDocId,
       'flagged': flagged,
+      if (feedback != null) 'feedback': feedback,
       'createdAt': createdAt.toUtc().toIso8601String(),
     };
   }
@@ -301,6 +311,7 @@ class ChatMessage {
         json['canvasDocId'] as String? ?? '',
       ),
       flagged: json['flagged'] as bool? ?? false,
+      feedback: json['feedback'] as String?,
       createdAt: ChatHistoryService.parseDateTime(json['createdAt']),
     );
   }
@@ -708,6 +719,63 @@ class ChatHistoryService {
 
     final local = cache.messagesByThread[safeChatId] ?? const <ChatMessage>[];
     return List<ChatMessage>.unmodifiable(_sortMessages(local));
+  }
+
+  /// Persists user feedback (`'up'`, `'down'`, or `null` to clear) on
+  /// [messageId] and mirrors `flagged` (`feedback == 'down'`) to Firestore.
+  Future<void> setMessageFeedback(
+    String userId,
+    String threadId,
+    String messageId,
+    String? feedback,
+  ) async {
+    final safeUid = sanitizeId(userId);
+    final safeChatId = sanitizeId(threadId, fallback: 'chat_default');
+    final safeMsgId = sanitizeId(messageId, fallback: 'msg_default');
+    final normalizedFeedback =
+        (feedback == 'up' || feedback == 'down') ? feedback : null;
+    final flagged = normalizedFeedback == 'down';
+
+    final cache = await _readCache(safeUid);
+    final existingList = List<ChatMessage>.from(
+      cache.messagesByThread[safeChatId] ?? const <ChatMessage>[],
+    );
+    for (var i = 0; i < existingList.length; i++) {
+      if (existingList[i].id == safeMsgId) {
+        existingList[i] = existingList[i].copyWith(
+          flagged: flagged,
+          feedback: normalizedFeedback,
+          clearFeedback: normalizedFeedback == null,
+        );
+        break;
+      }
+    }
+    final nextMessages = Map<String, List<ChatMessage>>.from(
+      cache.messagesByThread,
+    )..[safeChatId] = existingList;
+    await _writeCache(
+      safeUid,
+      _UserChatCache(threads: cache.threads, messagesByThread: nextMessages),
+    );
+
+    final firestore = _liveFirestore;
+    if (firestore != null) {
+      try {
+        await firestore
+            .collection('users')
+            .doc(safeUid)
+            .collection('chats')
+            .doc(safeChatId)
+            .collection('messages')
+            .doc(safeMsgId)
+            .update(<String, dynamic>{'flagged': flagged})
+            .timeout(_operationTimeout);
+      } catch (error) {
+        debugPrint(
+          'Wakil ChatHistoryService setMessageFeedback fallback: $error',
+        );
+      }
+    }
   }
 
   /// Creates a new chat thread for [userId].
