@@ -358,3 +358,90 @@ class _StatutoryTakeawayCard extends StatelessWidget {
     );
   }
 }
+
+/// Figma `29:296` Secondary Statutory Context Summary callout card rendered
+/// beneath numbered takeaways when an assistant response ends with a
+/// statutory disclaimer or note (`US-25`).
+class StatutoryDisclaimerCallout extends StatelessWidget {
+  /// Message identifier used to construct a deterministic widget key.
+  final String messageId;
+
+  /// Extracted disclaimer or secondary statutory context note.
+  final String note;
+
+  /// Whether localized Nepali heading text should be displayed.
+  final bool isNepali;
+
+  /// Creates a [StatutoryDisclaimerCallout].
+  const StatutoryDisclaimerCallout({
+    super.key,
+    required this.messageId,
+    required this.note,
+    this.isNepali = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cleanNote = note.trim();
+    if (cleanNote.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return Container(
+      key: ValueKey<String>('statutory_disclaimer_card_$messageId'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.surfacePure,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.surfaceHighest),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.info_outline,
+              size: 15,
+              color: AppColors.textMuted,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  isNepali
+                      ? 'द्वितीयक कानुनी सन्दर्भ'
+                      : 'SECONDARY STATUTORY CONTEXT',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 10,
+                    height: 1.25,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.5,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                buildFormattedLegalText(
+                  cleanNote,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    height: 1.45,
+                    fontWeight: FontWeight.w400,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -65,6 +65,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   bool _hasUserLanguageChange = false;
   int _threadsGeneration = 0;
   int _lastMessageCount = 0;
+  int _lastTailContentLength = 0;
   bool _lastIsSending = false;
 
   static const List<({IconData icon, String enPrompt, String npPrompt})>
@@ -143,6 +144,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   void _attachBackend(PromptBackendService service) {
     _lastMessageCount = service.messages.length;
+    _lastTailContentLength =
+        service.messages.isEmpty ? 0 : service.messages.last.content.length;
     _lastIsSending = service.isSending;
     if (service.draft.isNotEmpty && _queryController.text.isEmpty) {
       _queryController.value = TextEditingValue(
@@ -345,9 +348,19 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   void _onBackendChanged() {
     final currentCount = _backendService.messages.length;
+    final currentTailLength = _backendService.messages.isEmpty
+        ? 0
+        : _backendService.messages.last.content.length;
     final currentSending = _backendService.isSending;
+    final isStreamingTailGrowth =
+        currentCount == _lastMessageCount &&
+        currentCount > 0 &&
+        currentTailLength > _lastTailContentLength &&
+        _isNearChatBottom();
     final shouldScroll =
-        currentCount > _lastMessageCount || (currentSending && !_lastIsSending);
+        currentCount > _lastMessageCount ||
+        (currentSending && !_lastIsSending) ||
+        isStreamingTailGrowth;
 
     if (!_usesExternalPromptBackend &&
         currentSending &&
@@ -360,6 +373,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     }
 
     _lastMessageCount = currentCount;
+    _lastTailContentLength = currentTailLength;
     _lastIsSending = currentSending;
 
     if (mounted) {
@@ -368,6 +382,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         _scrollChatToBottom();
       }
     }
+  }
+
+  bool _isNearChatBottom() {
+    if (!_chatScrollController.hasClients) {
+      return true;
+    }
+    final position = _chatScrollController.position;
+    return (position.maxScrollExtent - position.pixels) <= 120.0;
   }
 
   Future<PromptRagReply> _bridgePromptTransport(
@@ -998,6 +1020,56 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
+  Widget _buildAssistantBubbleHeader({required String tagLabel}) {
+    return Row(
+      children: [
+        Container(
+          width: 24,
+          height: 24,
+          decoration: const BoxDecoration(
+            color: AppColors.primaryBlack,
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.auto_awesome,
+            size: 13,
+            color: AppColors.surfacePure,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            _tr('Wakil AI', 'वकिल एआई'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
+              letterSpacing: -0.2,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceHigh,
+            borderRadius: BorderRadius.circular(9999),
+          ),
+          child: Text(
+            tagLabel,
+            style: const TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textOnVariant,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildAssistantBubble({
     required Key bubbleKey,
     required String messageId,
@@ -1012,8 +1084,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
     final leadSummary = parsed.leadSummary.trim();
     final takeaways = parsed.takeaways;
+    final disclaimerNote = parsed.disclaimerNote?.trim();
+    final hasDisclaimer = disclaimerNote != null && disclaimerNote.isNotEmpty;
     final hasFallbackBody =
-        leadSummary.isEmpty && takeaways.isEmpty && content.trim().isNotEmpty;
+        leadSummary.isEmpty &&
+        takeaways.isEmpty &&
+        !hasDisclaimer &&
+        content.trim().isNotEmpty;
 
     return Container(
       key: bubbleKey,
@@ -1026,52 +1103,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 24,
-                height: 24,
-                decoration: const BoxDecoration(
-                  color: AppColors.primaryBlack,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.auto_awesome,
-                  size: 13,
-                  color: AppColors.surfacePure,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  _tr('Wakil AI', 'वकिल एआई'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
-                    letterSpacing: -0.2,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceHigh,
-                  borderRadius: BorderRadius.circular(9999),
-                ),
-                child: Text(
-                  _tr('Nepali Law V2.4', 'नेपाली कानुन'),
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textOnVariant,
-                  ),
-                ),
-              ),
-            ],
+          _buildAssistantBubbleHeader(
+            tagLabel: _tr('Nepali Law V2.4', 'नेपाली कानुन'),
           ),
           if (leadSummary.isNotEmpty || hasFallbackBody) ...[
             const SizedBox(height: 10),
@@ -1089,6 +1122,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             StatutoryTakeawaysSection(
               messageId: messageId,
               takeaways: takeaways,
+              isNepali: _isNepali,
+            ),
+          ],
+          if (hasDisclaimer) ...[
+            const SizedBox(height: 10),
+            StatutoryDisclaimerCallout(
+              messageId: messageId,
+              note: disclaimerNote,
               isNepali: _isNepali,
             ),
           ],
@@ -1151,30 +1192,40 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: AppColors.surfaceHighest),
       ),
-      child: Row(
-        key: const Key('chat_loading_indicator'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          const SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: AppColors.primaryBlack,
-            ),
+          _buildAssistantBubbleHeader(
+            tagLabel: _tr('Analyzing Statutes', 'ऐन विश्लेषण'),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              _tr(
-                'Consulting Nepalese statutes...',
-                'नेपाली ऐन तथा संहिता विश्लेषण गरिँदै...',
+          const SizedBox(height: 10),
+          Row(
+            key: const Key('chat_loading_indicator'),
+            children: [
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AppColors.primaryBlack,
+                ),
               ),
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: AppColors.textSecondary,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  _tr(
+                    'Consulting Nepalese statutes...',
+                    'नेपाली ऐन तथा संहिता विश्लेषण गरिँदै...',
+                  ),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
         ],
       ),
