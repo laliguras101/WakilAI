@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../../constants/app_colors.dart';
 import '../../models/prompt_models.dart';
@@ -11,6 +12,7 @@ import '../../services/prompt_backend_service.dart';
 import '../../services/prompt_database_service.dart';
 import '../../services/session_service.dart';
 import '../chat/widgets/floating_prompt_bar.dart';
+import '../chat/widgets/statutory_takeaways_card.dart';
 
 /// US-14, US-16, US-17, US-19, US-20, US-21: Citizen / Legal Advocate Main
 /// Workspace Screen (Swiss / Gemini Light Monochrome).
@@ -408,6 +410,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         answer: result.assistantMessage.content,
         language: result.thread.language,
         citations: result.assistantMessage.citations,
+        takeaways: result.assistantMessage.takeaways,
       );
     } catch (error) {
       if (mounted) {
@@ -813,6 +816,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
               ),
             ),
           ),
+        _buildSessionContextBanner(),
         Expanded(
           child: Center(
             child: ConstrainedBox(
@@ -822,9 +826,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 child: ListView.separated(
                   key: const Key('us17_conversation_thread'),
                   controller: _chatScrollController,
+                  scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
                   itemCount: threadItems.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 12),
                   itemBuilder: (context, index) => threadItems[index],
@@ -837,6 +842,56 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
+  Widget _buildSessionContextBanner() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 2),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Container(
+            key: const Key('active_session_context_pill'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceContainer,
+              borderRadius: BorderRadius.circular(9999),
+              border: Border.all(color: AppColors.surfaceHighest),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: const BoxDecoration(
+                    color: AppColors.primaryBlack,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Flexible(
+                  child: Text(
+                    _tr(
+                      'NEPAL LAW SESSION • VERIFIED',
+                      'नेपाली कानुन • प्रमाणित सत्र',
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.55,
+                      color: AppColors.textOnVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPromptMessageBubble(PromptMessageRecord message) {
     if (message.sender == 'ASSISTANT') {
       return _buildAssistantBubble(
@@ -844,6 +899,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         messageId: message.id,
         content: message.content,
         citations: message.citations,
+        explicitTakeaways: message.takeaways,
       );
     }
     final isVoice =
@@ -865,6 +921,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         messageId: message.id,
         content: message.content,
         citations: message.citations,
+        explicitTakeaways: message.takeaways,
       );
     }
     return _buildUserBubble(
@@ -946,7 +1003,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     required String messageId,
     required String content,
     required List<String> citations,
+    List<StatutoryTakeaway>? explicitTakeaways,
   }) {
+    final parsed = StatutoryTakeawayParser.splitContent(
+      content,
+      citations: citations,
+      explicitTakeaways: explicitTakeaways,
+    );
+    final leadSummary = parsed.leadSummary.trim();
+    final takeaways = parsed.takeaways;
+    final hasFallbackBody =
+        leadSummary.isEmpty && takeaways.isEmpty && content.trim().isNotEmpty;
+
     return Container(
       key: bubbleKey,
       padding: const EdgeInsets.all(16),
@@ -961,59 +1029,69 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           Row(
             children: [
               Container(
-                width: 22,
-                height: 22,
+                width: 24,
+                height: 24,
                 decoration: const BoxDecoration(
                   color: AppColors.primaryBlack,
                   shape: BoxShape.circle,
                 ),
                 child: const Icon(
-                  Icons.balance,
-                  size: 12,
+                  Icons.auto_awesome,
+                  size: 13,
                   color: AppColors.surfacePure,
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  _tr('Wakil Legal Reference', 'वकिल कानुनी सन्दर्भ'),
+                  _tr('Wakil AI', 'वकिल एआई'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
                     color: AppColors.textPrimary,
+                    letterSpacing: -0.2,
                   ),
                 ),
               ),
               const SizedBox(width: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
                 decoration: BoxDecoration(
-                  color: AppColors.surfacePure,
+                  color: AppColors.surfaceHigh,
                   borderRadius: BorderRadius.circular(9999),
-                  border: Border.all(color: AppColors.surfaceHighest),
                 ),
                 child: Text(
-                  _tr('Nepal Law', 'नेपाली कानुन'),
+                  _tr('Nepali Law V2.4', 'नेपाली कानुन'),
                   style: const TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w600,
-                    color: AppColors.textSecondary,
+                    color: AppColors.textOnVariant,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Text(
-            content,
-            style: const TextStyle(
-              fontSize: 14,
-              height: 1.5,
-              color: AppColors.textPrimary,
+          if (leadSummary.isNotEmpty || hasFallbackBody) ...[
+            const SizedBox(height: 10),
+            buildFormattedLegalText(
+              leadSummary.isNotEmpty ? leadSummary : content.trim(),
+              style: const TextStyle(
+                fontSize: 14,
+                height: 1.5,
+                color: AppColors.textPrimary,
+              ),
             ),
-          ),
+          ],
+          if (takeaways.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            StatutoryTakeawaysSection(
+              messageId: messageId,
+              takeaways: takeaways,
+              isNepali: _isNepali,
+            ),
+          ],
           if (citations.isNotEmpty) ...[
             const SizedBox(height: 12),
             Wrap(
