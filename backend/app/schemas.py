@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, field_validator, model_validator, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class CategoryEnum(str, Enum):
@@ -338,7 +338,7 @@ class StatutoryTakeaway(BaseModel):
     )
     highlight_tag: Optional[str] = Field(
         default=None,
-        description="Key statutory window, notice period, or monetary threshold (e.g. `'35-day notice'`).",
+        description="Key statutory window, notice period, or monetary threshold (e.g. `'35-day notice'`, `'15-day cure window'`, `'NPR 20,000'`, `'३५ दिन'`).",
     )
 
     @field_validator("title", "summary", mode="before")
@@ -387,139 +387,6 @@ class StatutoryTakeaway(BaseModel):
         return self
 
 
-_DEVANAGARI_DIGITS_TRANS = str.maketrans("०१२३४५६७८९", "0123456789")
-
-
-class StatutoryTakeaway(BaseModel):
-    """Structured numbered statutory takeaway extracted from a grounded legal response (`US-25`)."""
-
-    index: int = Field(..., ge=1, description="1-based sequential order of the statutory takeaway.")
-    code: str = Field(
-        default="",
-        description="Zero-padded two-digit takeaway code ('01', '02', ...).",
-    )
-    title: str = Field(..., min_length=1, description="Concise headline of the legal mandate or rule.")
-    summary: str = Field(..., min_length=1, description="Grounded summary of the rule, deadline, or obligation.")
-    citation: Optional[str] = Field(
-        default=None,
-        description="Supporting statutory or web citation label if grounded.",
-    )
-    highlight_tag: Optional[str] = Field(
-        default=None,
-        description=(
-            "Optional scannable statutory deadline, window, or threshold tag "
-            "(e.g., '35-day notice', '15-day cure window', 'NPR 20,000', '३५ दिन')."
-        ),
-    )
-
-    @field_validator("title", "summary", mode="before")
-    @classmethod
-    def _strip_required_text(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            return value.strip()
-        return value
-
-    @field_validator("citation", "highlight_tag", mode="before")
-    @classmethod
-    def _strip_optional_text(cls, value: Any) -> Optional[str]:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            cleaned = value.strip()
-            return cleaned or None
-        return str(value).strip() or None
-
-    @field_validator("code", mode="before")
-    @classmethod
-    def _normalize_code_input(cls, value: Any) -> str:
-        if value is None:
-            return ""
-        if isinstance(value, int):
-            if value < 1:
-                raise ValueError("Takeaway code must represent an integer >= 1.")
-            return f"{value:02d}"
-        raw = str(value).strip().translate(_DEVANAGARI_DIGITS_TRANS)
-        if not raw:
-            return ""
-        if not raw.isdigit():
-            raise ValueError("Takeaway code must be numeric (e.g., '01', '02').")
-        num = int(raw)
-        if num < 1:
-            raise ValueError("Takeaway code must represent an integer >= 1.")
-        return f"{num:02d}"
-
-    @model_validator(mode="after")
-    def _ensure_zero_padded_code(self) -> "StatutoryTakeaway":
-        if not self.code:
-            self.code = f"{self.index:02d}"
-        return self
-
-
-_TAKEAWAY_DIGIT_TRANS = str.maketrans("०१२३४५६७८९", "0123456789")
-
-
-class StatutoryTakeaway(BaseModel):
-    """Structured numbered statutory takeaway extracted from a grounded legal answer (`US-25`)."""
-
-    index: int = Field(..., ge=1, description="1-based sequential order of the statutory takeaway.")
-    code: str = Field(
-        default="",
-        description="Zero-padded two-digit takeaway code (`'01'`, `'02'`, `'03'`, ...).",
-    )
-    title: str = Field(..., min_length=1, description="Concise statutory takeaway headline.")
-    summary: str = Field(..., min_length=1, description="Grounded statutory mandate, deadline, or rule.")
-    citation: Optional[str] = Field(
-        default=None,
-        description="Matched statutory or web citation label if grounded.",
-    )
-    highlight_tag: Optional[str] = Field(
-        default=None,
-        description="Concise statutory metric or window (e.g., `'35-day notice'`, `'15-day cure window'`, `'NPR 20,000'`, `'३५ दिन'`).",
-    )
-
-    @field_validator("title", "summary", mode="before")
-    @classmethod
-    def _strip_required_text(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            return value.strip()
-        return value
-
-    @field_validator("citation", "highlight_tag", mode="before")
-    @classmethod
-    def _normalize_optional_text(cls, value: Any) -> Optional[str]:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            cleaned = value.strip()
-            return cleaned or None
-        return str(value).strip() or None
-
-    @field_validator("code", mode="before")
-    @classmethod
-    def _normalize_code_input(cls, value: Any) -> str:
-        if value is None:
-            return ""
-        if not isinstance(value, str):
-            value = str(value)
-        return value.strip()
-
-    @model_validator(mode="after")
-    def _validate_and_pad_code(self) -> StatutoryTakeaway:
-        if not self.code:
-            self.code = f"{self.index:02d}"
-            return self
-        ascii_code = self.code.translate(_TAKEAWAY_DIGIT_TRANS)
-        if not ascii_code.isdigit():
-            raise ValueError("`code` must be a numeric zero-padded string such as '01'.")
-        num = int(ascii_code)
-        if num < 1:
-            raise ValueError("`code` must represent a positive index >= 1.")
-        if num != self.index:
-            raise ValueError("`code` must match `index`.")
-        self.code = f"{num:02d}"
-        return self
-
-
 class ChatResponse(BaseModel):
     """Structured WakilAI legal RAG chat response with grounded statutory and web citations."""
 
@@ -536,14 +403,6 @@ class ChatResponse(BaseModel):
     web_results: list[WebSearchResult] = Field(
         default_factory=list,
         description="Live web search results provided as supplementary context.",
-    )
-    takeaways: list[StatutoryTakeaway] = Field(
-        default_factory=list,
-        description="Numbered statutory takeaways extracted from the grounded answer.",
-    )
-    takeaways: list[StatutoryTakeaway] = Field(
-        default_factory=list,
-        description="Numbered statutory takeaways extracted from the grounded response.",
     )
     takeaways: list[StatutoryTakeaway] = Field(
         default_factory=list,
