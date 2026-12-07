@@ -16,6 +16,31 @@ typedef PromptRagTransport = Future<PromptRagReply> Function(
   List<PromptMessageRecord> history,
 );
 
+/// Optional SSE streaming transport hook yielding incremental token/meta/done
+/// updates (`US-24`).
+typedef PromptRagStreamTransport = Stream<PromptStreamEvent> Function(
+  String query,
+  String language,
+  PromptInputModality modality,
+  List<PromptMessageRecord> history,
+);
+
+/// Incremental event emitted by `/api/v1/chat/stream` (`US-24`).
+@immutable
+class PromptStreamEvent {
+  final String? tokenDelta;
+  final List<String>? citations;
+  final String? language;
+  final PromptRagReply? finalReply;
+
+  const PromptStreamEvent({
+    this.tokenDelta,
+    this.citations,
+    this.language,
+    this.finalReply,
+  });
+}
+
 /// Coordinates prompt bar state, multilingual script detection, microphone
 /// dictation, live voice sessions, FastAPI RAG dispatch with offline Nepal Law
 /// fallback, and [PromptDatabaseService] persistence (`US-17`).
@@ -25,6 +50,7 @@ class PromptBackendService extends ChangeNotifier {
 
   final PromptDatabaseService _databaseService;
   final PromptRagTransport? _customTransport;
+  final PromptRagStreamTransport? _customStreamTransport;
   final String _userId;
   final String _baseUrl;
 
@@ -51,6 +77,7 @@ class PromptBackendService extends ChangeNotifier {
   PromptBackendService({
     PromptDatabaseService? databaseService,
     PromptRagTransport? transport,
+    PromptRagStreamTransport? streamTransport,
     String userId = 'local_citizen_user',
     String? baseUrl,
     this.requestTimeout = defaultRequestTimeout,
@@ -62,6 +89,7 @@ class PromptBackendService extends ChangeNotifier {
                   userId.trim().isEmpty ? 'local_citizen_user' : userId.trim(),
             ),
         _customTransport = transport,
+        _customStreamTransport = streamTransport,
         _baseUrl = (baseUrl ?? defaultBackendBaseUrl()).replaceAll(
           RegExp(r'/+$'),
           '',
@@ -332,40 +360,125 @@ class PromptBackendService extends ChangeNotifier {
       ),
     );
 
-    PromptRagReply reply;
+    final assistantId = _nextId('msg');
+    final assistantTimestamp = DateTime.now().toUtc();
+    PromptRagReply? reply;
+    int streamingIndex = -1;
+
+    Future<void> handleStream(PromptRagStreamTransport streamFn) async {
+      final buffer = StringBuffer();
+      List<String> metaCitations = const <String>[];
+      String streamLanguage = language;
+
+      await for (final event in streamFn(
+        rawText,
+        language,
+        activeModality,
+        priorHistory,
+      )) {
+        if (event.citations != null) {
+          metaCitations = event.citations!;
+        }
+        if (event.language != null) {
+          streamLanguage = event.language!;
+        }
+        if (event.tokenDelta != null && event.tokenDelta!.isNotEmpty) {
+          buffer.write(event.tokenDelta);
+          final streamingRecord = PromptMessageRecord(
+            id: assistantId,
+            userId: _userId,
+            chatId: _chatId,
+            sender: 'ASSISTANT',
+            content: buffer.toString(),
+            modality: activeModality,
+            detectedScript: PromptScriptDetector.detect(buffer.toString()),
+            citations: metaCitations,
+            isStreaming: true,
+            createdAt: assistantTimestamp,
+          );
+          if (streamingIndex == -1) {
+            streamingIndex = _messages.length;
+            _messages.add(streamingRecord);
+          } else {
+            _messages[streamingIndex] = streamingRecord;
+          }
+          _notifySafe();
+        }
+        if (event.finalReply != null) {
+          reply = event.finalReply;
+        }
+      }
+
+      if (reply == null && buffer.isNotEmpty) {
+        reply = PromptRagReply(
+          answer: buffer.toString(),
+          language: streamLanguage,
+          citations: metaCitations,
+          provider: 'fastapi-rag-stream',
+          usedRag: metaCitations.isNotEmpty,
+        );
+      }
+    }
+
     try {
-      final transport = _customTransport ?? _defaultHttpTransport;
-      reply = await transport(rawText, language, activeModality, priorHistory);
+      if (_customStreamTransport != null) {
+        await handleStream(_customStreamTransport);
+      } else if (_customTransport != null) {
+        reply = await _customTransport(
+          rawText,
+          language,
+          activeModality,
+          priorHistory,
+        );
+      } else {
+        try {
+          await handleStream(_defaultSseStreamTransport);
+        } catch (_) {
+          reply = await _defaultHttpTransport(
+            rawText,
+            language,
+            activeModality,
+            priorHistory,
+          );
+        }
+      }
     } catch (error) {
       debugPrint(
         'Wakil PromptBackendService using offline Nepal statutory fallback: $error',
       );
-      reply = buildGroundedFallbackReply(
-        query: rawText,
-        language: language,
-        modality: activeModality,
-        detectedScript: script,
-      );
+      reply = null;
     }
 
-    final assistantTimestamp = DateTime.now().toUtc();
+    reply ??= buildGroundedFallbackReply(
+      query: rawText,
+      language: language,
+      modality: activeModality,
+      detectedScript: script,
+    );
+
+    final resolvedReply = reply!;
     final assistantMessage = PromptMessageRecord(
-      id: _nextId('msg'),
+      id: assistantId,
       userId: _userId,
       chatId: _chatId,
       sender: 'ASSISTANT',
-      content: reply.answer,
+      content: resolvedReply.answer,
       modality: activeModality,
-      detectedScript: PromptScriptDetector.detect(reply.answer),
-      citations: reply.citations,
+      detectedScript: PromptScriptDetector.detect(resolvedReply.answer),
+      citations: resolvedReply.citations,
       hasCanvasDoc: false,
       canvasDocId: '',
       flagged: false,
+      isStreaming: false,
       createdAt: assistantTimestamp,
     );
 
-    _messages.add(assistantMessage);
-    _lastReply = reply;
+    if (streamingIndex >= 0 && streamingIndex < _messages.length) {
+      _messages[streamingIndex] = assistantMessage;
+    } else {
+      _messages.add(assistantMessage);
+    }
+    _lastReply = resolvedReply;
     _isSending = false;
     _notifySafe();
 
@@ -375,15 +488,39 @@ class PromptBackendService extends ChangeNotifier {
         id: _chatId,
         userId: _userId,
         title: sessionTitle,
-        lastMessage: reply.answer,
+        lastMessage: resolvedReply.answer,
         pinned: false,
-        language: reply.language,
+        language: resolvedReply.language,
         createdAt: existingCreatedAt,
         updatedAt: assistantTimestamp,
       ),
     );
 
     return assistantMessage;
+  }
+
+  /// Updates user feedback (`'up'`, `'down'`, or `null` to clear) on
+  /// [messageId] and persists it via [PromptDatabaseService] (`US-26`).
+  Future<void> setMessageFeedback(String messageId, String? feedback) async {
+    final normalized = (feedback == 'up' || feedback == 'down') ? feedback : null;
+    final flagged = normalized == 'down';
+    for (var i = 0; i < _messages.length; i++) {
+      if (_messages[i].id == messageId) {
+        _messages[i] = _messages[i].copyWith(
+          flagged: flagged,
+          feedback: normalized,
+          clearFeedback: normalized == null,
+        );
+        _notifySafe();
+        break;
+      }
+    }
+    await _databaseService.updateMessageFeedback(
+      _chatId,
+      messageId,
+      normalized,
+      userId: _userId,
+    );
   }
 
   /// Submits a spoken [transcript] directly as a `live_voice` (`VOICE`) turn.
@@ -469,6 +606,100 @@ class PromptBackendService extends ChangeNotifier {
         throw const FormatException('Empty answer received from /api/v1/chat');
       }
       return reply;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Stream<PromptStreamEvent> _defaultSseStreamTransport(
+    String query,
+    String language,
+    PromptInputModality modality,
+    List<PromptMessageRecord> history,
+  ) async* {
+    final client = HttpClient()..connectionTimeout = requestTimeout;
+    try {
+      final uri = Uri.parse('$_baseUrl/api/v1/chat/stream');
+      final request = await client.postUrl(uri).timeout(requestTimeout);
+      request.headers.contentType = ContentType.json;
+      request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      final payload = buildChatRequestPayload(
+        query: query,
+        language: language,
+        modality: modality,
+        history: history,
+      );
+      request.add(utf8.encode(jsonEncode(payload)));
+
+      final response = await request.close().timeout(requestTimeout);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw HttpException(
+          'FastAPI /api/v1/chat/stream returned HTTP ${response.statusCode}',
+          uri: uri,
+        );
+      }
+
+      String currentEvent = 'message';
+      final dataLines = <String>[];
+
+      await for (final line
+          in response.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (line.isEmpty) {
+          if (dataLines.isNotEmpty) {
+            final rawData = dataLines.join('\n');
+            dataLines.clear();
+            final decoded = jsonDecode(rawData);
+            if (decoded is Map<String, dynamic>) {
+              if (currentEvent == 'meta') {
+                final rawCitations = decoded['citations'];
+                final citations = <String>[];
+                if (rawCitations is List) {
+                  for (final item in rawCitations) {
+                    if (item is Map) {
+                      final label = (item['citation_label'] ??
+                              item['citationLabel'] ??
+                              item['act_name'] ??
+                              '')
+                          .toString()
+                          .trim();
+                      if (label.isNotEmpty) {
+                        citations.add(label);
+                      }
+                    } else if (item is String && item.trim().isNotEmpty) {
+                      citations.add(item.trim());
+                    }
+                  }
+                }
+                yield PromptStreamEvent(
+                  citations: citations,
+                  language: decoded['language'] as String?,
+                );
+              } else if (currentEvent == 'token') {
+                final delta = decoded['delta'] as String? ?? '';
+                if (delta.isNotEmpty) {
+                  yield PromptStreamEvent(tokenDelta: delta);
+                }
+              } else if (currentEvent == 'done') {
+                yield PromptStreamEvent(
+                  finalReply: PromptRagReply.fromChatResponseJson(decoded),
+                );
+              } else if (currentEvent == 'error') {
+                throw HttpException(
+                  decoded['message'] as String? ?? 'Stream error',
+                  uri: uri,
+                );
+              }
+            }
+          }
+          currentEvent = 'message';
+          continue;
+        }
+        if (line.startsWith('event:')) {
+          currentEvent = line.substring(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.add(line.substring(5).trim());
+        }
+      }
     } finally {
       client.close(force: true);
     }
