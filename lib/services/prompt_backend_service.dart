@@ -465,16 +465,44 @@ class PromptBackendService extends ChangeNotifier {
       );
     }
 
+    final inlineTakeaways = StatutoryTakeawayParser.parse(
+      reply.answer,
+      citations: reply.citations,
+    );
+    final resolvedTakeaways = reply.takeaways.isNotEmpty
+        ? reply.takeaways
+        : inlineTakeaways;
+    var resolvedAnswer = reply.answer;
+    if (resolvedTakeaways.isNotEmpty && inlineTakeaways.isEmpty) {
+      final split = StatutoryTakeawayParser.splitContent(
+        reply.answer,
+        citations: reply.citations,
+      );
+      resolvedAnswer = StatutoryTakeawayParser.formatWithTakeaways(
+        split.leadSummary,
+        resolvedTakeaways,
+        disclaimerNote: split.disclaimerNote,
+      );
+    }
+    final effectiveReply = (resolvedAnswer == reply.answer &&
+            listEquals(resolvedTakeaways, reply.takeaways))
+        ? reply
+        : reply.copyWith(
+            answer: resolvedAnswer,
+            takeaways: resolvedTakeaways,
+          );
+
     final assistantTimestamp = DateTime.now().toUtc();
     final assistantMessage = PromptMessageRecord(
       id: _nextId('msg'),
       userId: _userId,
       chatId: _chatId,
       sender: 'ASSISTANT',
-      content: reply.answer,
+      content: effectiveReply.answer,
       modality: activeModality,
-      detectedScript: PromptScriptDetector.detect(reply.answer),
-      citations: reply.citations,
+      detectedScript: PromptScriptDetector.detect(effectiveReply.answer),
+      citations: effectiveReply.citations,
+      takeaways: effectiveReply.takeaways,
       hasCanvasDoc: false,
       canvasDocId: '',
       flagged: false,
@@ -482,7 +510,7 @@ class PromptBackendService extends ChangeNotifier {
     );
 
     _messages.add(assistantMessage);
-    _lastReply = reply;
+    _lastReply = effectiveReply;
     _isSending = false;
     _notifySafe();
 
@@ -492,9 +520,9 @@ class PromptBackendService extends ChangeNotifier {
         id: _chatId,
         userId: _userId,
         title: sessionTitle,
-        lastMessage: reply.answer,
+        lastMessage: effectiveReply.answer,
         pinned: false,
-        language: reply.language,
+        language: effectiveReply.language,
         createdAt: existingCreatedAt,
         updatedAt: assistantTimestamp,
       ),
@@ -660,6 +688,23 @@ class PromptBackendService extends ChangeNotifier {
     );
   }
 
+  static PromptRagReply _buildFallbackReply({
+    required String answer,
+    required String language,
+    required List<String> citations,
+  }) {
+    return PromptRagReply(
+      answer: answer,
+      language: language,
+      citations: citations,
+      takeaways: StatutoryTakeawayParser.parse(
+        answer,
+        citations: citations,
+      ),
+      isFallback: true,
+    );
+  }
+
   static PromptRagReply _buildNepaliFallback({
     required String query,
     required String lower,
@@ -679,12 +724,13 @@ class PromptBackendService extends ChangeNotifier {
         lower.contains('bahal') ||
         lower.contains('rent') ||
         lower.contains('ghar')) {
-      return PromptRagReply(
+      return _buildFallbackReply(
         answer:
-            'नेपालको प्रचलित **मुलुकी देवानी संहिता, २०७४ (भाग ४, परिच्छेद ८ — घरबहाल सम्बन्धी व्यवस्था)** अनुसार:\n'
-            '१. **लिखित सम्झौता**: मासिक रु. २०,००० वा सोभन्दा बढी भाडा हुने आवासीय वा व्यावसायिक बहालमा लिखित सम्झौता अनिवार्य हुन्छ [मुलुकी देवानी संहिता, २०७४, दफा ३८६]।\n'
-            '२. **बहाल भुक्तानी र धरौटी**: बहालवाला (टेनेन्ट) ले सम्झौता अनुसार समयमै भाडा बुझाउनुपर्छ र घरधनीले बहाल अवधि समाप्त भई घर खाली गरेपछि धरौटी रकम नियमअनुसार फिर्ता गर्नुपर्छ [मुलुकी देवानी संहिता, २०७४, दफा ३९१]।\n'
-            '३. **सूचना र खाली गर्ने प्रक्रिया**: सम्झौता अगावै खाली गराउनुपर्दा कम्तीमा ३५ दिन वा सम्झौतामा उल्लेखित म्यादको लिखित सूचना आवश्यक पर्छ [मुलुकी देवानी संहिता, २०७४, दफा ३९४]।\n\n'
+            'नेपालको प्रचलित **मुलुकी देवानी संहिता, २०७४ (भाग ४, परिच्छेद ९ — घरबहाल सम्बन्धी व्यवस्था)** अनुसार:\n'
+            '०१. **लिखित सम्झौता**: मासिक रु. २०,००० वा सोभन्दा बढी भाडा हुने आवासीय वा व्यावसायिक बहालमा लिखित सम्झौता अनिवार्य हुन्छ [मुलुकी देवानी संहिता, २०७४, दफा ३८६]।\n'
+            '०२. **बहाल भुक्तानी र धरौटी**: बहालवाला (टेनेन्ट) ले समयमै भाडा बुझाउनुपर्छ र घरधनीले बहाल अवधि समाप्त भई घर खाली गरेपछि धरौटी रकम नियमअनुसार फिर्ता गर्नुपर्छ [मुलुकी देवानी संहिता, २०७४, दफा ३९१]।\n'
+            '०३. **३५ दिनको लिखित सूचना**: सम्झौता अगावै खाली गराउनुपर्दा कम्तीमा ३५ दिन वा सम्झौतामा उल्लेखित म्यादको लिखित सूचना आवश्यक पर्छ [मुलुकी देवानी संहिता, २०७४, दफा ३९४]।\n'
+            '०४. **१५ दिनको सुधार म्याद**: भाडा बक्यौता वा सम्झौता उल्लंघन भएमा सम्झौताअनुसार सुधार म्याद (सामान्यतया १५ दिनको लिखित सूचना) दिएर मात्र निष्कासन प्रक्रिया अघि बढाउनुपर्दछ [मुलुकी देवानी संहिता, २०७४, दफा ३९४]।\n\n'
             'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
         language: 'NP',
         citations: const <String>[
@@ -692,7 +738,6 @@ class PromptBackendService extends ChangeNotifier {
           'मुलुकी देवानी संहिता, २०७४, दफा ३९१',
           'मुलुकी देवानी संहिता, २०७४, दफा ३९४',
         ],
-        isFallback: true,
       );
     }
 
@@ -706,12 +751,12 @@ class PromptBackendService extends ChangeNotifier {
         lower.contains('property') ||
         lower.contains('sampatti') ||
         lower.contains('partition')) {
-      return PromptRagReply(
+      return _buildFallbackReply(
         answer:
             '**मुलुकी देवानी संहिता, २०७४ (भाग ३, परिच्छेद १० र ११)** अनुसार पैतृक सम्पत्ति र अंशबन्डा सम्बन्धी मुख्य प्रावधानहरू:\n'
-            '१. **समान अंश हक**: पति, पत्नी, बाबु, आमा, छोरा र छोरी सबै अंशियार समान अंशका हकदार हुन्छन् [मुलुकी देवानी संहिता, २०७४, दफा २०५–२०६]।\n'
-            '२. **विवाहित छोरीको हक**: विद्यमान कानूनले छोरासरह छोरीलाई पनि पैतृक सम्पत्तिमा समान अधिकार सुनिश्चित गरेको छ [मुलुकी देवानी संहिता, २०७४, दफा २०५]।\n'
-            '३. **अपुताली व्यवस्था**: मृतकको हकवाला क्रम (पति/पत्नी, छोराछोरी, आमाबाबु) अनुसार अपुताली सम्पत्ति सर्ने व्यवस्था छ [मुलुकी देवानी संहिता, २०७४, दफा २३९]।\n\n'
+            '०१. **समान अंश हक**: पति, पत्नी, बाबु, आमा, छोरा र छोरी सबै अंशियार समान अंशका हकदार हुन्छन् [मुलुकी देवानी संहिता, २०७४, दफा २०५–२०६]।\n'
+            '०२. **विवाहित छोरीको हक**: विद्यमान कानूनले छोरासरह छोरीलाई पनि पैतृक सम्पत्तिमा समान अधिकार सुनिश्चित गरेको छ [मुलुकी देवानी संहिता, २०७४, दफा २०५]।\n'
+            '०३. **अपुताली व्यवस्था**: मृतकको हकवाला क्रम (पति/पत्नी, छोराछोरी, आमाबाबु) अनुसार अपुताली सम्पत्ति सर्ने व्यवस्था छ [मुलुकी देवानी संहिता, २०७४, दफा २३९]।\n\n'
             'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
         language: 'NP',
         citations: const <String>[
@@ -719,7 +764,6 @@ class PromptBackendService extends ChangeNotifier {
           'मुलुकी देवानी संहिता, २०७४, दफा २०६',
           'मुलुकी देवानी संहिता, २०७४, दफा २३९',
         ],
-        isFallback: true,
       );
     }
 
@@ -730,12 +774,12 @@ class PromptBackendService extends ChangeNotifier {
         lower.contains('private limited') ||
         lower.contains('pvt') ||
         lower.contains('ocr')) {
-      return PromptRagReply(
+      return _buildFallbackReply(
         answer:
             '**कम्पनी ऐन, २०६३** अनुसार नेपालमा प्राइभेट कम्पनी दर्ता प्रक्रिया:\n'
-            '१. **नाम स्वीकृति**: कम्पनी रजिष्ट्रारको कार्यालय (OCR) को अनलाइन पोर्टलमार्फत प्रस्तावित कम्पनीको नाम जाँच गरी स्वीकृति लिनुपर्दछ [कम्पनी ऐन, २०६३, दफा ५–६]।\n'
-            '२. **कागजात पेश**: प्रबन्धपत्र (MOA), नियमावली (AOA), संस्थापकको नागरिकता प्रतिलिपि र तोकिएको दस्तुर बुझाई दर्ता प्रमाणपत्र प्राप्त गर्नुपर्छ [कम्पनी ऐन, २०६३, दफा ३–४, ९]।\n'
-            '३. **दर्ता पछिको अनुपालन**: आन्तरिक राजस्व कार्यालयबाट PAN/VAT र स्थानीय वडा कार्यालयबाट व्यवसाय दर्ता गर्नुपर्दछ [कम्पनी ऐन, २०६३, दफा ५]।\n\n'
+            '०१. **नाम स्वीकृति**: कम्पनी रजिष्ट्रारको कार्यालय (OCR) को अनलाइन पोर्टलमार्फत प्रस्तावित कम्पनीको नाम जाँच गरी स्वीकृति लिनुपर्दछ [कम्पनी ऐन, २०६३, दफा ५–६]।\n'
+            '०२. **कागजात पेश**: प्रबन्धपत्र (MOA), नियमावली (AOA), संस्थापकको नागरिकता प्रतिलिपि र तोकिएको दस्तुर बुझाई दर्ता प्रमाणपत्र प्राप्त गर्नुपर्छ [कम्पनी ऐन, २०६३, दफा ३–४, ९]।\n'
+            '०३. **दर्ता पछिको अनुपालन**: आन्तरिक राजस्व कार्यालयबाट PAN/VAT र स्थानीय वडा कार्यालयबाट व्यवसाय दर्ता गर्नुपर्दछ [कम्पनी ऐन, २०६३, दफा ५]।\n\n'
             'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
         language: 'NP',
         citations: const <String>[
@@ -743,7 +787,6 @@ class PromptBackendService extends ChangeNotifier {
           'कम्पनी ऐन, २०६३, दफा ५',
           'कम्पनी ऐन, २०६३, दफा ९',
         ],
-        isFallback: true,
       );
     }
 
@@ -758,12 +801,12 @@ class PromptBackendService extends ChangeNotifier {
         lower.contains('nagarikta') ||
         lower.contains('fundamental') ||
         lower.contains('privacy')) {
-      return PromptRagReply(
+      return _buildFallbackReply(
         answer:
             '**नेपालको संविधान, २०७२** अनुसार नागरिक अधिकार र संवैधानिक उपचार:\n'
-            '१. **नागरिकता (भाग २, धारा १०–१५)**: कुनै पनि नेपाली नागरिकलाई नागरिकता प्राप्त गर्ने हकबाट वञ्चित गरिने छैन [नेपालको संविधान, २०७२, धारा १०]।\n'
-            '२. **समानता र न्याय (धारा १८, २०)**: कानूनको अगाडि सबै समान छन् र स्वच्छ सुनुवाइ तथा कानूनी सहायताको हक सुनिश्चित छ [नेपालको संविधान, २०७२, धारा १८, २०]।\n'
-            '३. **गोपनीयताको हक (धारा २८)** र **संवैधानिक उपचार (धारा ४६, १३३)**: मौलिक हक हनन भएमा सर्वोच्च अदालतमा रिट निवेदन दिन सकिन्छ [नेपालको संविधान, २०७२, धारा २८, १३३]।\n\n'
+            '०१. **नागरिकता (भाग २, धारा १०–१५)**: कुनै पनि नेपाली नागरिकलाई नागरिकता प्राप्त गर्ने हकबाट वञ्चित गरिने छैन [नेपालको संविधान, २०७२, धारा १०]।\n'
+            '०२. **समानता र न्याय (धारा १८, २०)**: कानूनको अगाडि सबै समान छन् र स्वच्छ सुनुवाइ तथा कानूनी सहायताको हक सुनिश्चित छ [नेपालको संविधान, २०७२, धारा १८, २०]।\n'
+            '०३. **गोपनीयता र संवैधानिक उपचार (धारा २८, ४६, १३३)**: मौलिक हक हनन भएमा सर्वोच्च अदालतमा रिट निवेदन दिन सकिन्छ [नेपालको संविधान, २०७२, धारा २८, १३३]।\n\n'
             'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
         language: 'NP',
         citations: const <String>[
@@ -772,23 +815,44 @@ class PromptBackendService extends ChangeNotifier {
           'नेपालको संविधान, २०७२, धारा २८',
           'नेपालको संविधान, २०७२, धारा १३३',
         ],
-        isFallback: true,
       );
     }
 
-    return PromptRagReply(
+    if (query.contains('साइबर') ||
+        query.contains('विद्युतीय') ||
+        query.contains('थुनछेक') ||
+        lower.contains('cyber') ||
+        lower.contains('bail') ||
+        lower.contains('electronic') ||
+        lower.contains('criminal') ||
+        lower.contains('apradh')) {
+      return _buildFallbackReply(
+        answer:
+            '**विद्युतीय कारोबार ऐन, २०६३** र **मुलुकी फौजदारी कार्यविधि संहिता, २०७४** अनुसार साइबर कसुर तथा धरौटी व्यवस्था:\n'
+            '०१. **अधिकारक्षेत्र र साइबर कसुर**: अनलाइन मानहानी वा विद्युतीय कसुरसम्बन्धी मुद्दा काठमाडौं जिल्ला अदालत वा अधिकारप्राप्त अदालतमा दायर हुन्छन् [विद्युतीय कारोबार ऐन, २०६३, दफा ४७]।\n'
+            '०२. **धरौटी र तारेख मूल्याङ्कन**: कसुरको गम्भीरता, प्रमाण नष्ट हुने जोखिम र अभियुक्तको पृष्ठभूमि हेरी तारेख वा धरौटीमा रिहा गर्ने आदेश गरिन्छ [मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८]।\n'
+            '०३. **कार्यविधि र पुनरावेदन समीक्षा**: थुनछेक वा धरौटी आदेशउपर प्रचलित फौजदारी कार्यविधि म्यादभित्र माथिल्लो अदालतमा समीक्षा खोज्न सकिन्छ [मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८]।\n\n'
+            'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
+        language: 'NP',
+        citations: const <String>[
+          'विद्युतीय कारोबार ऐन, २०६३, दफा ४७',
+          'मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८',
+        ],
+      );
+    }
+
+    return _buildFallbackReply(
       answer:
           'तपाईंको प्रश्न ("$query") सम्बन्धमा नेपालको प्रचलित कानूनी आधार:\n'
-          '१. देवानी विवाद (सम्पत्ति, करार, घरबहाल, लेनदेन) का लागि **मुलुकी देवानी संहिता, २०७४** र देवानी कार्यविधि संहिता लागू हुन्छ [मुलुकी देवानी संहिता, २०७४]।\n'
-          '२. मौलिक हक तथा संवैधानिक विषयमा **नेपालको संविधान, २०७२** सर्वोच्च कानून हो [नेपालको संविधान, २०७२, धारा १]।\n'
-          '३. थप सटीक दफा विश्लेषणका लागि स्थानीय FastAPI RAG सेवा जडान भएको अवस्थामा पुनः सोध्न सक्नुहुन्छ।\n\n'
+          '०१. **देवानी विवाद तथा करार**: सम्पत्ति, करार, घरबहाल र लेनदेन विषयमा मुलुकी देवानी संहिता, २०७४ लागू हुन्छ [मुलुकी देवानी संहिता, २०७४]।\n'
+          '०२. **मौलिक हक र सर्वोच्च कानून**: संवैधानिक तथा मौलिक हकसम्बन्धी विषयमा नेपालको संविधान, २०७२ सर्वोच्च कानून हो [नेपालको संविधान, २०७२, धारा १]।\n'
+          '०३. **विस्तृत दफा विश्लेषण**: थप सटीक दफा विश्लेषणका लागि स्थानीय FastAPI RAG सेवा जडान भएको अवस्थामा पुनः सोध्न सक्नुहुन्छ [नेपालको संविधान, २०७२, धारा १]।\n\n'
           'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
       language: 'NP',
       citations: const <String>[
         'नेपालको संविधान, २०७२, धारा १',
         'मुलुकी देवानी संहिता, २०७४',
       ],
-      isFallback: true,
     );
   }
 
@@ -812,12 +876,13 @@ class PromptBackendService extends ChangeNotifier {
         lower.contains('bhada') ||
         lower.contains('bahal') ||
         lower.contains('ghar')) {
-      return PromptRagReply(
+      return _buildFallbackReply(
         answer:
             '**Residential Tenancy & House Rent (Gharbahal) under Nepal Law**:$nepglishNote'
-            '1. **Written Agreement**: Under the Muluki Civil Code 2074, leases exceeding NPR 20,000/month require a written contract specifying rent, duration, and deposit terms [Muluki Civil Code 2074, Sec. 386].\n'
-            '2. **Rent & Security Deposit**: Tenants must pay agreed rent (*bahal*) on time; landlords must refund security deposits (*dharauti*) upon lawful handover after deducting verified dues or damages [Muluki Civil Code 2074, Sec. 391].\n'
-            '3. **Notice to Vacate**: Early termination or eviction requires prior written notice (typically 35 days or as stipulated in the agreement) [Muluki Civil Code 2074, Sec. 394].\n\n'
+            '01. **Written Agreement**: Leases exceeding NPR 20,000/month require a written contract specifying rent, duration, and deposit terms [Muluki Civil Code 2074, Sec. 386].\n'
+            '02. **Rent & Security Deposit**: Tenants must pay agreed rent (*bahal*) on time; landlords must refund security deposits (*dharauti*) upon lawful handover after deducting verified dues or damages [Muluki Civil Code 2074, Sec. 391].\n'
+            '03. **35-Day Notice to Vacate**: Early termination or eviction requires prior 35-day written notice (or as stipulated in the agreement) [Muluki Civil Code 2074, Sec. 394].\n'
+            '04. **15-Day Cure Window**: Where a lease provides a 15-day cure window for rent arrears or curable breach, written cure notice should precede termination or municipal mediation [Muluki Civil Code 2074, Sec. 394].\n\n'
             'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
         language: 'EN',
         citations: const <String>[
@@ -825,7 +890,6 @@ class PromptBackendService extends ChangeNotifier {
           'Muluki Civil Code 2074, Sec. 391',
           'Muluki Civil Code 2074, Sec. 394',
         ],
-        isFallback: true,
       );
     }
 
@@ -835,12 +899,12 @@ class PromptBackendService extends ChangeNotifier {
         lower.contains('sampatti') ||
         lower.contains('dewani') ||
         lower.contains('partition')) {
-      return PromptRagReply(
+      return _buildFallbackReply(
         answer:
             '**Property Partition (Anshabanda) & Inheritance under Muluki Civil Code 2074**:$nepglishNote'
-            '1. **Equal Coparcenary Rights**: Husband, wife, father, mother, sons, and daughters are equal statutory coparceners (*anshiyar*) entitled to equal shares in ancestral property [Muluki Civil Code 2074, Sec. 205–206].\n'
-            '2. **Non-Discrimination**: Daughters hold equal inheritance rights regardless of marital status under prevailing civil code provisions [Muluki Civil Code 2074, Sec. 205].\n'
-            '3. **Succession (Aputali)**: When a person passes away without an heir in the immediate tier, succession passes along statutory priority tiers [Muluki Civil Code 2074, Sec. 239].\n\n'
+            '01. **Equal Coparcenary Rights**: Husband, wife, father, mother, sons, and daughters are equal statutory coparceners (*anshiyar*) entitled to equal shares in ancestral property [Muluki Civil Code 2074, Sec. 205–206].\n'
+            '02. **Non-Discrimination**: Daughters hold equal inheritance rights regardless of marital status under prevailing civil code provisions [Muluki Civil Code 2074, Sec. 205].\n'
+            '03. **Succession (Aputali)**: When a person passes away without an heir in the immediate tier, succession passes along statutory priority tiers [Muluki Civil Code 2074, Sec. 239].\n\n'
             'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
         language: 'EN',
         citations: const <String>[
@@ -848,7 +912,6 @@ class PromptBackendService extends ChangeNotifier {
           'Muluki Civil Code 2074, Sec. 206',
           'Muluki Civil Code 2074, Sec. 239',
         ],
-        isFallback: true,
       );
     }
 
@@ -858,12 +921,12 @@ class PromptBackendService extends ChangeNotifier {
         lower.contains('pvt') ||
         lower.contains('business') ||
         lower.contains('ocr')) {
-      return PromptRagReply(
+      return _buildFallbackReply(
         answer:
             '**Private Company Incorporation Procedure in Nepal (Companies Act 2063)**:$nepglishNote'
-            '1. **Name Reservation**: Apply online via the Office of the Company Registrar (OCR) portal to verify and reserve a unique company name [Companies Act 2063, Sec. 5–6].\n'
-            '2. **Filing Documents**: Submit the Memorandum of Association (MOA), Articles of Association (AOA), shareholder citizenship/ID copies, and prescribed registration fee (a Pvt. Ltd. may be incorporated by 1 to 101 shareholders) [Companies Act 2063, Sec. 3–4, 9].\n'
-            '3. **Post-Registration Compliance**: Obtain Certificate of Incorporation, register for PAN/VAT at the Inland Revenue Department, and register the business at the local Ward Office [Companies Act 2063, Sec. 5].\n\n'
+            '01. **Name Reservation**: Apply online via the Office of the Company Registrar (OCR) portal to verify and reserve a unique company name [Companies Act 2063, Sec. 5–6].\n'
+            '02. **Filing Documents**: Submit the Memorandum of Association (MOA), Articles of Association (AOA), shareholder citizenship/ID copies, and prescribed registration fee (a Pvt. Ltd. may be incorporated by 1 to 101 shareholders) [Companies Act 2063, Sec. 3–4, 9].\n'
+            '03. **Post-Registration Compliance**: Obtain Certificate of Incorporation, register for PAN/VAT at the Inland Revenue Department, and register the business at the local Ward Office [Companies Act 2063, Sec. 5].\n\n'
             'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
         language: 'EN',
         citations: const <String>[
@@ -871,7 +934,6 @@ class PromptBackendService extends ChangeNotifier {
           'Companies Act 2063, Sec. 5',
           'Companies Act 2063, Sec. 9',
         ],
-        isFallback: true,
       );
     }
 
@@ -883,12 +945,12 @@ class PromptBackendService extends ChangeNotifier {
         lower.contains('fundamental') ||
         lower.contains('article') ||
         lower.contains('privacy')) {
-      return PromptRagReply(
+      return _buildFallbackReply(
         answer:
             '**Constitutional Framework & Citizenship (Constitution of Nepal 2072)**:$nepglishNote'
-            '1. **Citizenship (Part 2)**: No Nepali citizen may be deprived of the right to acquire citizenship; citizenship by descent and naturalization are governed by Part 2 [Constitution of Nepal 2072, Art. 10–14].\n'
-            '2. **Fundamental Rights (Part 3)**: Guarantees equality before law (Art. 18), right to justice and legal aid (Art. 20), and inviolability of privacy (Art. 28) [Constitution of Nepal 2072, Art. 18, 20, 28].\n'
-            '3. **Constitutional Remedies**: Citizens may petition the Supreme Court or High Courts for enforcement of violated fundamental rights [Constitution of Nepal 2072, Art. 46, 133, 144].\n\n'
+            '01. **Citizenship (Part 2)**: No Nepali citizen may be deprived of the right to acquire citizenship; citizenship by descent and naturalization are governed by Part 2 [Constitution of Nepal 2072, Art. 10–14].\n'
+            '02. **Fundamental Rights (Part 3)**: Guarantees equality before law (Art. 18), right to justice and legal aid (Art. 20), and inviolability of privacy (Art. 28) [Constitution of Nepal 2072, Art. 18, 20, 28].\n'
+            '03. **Constitutional Remedies**: Citizens may petition the Supreme Court or High Courts for enforcement of violated fundamental rights [Constitution of Nepal 2072, Art. 46, 133, 144].\n\n'
             'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
         language: 'EN',
         citations: const <String>[
@@ -897,7 +959,6 @@ class PromptBackendService extends ChangeNotifier {
           'Constitution of Nepal 2072, Art. 28',
           'Constitution of Nepal 2072, Art. 133',
         ],
-        isFallback: true,
       );
     }
 
@@ -907,11 +968,11 @@ class PromptBackendService extends ChangeNotifier {
         lower.contains('byaj') ||
         lower.contains('usury') ||
         lower.contains('tamasuk')) {
-      return PromptRagReply(
+      return _buildFallbackReply(
         answer:
             '**Monetary Loans (Karja) & Interest Caps (Byaj) under Nepal Law**:$nepglishNote'
-            '1. **Written Deed (Len-Den)**: Private monetary transactions above statutory thresholds require a valid written deed (*kapali tamasuk*) and adherence to ward certification rules [Muluki Civil Code 2074, Sec. 476].\n'
-            '2. **Maximum Interest Rate**: Interest between private individuals cannot exceed 10% per annum, and charging compound interest (*byaj ko byaj*) or predatory *meter-byaj* is prohibited [Muluki Civil Code 2074, Sec. 478–480].\n\n'
+            '01. **Written Deed (Len-Den)**: Private monetary transactions above statutory thresholds require a valid written deed (*kapali tamasuk*) and adherence to ward certification rules [Muluki Civil Code 2074, Sec. 476].\n'
+            '02. **Maximum Interest Rate**: Interest between private individuals cannot exceed 10% per annum, and charging compound interest (*byaj ko byaj*) or predatory *meter-byaj* is prohibited [Muluki Civil Code 2074, Sec. 478–480].\n\n'
             'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
         language: 'EN',
         citations: const <String>[
@@ -919,7 +980,6 @@ class PromptBackendService extends ChangeNotifier {
           'Muluki Civil Code 2074, Sec. 478',
           'Muluki Civil Code 2074, Sec. 480',
         ],
-        isFallback: true,
       );
     }
 
@@ -929,11 +989,11 @@ class PromptBackendService extends ChangeNotifier {
         lower.contains('talab') ||
         lower.contains('jyala') ||
         lower.contains('employment')) {
-      return PromptRagReply(
+      return _buildFallbackReply(
         answer:
             '**Employment & Wage Protections (Labor Act 2074)**:$nepglishNote'
-            '1. **Employment Contract & Remuneration**: Employers must issue written terms for regular employment and pay at least the Government-notified minimum wage (*talab/jyala*) [Labor Act 2074, Sec. 10, 34].\n'
-            '2. **Working Hours & Social Security**: Standard hours are capped at 8 hours/day and 48 hours/week with overtime at 1.5x basic pay [Labor Act 2074, Sec. 28, 31].\n\n'
+            '01. **Employment Contract & Remuneration**: Employers must issue written terms for regular employment and pay at least the Government-notified minimum wage (*talab/jyala*) [Labor Act 2074, Sec. 10, 34].\n'
+            '02. **Working Hours & Social Security**: Standard hours are capped at 8 hours/day and 48 hours/week with overtime at 1.5x basic pay [Labor Act 2074, Sec. 28, 31].\n\n'
             'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
         language: 'EN',
         citations: const <String>[
@@ -941,23 +1001,41 @@ class PromptBackendService extends ChangeNotifier {
           'Labor Act 2074, Sec. 28',
           'Labor Act 2074, Sec. 34',
         ],
-        isFallback: true,
       );
     }
 
-    return PromptRagReply(
+    if (lower.contains('cyber') ||
+        lower.contains('bail') ||
+        lower.contains('electronic') ||
+        lower.contains('criminal') ||
+        lower.contains('apradh')) {
+      return _buildFallbackReply(
+        answer:
+            '**Cyber Offences & Bail Proceedings under Nepal Law**:$nepglishNote'
+            '01. **Electronic Offences Forum**: Online defamation and cyber charges are prosecuted before the Kathmandu District Court or designated court [Electronic Transactions Act 2063, Sec. 47].\n'
+            '02. **Bail & Detention Criteria**: Courts assess bail (*dharauti*) or release on date (*tarekh*) based on sentence severity, prima facie evidence, and flight or tampering risk [Muluki Criminal Procedure Code 2074, Sec. 67–68].\n'
+            '03. **Procedural Review**: Detention and bail orders remain subject to statutory procedural deadlines and higher-court judicial review [Muluki Criminal Procedure Code 2074, Sec. 67–68].\n\n'
+            'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
+        language: 'EN',
+        citations: const <String>[
+          'Electronic Transactions Act 2063, Sec. 47',
+          'Muluki Criminal Procedure Code 2074, Sec. 67–68',
+        ],
+      );
+    }
+
+    return _buildFallbackReply(
       answer:
           '**Nepal Statutory Reference (Offline Grounded Fallback)**:$nepglishNote'
-          'Your inquiry ("$query") falls under prevailing Nepalese statutory frameworks including the **Constitution of Nepal 2072** (supreme law and fundamental rights) and the **Muluki Civil Code 2074 / Muluki Criminal Code 2074** depending on civil, contractual, or penal scope '
-          '[Constitution of Nepal 2072, Art. 1; Muluki Civil Code 2074].\n\n'
-          'Connect the local FastAPI RAG backend (`POST /api/v1/chat`) for full vector + BM25 statute retrieval across NKP volumes.\n\n'
+          '01. **Constitutional & Statutory Scope**: Your inquiry ("$query") falls under prevailing Nepalese frameworks including the **Constitution of Nepal 2072** and **Muluki Civil Code 2074 / Muluki Criminal Code 2074** [Constitution of Nepal 2072, Art. 1].\n'
+          '02. **Documentary & Limitation Verification**: Verify supporting contracts, identity records, and applicable statutory limitation periods prior to formal filing [Muluki Civil Code 2074].\n'
+          '03. **Full RAG Retrieval**: Connect the local FastAPI RAG backend (`POST /api/v1/chat`) for full vector + BM25 statute retrieval across NKP volumes [Muluki Civil Code 2074].\n\n'
           'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
       language: 'EN',
       citations: const <String>[
         'Constitution of Nepal 2072, Art. 1',
         'Muluki Civil Code 2074',
       ],
-      isFallback: true,
     );
   }
 
