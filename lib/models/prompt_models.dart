@@ -1,5 +1,9 @@
 import 'package:flutter/foundation.dart';
 
+import 'statutory_takeaway.dart';
+
+export 'statutory_takeaway.dart';
+
 /// Input modality used to compose or submit a user prompt in `US-17`.
 enum PromptInputModality {
   /// Standard typed keyboard prompt.
@@ -445,6 +449,10 @@ class PromptMessageRecord {
   /// Bounded list of statutory citation labels referenced in the message.
   final List<String> citations;
 
+  /// Numbered statutory takeaways parsed from or attached to this message
+  /// (`US-25`).
+  final List<StatutoryTakeaway> takeaways;
+
   /// Whether this message links to a drafted legal canvas document.
   final bool hasCanvasDoc;
 
@@ -468,11 +476,21 @@ class PromptMessageRecord {
     this.modality = PromptInputModality.text,
     this.detectedScript = DetectedInputScript.english,
     List<String> citations = const <String>[],
+    List<StatutoryTakeaway>? takeaways,
     this.hasCanvasDoc = false,
     this.canvasDocId = '',
     this.flagged = false,
   })  : sender = _normalizeMessageSender(sender),
-        citations = List<String>.unmodifiable(citations);
+        citations = List<String>.unmodifiable(citations),
+        takeaways = List<StatutoryTakeaway>.unmodifiable(
+          takeaways ??
+              (_normalizeMessageSender(sender) == 'ASSISTANT'
+                  ? StatutoryTakeawayParser.parse(
+                      content,
+                      citations: citations,
+                    )
+                  : const <StatutoryTakeaway>[]),
+        );
 
   /// Returns a copy of this message record with selected fields replaced.
   PromptMessageRecord copyWith({
@@ -484,20 +502,34 @@ class PromptMessageRecord {
     PromptInputModality? modality,
     DetectedInputScript? detectedScript,
     List<String>? citations,
+    List<StatutoryTakeaway>? takeaways,
     bool? hasCanvasDoc,
     String? canvasDocId,
     bool? flagged,
     DateTime? createdAt,
   }) {
+    final nextSender = _normalizeMessageSender(sender ?? this.sender);
+    final nextContent = content ?? this.content;
+    final nextCitations = citations ?? this.citations;
+    final nextTakeaways = takeaways ??
+        ((content != null || citations != null)
+            ? (nextSender == 'ASSISTANT'
+                ? StatutoryTakeawayParser.parse(
+                    nextContent,
+                    citations: nextCitations,
+                  )
+                : const <StatutoryTakeaway>[])
+            : this.takeaways);
     return PromptMessageRecord(
       id: id ?? this.id,
       userId: userId ?? this.userId,
       chatId: chatId ?? this.chatId,
-      sender: sender ?? this.sender,
-      content: content ?? this.content,
+      sender: nextSender,
+      content: nextContent,
       modality: modality ?? this.modality,
       detectedScript: detectedScript ?? this.detectedScript,
-      citations: citations ?? this.citations,
+      citations: nextCitations,
+      takeaways: nextTakeaways,
       hasCanvasDoc: hasCanvasDoc ?? this.hasCanvasDoc,
       canvasDocId: canvasDocId ?? this.canvasDocId,
       flagged: flagged ?? this.flagged,
@@ -505,11 +537,13 @@ class PromptMessageRecord {
     );
   }
 
-  /// Serializes this message for local JSON persistence.
+  /// Serializes this message for local JSON persistence (preserving [takeaways]).
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
       ...toFirestoreMap(),
+      if (takeaways.isNotEmpty)
+        'takeaways': takeaways.map((item) => item.toJson()).toList(),
     };
   }
 
@@ -531,12 +565,24 @@ class PromptMessageRecord {
     };
   }
 
-  /// Reconstructs a [PromptMessageRecord] from JSON or Firestore data.
+  /// Reconstructs a [PromptMessageRecord] from JSON or Firestore data,
+  /// restoring [takeaways] or parsing them from [content] when absent.
   factory PromptMessageRecord.fromJson(
     Map<String, dynamic> json, {
     String? id,
   }) {
     final content = json['content'] as String? ?? '';
+    final normalizedSender = _normalizeMessageSender(json['sender'] as String?);
+    final citations = _parseCitations(json['citations']);
+    final explicitTakeaways = StatutoryTakeawayParser.fromJsonList(
+      json['takeaways'],
+      citations: citations,
+    );
+    final resolvedTakeaways = explicitTakeaways.isNotEmpty
+        ? explicitTakeaways
+        : (normalizedSender == 'ASSISTANT'
+            ? StatutoryTakeawayParser.parse(content, citations: citations)
+            : const <StatutoryTakeaway>[]);
     final scriptRaw = (json['detectedScript'] as String? ?? '').trim();
     final detectedScript = DetectedInputScript.values.firstWhere(
       (value) => value.name == scriptRaw,
@@ -546,11 +592,12 @@ class PromptMessageRecord {
       id: id ?? (json['id'] as String? ?? ''),
       userId: json['userId'] as String? ?? '',
       chatId: json['chatId'] as String? ?? '',
-      sender: json['sender'] as String? ?? 'USER',
+      sender: normalizedSender,
       content: content,
       modality: PromptInputModality.fromWireValue(json['modality'] as String?),
       detectedScript: detectedScript,
-      citations: _parseCitations(json['citations']),
+      citations: citations,
+      takeaways: resolvedTakeaways,
       hasCanvasDoc: json['hasCanvasDoc'] as bool? ?? false,
       canvasDocId: json['canvasDocId'] as String? ?? '',
       flagged: json['flagged'] as bool? ?? false,
@@ -570,6 +617,7 @@ class PromptMessageRecord {
         other.modality == modality &&
         other.detectedScript == detectedScript &&
         listEquals(other.citations, citations) &&
+        listEquals(other.takeaways, takeaways) &&
         other.hasCanvasDoc == hasCanvasDoc &&
         other.canvasDocId == canvasDocId &&
         other.flagged == flagged &&
@@ -586,6 +634,7 @@ class PromptMessageRecord {
         modality,
         detectedScript,
         Object.hashAll(citations),
+        Object.hashAll(takeaways),
         hasCanvasDoc,
         canvasDocId,
         flagged,
@@ -594,7 +643,7 @@ class PromptMessageRecord {
 }
 
 /// Structured assistant response returned by FastAPI `/api/v1/chat` or the
-/// offline Nepal Law fallback engine (`US-17`).
+/// offline Nepal Law fallback engine (`US-17`, `US-25`).
 @immutable
 class PromptRagReply {
   /// Grounded legal answer text.
@@ -605,6 +654,9 @@ class PromptRagReply {
 
   /// Statutory citations returned alongside [answer].
   final List<String> citations;
+
+  /// Numbered statutory takeaways parsed from backend JSON or [answer].
+  final List<StatutoryTakeaway> takeaways;
 
   /// Backend LLM provider identifier (e.g. `gemini`, `kilo`, `wakil-local-fallback`).
   final String provider;
@@ -629,6 +681,7 @@ class PromptRagReply {
     required this.answer,
     String language = 'EN',
     List<String> citations = const <String>[],
+    List<StatutoryTakeaway>? takeaways,
     this.provider = 'wakil-local-fallback',
     this.model = 'nepal-statutes-v1',
     this.usedRag = false,
@@ -636,20 +689,75 @@ class PromptRagReply {
     this.isFallback = false,
     this.latencyMs,
   })  : language = _normalizeBlueprintLanguage(language),
-        citations = List<String>.unmodifiable(citations);
+        citations = List<String>.unmodifiable(citations),
+        takeaways = List<StatutoryTakeaway>.unmodifiable(
+          takeaways ??
+              StatutoryTakeawayParser.parse(
+                answer,
+                citations: citations,
+              ),
+        );
 
-  /// Parses a FastAPI `ChatResponse` JSON payload into a [PromptRagReply].
+  /// Parses a FastAPI `ChatResponse` JSON payload into a [PromptRagReply],
+  /// reading `decoded['takeaways']` with fallback to
+  /// `StatutoryTakeawayParser.parse(answer, citations: citations)`.
   factory PromptRagReply.fromChatResponseJson(Map<String, dynamic> json) {
+    final answer = json['answer'] as String? ?? '';
+    final citations = _parseCitations(json['citations']);
+    final explicitTakeaways = StatutoryTakeawayParser.fromJsonList(
+      json['takeaways'],
+      citations: citations,
+    );
+    final resolvedTakeaways = explicitTakeaways.isNotEmpty
+        ? explicitTakeaways
+        : StatutoryTakeawayParser.parse(answer, citations: citations);
     return PromptRagReply(
-      answer: json['answer'] as String? ?? '',
+      answer: answer,
       language: json['language'] as String? ?? 'EN',
-      citations: _parseCitations(json['citations']),
+      citations: citations,
+      takeaways: resolvedTakeaways,
       provider: json['provider'] as String? ?? 'fastapi-rag',
       model: json['model'] as String? ?? '',
       usedRag: json['used_rag'] as bool? ?? false,
       usedWebSearch: json['used_web_search'] as bool? ?? false,
       isFallback: false,
       latencyMs: (json['latency_ms'] as num?)?.toDouble(),
+    );
+  }
+
+  /// Returns a copy of this reply with selected fields replaced.
+  PromptRagReply copyWith({
+    String? answer,
+    String? language,
+    List<String>? citations,
+    List<StatutoryTakeaway>? takeaways,
+    String? provider,
+    String? model,
+    bool? usedRag,
+    bool? usedWebSearch,
+    bool? isFallback,
+    double? latencyMs,
+  }) {
+    final nextAnswer = answer ?? this.answer;
+    final nextCitations = citations ?? this.citations;
+    final nextTakeaways = takeaways ??
+        ((answer != null || citations != null)
+            ? StatutoryTakeawayParser.parse(
+                nextAnswer,
+                citations: nextCitations,
+              )
+            : this.takeaways);
+    return PromptRagReply(
+      answer: nextAnswer,
+      language: language ?? this.language,
+      citations: nextCitations,
+      takeaways: nextTakeaways,
+      provider: provider ?? this.provider,
+      model: model ?? this.model,
+      usedRag: usedRag ?? this.usedRag,
+      usedWebSearch: usedWebSearch ?? this.usedWebSearch,
+      isFallback: isFallback ?? this.isFallback,
+      latencyMs: latencyMs ?? this.latencyMs,
     );
   }
 }
