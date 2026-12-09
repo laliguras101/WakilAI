@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:wakil_ai/constants/app_colors.dart';
 import 'package:wakil_ai/main.dart';
 import 'package:wakil_ai/services/services.dart';
 import 'package:wakil_ai/view/dashboard/main_workspace_screen.dart';
@@ -636,6 +637,88 @@ void main() {
         expect(fallbackTurn.assistantMessage.citations, isNotEmpty);
       },
     );
+
+    test(
+      'US-21: loadPreferredLanguage normalizes EN/NP aliases, rejects unknown strings, and savePreferredLanguage respects disclaimerAccepted & all 9 SystemConfig keys',
+      () async {
+        final fakeFirestore = _FakeFirebaseFirestore();
+        final store = InMemoryKeyValueStore();
+        final service = ChatHistoryService(
+          firestoreOverride: fakeFirestore,
+          localStore: store,
+        );
+
+        // Firestore aliases ('ne', 'ने', 'Nepali', 'english') normalize to 'NP' / 'EN'.
+        for (final entry in <String, String>{
+          'ne': 'NP',
+          'NP': 'NP',
+          'ने': 'NP',
+          'Nepali': 'NP',
+          'नेपाली': 'NP',
+          'english': 'EN',
+        }.entries) {
+          final uid = 'uid_alias_${entry.key.hashCode}';
+          fakeFirestore.store.docs['users/$uid/settings/preferences'] =
+              <String, dynamic>{
+            'userId': uid,
+            'preferredLanguage': entry.key,
+          };
+          expect(await service.loadPreferredLanguage(uid), entry.value);
+        }
+
+        // Unrecognized or missing values return null (both Firestore & local store).
+        const unknownUid = 'uid_unknown_lang';
+        fakeFirestore.store.docs['users/$unknownUid/settings/preferences'] =
+            <String, dynamic>{
+          'userId': unknownUid,
+          'preferredLanguage': 'FR',
+        };
+        await store.write('wakil.prefs.language.$unknownUid', 'es-ES');
+        expect(await service.loadPreferredLanguage(unknownUid), isNull);
+        expect(await service.loadLocalPreferredLanguage(unknownUid), isNull);
+
+        // savePreferredLanguage respects disclaimerAccepted and creates all 9 SystemConfig keys.
+        const saveUid = 'uid_disclaimer_false';
+        final saved = await service.savePreferredLanguage(
+          saveUid,
+          'ने',
+          disclaimerAccepted: false,
+        );
+        expect(saved, 'NP');
+        final doc =
+            fakeFirestore.store.docs['users/$saveUid/settings/preferences']!;
+        expect(
+          doc.keys.toSet(),
+          equals(<String>{
+            'userId',
+            'systemPrompt',
+            'foundationModel',
+            'temperature',
+            'maxOutputTokens',
+            'preferredLanguage',
+            'disclaimerAccepted',
+            'createdAt',
+            'updatedAt',
+          }),
+        );
+        expect(doc['preferredLanguage'], 'NP');
+        expect(doc['disclaimerAccepted'], isFalse);
+
+        // Explicit language='NP' produces localized Nepali response even for English query.
+        final npTurn = await service.appendTurn(
+          saveUid,
+          '',
+          'Analyze a residential tenancy agreement in Nepal',
+          language: 'NP',
+        );
+        expect(npTurn.thread.language, 'NP');
+        expect(npTurn.assistantMessage.content, contains('मुलुकी देवानी'));
+        expect(
+          npTurn.assistantMessage.citations.first,
+          contains('मुलुकी देवानी संहिता'),
+        );
+      },
+    );
   });
 
   group('Sprint 3 Workspace Widget & Integration Tests (US-16, 19, 20, 21)', () {
@@ -1066,13 +1149,280 @@ void main() {
           expect(find.text('नमस्ते, प्रयोगकर्ता'), findsOneWidget);
 
           // Toggle back to EN.
-          await tester.tap(find.byTooltip('Workspace Menu'));
+          expect(find.byTooltip('कार्यक्षेत्र मेनु'), findsOneWidget);
+          await tester.tap(find.byKey(const Key('workspace_menu_button')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('lang_option_en')));
           await tester.pumpAndSettle();
           expect(find.text('Sign Out'), findsOneWidget);
+          Navigator.of(tester.element(find.byType(Drawer))).pop();
+          await tester.pumpAndSettle();
+          expect(find.byTooltip('Workspace Menu'), findsOneWidget);
         },
       );
     }
+
+    testWidgets(
+      'US-21: Figma #EEEEEF language pill, drawer profile identity row, Nepali आवाज badge, and Nepali rename validation',
+      (WidgetTester tester) async {
+        await configureViewport(tester, const Size(390, 844));
+        final service = ChatHistoryService.localFallback();
+        const uid = 'uid_us21_ui_details';
+
+        final thread = await service.createThread(
+          uid,
+          title: 'Tenancy Deposit Inquiry',
+        );
+        await service.appendTurn(
+          uid,
+          thread.id,
+          'Tenancy Deposit Inquiry',
+          assistantResponse: 'Muluki Civil Code Sec. 391 applies.',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MainWorkspaceScreen(
+              userIdentifier: 'bhugol.gautam1@gmail.com',
+              userId: uid,
+              chatHistoryService: service,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Open drawer: verify Figma #EEEEEF surfaceContainer pill & drawer profile identity row.
+        await tester.tap(find.byKey(const Key('workspace_menu_button')));
+        await tester.pumpAndSettle();
+
+        final pillContainer = tester.widget<Container>(
+          find.byKey(const Key('language_toggle_pill')),
+        );
+        final pillDecoration = pillContainer.decoration! as BoxDecoration;
+        expect(pillDecoration.color, AppColors.surfaceContainer);
+        expect(pillDecoration.color, const Color(0xFFEEEEEF));
+
+        final profileRow = find.byKey(const Key('drawer_user_profile_row'));
+        expect(profileRow, findsOneWidget);
+        expect(
+          find.descendant(of: profileRow, matching: find.text('BG')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: profileRow,
+            matching: find.text('bhugol.gautam1@gmail.com'),
+          ),
+          findsOneWidget,
+        );
+
+        // Switch to Nepali and verify _RenameThreadDialog blank-title validation.
+        await tester.tap(find.byKey(const Key('lang_option_np')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(Key('chat_menu_${thread.id}')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('नाम बदल्नुहोस्'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byKey(const Key('rename_chat_input')), '   ');
+        await tester.tap(find.byKey(const Key('rename_chat_confirm_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('कृपया शीर्षक लेख्नुहोस्'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('rename_chat_cancel_button')));
+        await tester.pumpAndSettle();
+
+        // Close drawer & submit Live Voice in Nepali mode -> bubble shows 'आवाज' while sender stays 'VOICE'.
+        Navigator.of(tester.element(find.byType(Drawer))).pop();
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('us17_live_voice_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('us17_live_voice_submit_button')));
+        await tester.pumpAndSettle();
+
+        final nepaliVoiceBadgeFinder = find.descendant(
+          of: find.byKey(const Key('chat_thread_list')),
+          matching: find.text('आवाज', skipOffstage: false),
+          skipOffstage: false,
+        );
+        await tester.ensureVisible(nepaliVoiceBadgeFinder);
+        await tester.pumpAndSettle();
+        expect(nepaliVoiceBadgeFinder, findsOneWidget);
+        expect(
+          find.text('VOICE', skipOffstage: false),
+          findsNothing,
+        );
+
+        final threads = await service.loadThreads(uid);
+        final latestThread = threads.firstWhere((t) => t.id != thread.id);
+        final msgs = await service.loadMessages(uid, latestThread.id);
+        expect(msgs.first.sender, 'VOICE');
+      },
+    );
+
+    testWidgets(
+      'US-21: MainWorkspaceScreen syncs PromptBackendService.preferredLanguage across init, didUpdateWidget, and toggle',
+      (WidgetTester tester) async {
+        await configureViewport(tester, const Size(800, 600));
+        final chatService = ChatHistoryService.localFallback();
+        final db = PromptDatabaseService(
+          store: InMemoryKeyValueStore(),
+          firestoreProvider: () => null,
+          defaultUserId: 'uid_sync',
+        );
+        final backend1 = PromptBackendService(
+          databaseService: db,
+          userId: 'uid_sync',
+        );
+        addTearDown(backend1.dispose);
+
+        var activeLanguage = 'NP';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MainWorkspaceScreen(
+              userIdentifier: 'sync@wakil.np',
+              userId: 'uid_sync',
+              initialLanguage: activeLanguage,
+              onLanguageChanged: (lang) => activeLanguage = lang,
+              chatHistoryService: chatService,
+              promptBackendService: backend1,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(backend1.preferredLanguage, 'NP');
+
+        // Toggling to EN in drawer immediately updates external PromptBackendService.
+        await tester.tap(find.byKey(const Key('workspace_menu_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('lang_option_en')));
+        await tester.pumpAndSettle();
+        expect(activeLanguage, 'EN');
+        expect(backend1.preferredLanguage, 'EN');
+
+        // Rebuild with parent state ('EN') and switch initialLanguage -> 'NP' + swap backend2.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MainWorkspaceScreen(
+              userIdentifier: 'sync@wakil.np',
+              userId: 'uid_sync',
+              initialLanguage: activeLanguage,
+              onLanguageChanged: (lang) => activeLanguage = lang,
+              chatHistoryService: chatService,
+              promptBackendService: backend1,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final backend2 = PromptBackendService(
+          databaseService: db,
+          userId: 'uid_sync',
+        );
+        addTearDown(backend2.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MainWorkspaceScreen(
+              userIdentifier: 'sync@wakil.np',
+              userId: 'uid_sync',
+              initialLanguage: 'NP',
+              onLanguageChanged: (lang) => activeLanguage = lang,
+              chatHistoryService: chatService,
+              promptBackendService: backend2,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(backend2.preferredLanguage, 'NP');
+      },
+    );
+
+    testWidgets(
+      'US-21: WakilApp sign-out resets UI language to EN and restores per-user language on sign-in',
+      (WidgetTester tester) async {
+        await configureViewport(tester, const Size(800, 900));
+        final sharedStore = InMemoryKeyValueStore();
+        final chatService = ChatHistoryService.localFallback(
+          localStore: sharedStore,
+        );
+        final authService = AuthService.localFallback(
+          sessionService: SessionService(store: InMemoryKeyValueStore()),
+          preferredLanguageResolver: chatService.loadLocalPreferredLanguage,
+        );
+        addTearDown(authService.dispose);
+
+        await authService.registerWithDetails(
+          fullName: 'User One',
+          email: 'user1@wakil.np',
+          phoneNumber: '9841000001',
+          password: 'WakilPass2026!',
+        );
+        await authService.verifyOtp(otpCode: '742918');
+        await authService.signOut();
+
+        await authService.registerWithDetails(
+          fullName: 'User Two',
+          email: 'user2@wakil.np',
+          phoneNumber: '9841000002',
+          password: 'WakilPass2026!',
+        );
+        await authService.verifyOtp(otpCode: '742918');
+        await authService.signOut();
+
+        await tester.pumpWidget(
+          WakilApp(
+            initialRoute: AppRouteState.login,
+            authService: authService,
+            chatHistoryService: chatService,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Future<void> signInAs(String email) async {
+          await tester.enterText(
+            find.byKey(const Key('email_phone_input')),
+            email,
+          );
+          await tester.enterText(
+            find.byKey(const Key('password_input')),
+            'WakilPass2026!',
+          );
+          final submitBtn = find.byKey(const Key('sign_in_submit_button'));
+          await tester.ensureVisible(submitBtn);
+          await tester.tap(submitBtn);
+          await tester.pumpAndSettle();
+        }
+
+        // User 1 signs in -> starts in EN, switches to NP.
+        await signInAs('user1@wakil.np');
+        expect(find.text('Namaste, User'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('workspace_menu_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('lang_option_np')));
+        await tester.pumpAndSettle();
+        expect(find.text('साइन आउट'), findsOneWidget);
+
+        // User 1 signs out -> resets language to EN before User 2 logs in.
+        await tester.tap(find.text('साइन आउट'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('email_phone_input')), findsOneWidget);
+
+        // User 2 has no saved language -> starts in EN (no leak from User 1).
+        await signInAs('user2@wakil.np');
+        expect(find.text('Namaste, User'), findsOneWidget);
+        expect(find.text('नमस्ते, प्रयोगकर्ता'), findsNothing);
+
+        // User 2 signs out, User 1 signs back in -> User 1's NP preference restores!
+        await tester.tap(find.byKey(const Key('workspace_sign_out_button')));
+        await tester.pumpAndSettle();
+
+        await signInAs('user1@wakil.np');
+        expect(find.text('नमस्ते, प्रयोगकर्ता'), findsOneWidget);
+      },
+    );
   });
 }

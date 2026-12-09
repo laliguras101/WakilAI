@@ -57,6 +57,18 @@ class PromptBackendService extends ChangeNotifier {
   /// Timeout applied to FastAPI `/api/v1/chat` requests.
   final Duration requestTimeout;
 
+  static const List<String> _englishDictationSamples = <String>[
+    'Explain residential tenant security deposit rights in Nepal',
+    'Muluki Dewani Samhita guidelines on ancestral inheritance',
+    'Procedure to register a private company in Kathmandu',
+  ];
+
+  static const List<String> _nepaliDictationSamples = <String>[
+    'नेपालमा आवासीय घरबहाल सम्झौता र धरौटी फिर्ता कानून के छ?',
+    'मुलुकी देवानी संहिता अनुसार अंशबन्डा र पैतृक सम्पत्तिको हक के हुन्छ?',
+    'काठमाडौंमा प्राइभेट कम्पनी दर्ता गर्ने कानुनी प्रक्रिया के हो?',
+  ];
+
   int _idCounter = 0;
   bool _disposed = false;
 
@@ -67,9 +79,11 @@ class PromptBackendService extends ChangeNotifier {
   String _draft = '';
   DetectedInputScript _detectedScript = DetectedInputScript.english;
   PromptInputModality _modality = PromptInputModality.text;
+  String _preferredLanguage;
   bool _isDictating = false;
   bool _isLiveVoiceActive = false;
   bool _isSending = false;
+  String? _voicePromptMessage;
   String? _lastError;
   PromptRagReply? _lastReply;
 
@@ -82,6 +96,7 @@ class PromptBackendService extends ChangeNotifier {
     String? baseUrl,
     this.requestTimeout = defaultRequestTimeout,
     String? initialChatId,
+    String initialLanguage = 'EN',
   })  : _userId = userId.trim().isEmpty ? 'local_citizen_user' : userId.trim(),
         _databaseService = databaseService ??
             PromptDatabaseService(
@@ -96,7 +111,30 @@ class PromptBackendService extends ChangeNotifier {
         ),
         _chatId = (initialChatId != null && initialChatId.trim().isNotEmpty)
             ? initialChatId.trim()
-            : 'chat_${DateTime.now().microsecondsSinceEpoch}';
+            : 'chat_${DateTime.now().microsecondsSinceEpoch}',
+        _preferredLanguage = normalizeLanguageCode(initialLanguage);
+
+  /// Normalizes language codes and aliases (`'EN'`, `'ENGLISH'`, `'NP'`,
+  /// `'NE'`, `'NEPALI'`, `'ने'`, `'नेपाली'`) into `'EN'` or `'NP'`.
+  static String normalizeLanguageCode(String? language) {
+    final normalized = (language ?? '').trim().toUpperCase();
+    if (normalized == 'NP' ||
+        normalized == 'NE' ||
+        normalized == 'NEPALI' ||
+        normalized == 'ने' ||
+        normalized == 'नेपाली') {
+      return 'NP';
+    }
+    return 'EN';
+  }
+
+  static String _listeningPromptFor(String language) => language == 'NP'
+      ? 'नेपाली वा अंग्रेजीमा कानुनी प्रश्न बोल्नुहोस्...'
+      : 'Listening for your legal question...';
+
+  static String _liveVoicePromptFor(String language) => language == 'NP'
+      ? 'प्रत्यक्ष आवाज परामर्श सक्रिय छ। नेपाली वा अंग्रेजीमा बोल्नुहोस्।'
+      : 'Live Voice active. Speak in English, Nepali, or Nepglish.';
 
   /// Resolves the platform-aware FastAPI base URL (`10.0.2.2:8000` on Android
   /// emulators, `127.0.0.1:8000` on desktop/iOS/test VMs).
@@ -125,6 +163,35 @@ class PromptBackendService extends ChangeNotifier {
 
   /// Active input modality (`text`, `voiceDictation`, or `liveVoice`).
   PromptInputModality get modality => _modality;
+
+  /// Active UI/query language preference (`'EN'` or `'NP'`).
+  String get preferredLanguage => _preferredLanguage;
+
+  /// Localized dictation or live-voice status prompt when voice mode is active.
+  String? get voicePromptMessage => _voicePromptMessage;
+
+  /// Quick dictation sample prompts aligned with [preferredLanguage].
+  List<String> get dictationSamples => _preferredLanguage == 'NP'
+      ? List<String>.unmodifiable(_nepaliDictationSamples)
+      : List<String>.unmodifiable(_englishDictationSamples);
+
+  /// Updates [preferredLanguage] (`'EN'` or `'NP'`) and notifies listeners only
+  /// when the normalized preference actually changes and [notify] is `true`.
+  void setPreferredLanguage(String language, {bool notify = true}) {
+    final normalized = normalizeLanguageCode(language);
+    if (normalized == _preferredLanguage) {
+      return;
+    }
+    _preferredLanguage = normalized;
+    if (_isDictating) {
+      _voicePromptMessage = _listeningPromptFor(normalized);
+    } else if (_isLiveVoiceActive) {
+      _voicePromptMessage = _liveVoicePromptFor(normalized);
+    }
+    if (notify) {
+      _notifySafe();
+    }
+  }
 
   /// Whether microphone dictation mode is currently active.
   bool get isDictating => _isDictating;
@@ -236,10 +303,46 @@ class PromptBackendService extends ChangeNotifier {
     if (_isDictating) {
       _isLiveVoiceActive = false;
       _modality = PromptInputModality.voiceDictation;
-    } else if (_draft.trim().isEmpty) {
-      _modality = PromptInputModality.text;
+      _voicePromptMessage = _listeningPromptFor(_preferredLanguage);
+    } else {
+      _voicePromptMessage = null;
+      if (_draft.trim().isEmpty) {
+        _modality = PromptInputModality.text;
+      }
     }
     _notifySafe();
+  }
+
+  /// Activates voice dictation with a localized listening prompt and
+  /// optionally appends a deterministic dictation sample into [draft].
+  Future<String> startDictation({
+    String? transcript,
+    int sampleIndex = 0,
+    bool populateDraft = false,
+    String? preferredLanguage,
+  }) async {
+    final resolvedLang = preferredLanguage != null
+        ? normalizeLanguageCode(preferredLanguage)
+        : _preferredLanguage;
+    final samples = resolvedLang == 'NP'
+        ? _nepaliDictationSamples
+        : _englishDictationSamples;
+    final cleanTranscript =
+        (transcript != null && transcript.trim().isNotEmpty)
+            ? transcript.trim()
+            : samples[sampleIndex.abs() % samples.length];
+
+    _isDictating = true;
+    _isLiveVoiceActive = false;
+    _modality = PromptInputModality.voiceDictation;
+    _lastError = null;
+    _voicePromptMessage = _listeningPromptFor(resolvedLang);
+    _notifySafe();
+
+    if (populateDraft) {
+      await appendDictationTranscript(cleanTranscript);
+    }
+    return cleanTranscript;
   }
 
   /// Appends a speech-to-text [text] transcript into [draft] and sets modality
@@ -268,12 +371,14 @@ class PromptBackendService extends ChangeNotifier {
     _isDictating = false;
     _modality = PromptInputModality.liveVoice;
     _lastError = null;
+    _voicePromptMessage = _liveVoicePromptFor(_preferredLanguage);
     _notifySafe();
   }
 
   /// Deactivates Live Voice conversational mode and returns cleanly to text mode.
   void stopLiveVoice() {
     _isLiveVoiceActive = false;
+    _voicePromptMessage = null;
     if (!_isDictating && _modality == PromptInputModality.liveVoice) {
       _modality = PromptInputModality.text;
     }
@@ -285,6 +390,9 @@ class PromptBackendService extends ChangeNotifier {
     if (_lastError == null) {
       return;
     }
+    if (_voicePromptMessage == _lastError) {
+      _voicePromptMessage = null;
+    }
     _lastError = null;
     _notifySafe();
   }
@@ -292,14 +400,23 @@ class PromptBackendService extends ChangeNotifier {
   /// Submits [overrideText] (or the current [draft]) to FastAPI `/api/v1/chat`
   /// with automatic offline fallback to grounded Nepal Law intelligence, and
   /// persists both turns + session state into [PromptDatabaseService].
-  Future<PromptMessageRecord?> submitPrompt([String? overrideText]) async {
+  Future<PromptMessageRecord?> submitPrompt([
+    String? overrideText,
+    String? preferredLanguage,
+  ]) async {
     if (_isSending) {
       return null;
     }
 
+    final resolvedPref = preferredLanguage != null
+        ? normalizeLanguageCode(preferredLanguage)
+        : _preferredLanguage;
+
     final rawText = (overrideText ?? _draft).trim();
     if (rawText.isEmpty) {
-      _lastError = 'Please enter a legal question before sending.';
+      _lastError = resolvedPref == 'NP'
+          ? 'कृपया कानुनी प्रश्न लेख्नुहोस् वा माइक्रोफोन थिच्नुहोस्।'
+          : 'Please enter a legal question before sending.';
       _notifySafe();
       return null;
     }
@@ -310,7 +427,7 @@ class PromptBackendService extends ChangeNotifier {
         : (_isDictating ? PromptInputModality.voiceDictation : _modality);
     final sender =
         activeModality == PromptInputModality.liveVoice ? 'VOICE' : 'USER';
-    final language = script.apiLanguage;
+    final language = resolvedPref == 'NP' ? 'NP' : script.apiLanguage;
     final priorHistory = List<PromptMessageRecord>.unmodifiable(_messages);
 
     final now = DateTime.now().toUtc();
@@ -524,11 +641,57 @@ class PromptBackendService extends ChangeNotifier {
   }
 
   /// Submits a spoken [transcript] directly as a `live_voice` (`VOICE`) turn.
-  Future<PromptMessageRecord?> submitLiveVoicePrompt(String transcript) async {
+  Future<PromptMessageRecord?> submitLiveVoicePrompt(
+    String transcript, {
+    String? preferredLanguage,
+  }) async {
     _isLiveVoiceActive = true;
     _isDictating = false;
     _modality = PromptInputModality.liveVoice;
-    return submitPrompt(transcript);
+    return submitPrompt(transcript, preferredLanguage);
+  }
+
+  /// Submits a voice [transcript] as a voice-modality legal inquiry with
+  /// localized Nepali/English empty-input errors and status messages.
+  Future<PromptMessageRecord?> submitVoiceTranscript(
+    String transcript, {
+    PromptInputModality modality = PromptInputModality.liveVoice,
+    String? preferredLanguage,
+  }) async {
+    final resolvedLang = preferredLanguage != null
+        ? normalizeLanguageCode(preferredLanguage)
+        : _preferredLanguage;
+    final clean = transcript.trim();
+    if (clean.isEmpty) {
+      _lastError = resolvedLang == 'NP'
+          ? 'आवाज पहिचान भएन। कृपया पुनः बोल्नुहोस् वा कानुनी प्रश्न लेख्नुहोस्।'
+          : 'No spoken legal question detected. Please speak again or type your query.';
+      _voicePromptMessage = _lastError;
+      _notifySafe();
+      return null;
+    }
+
+    if (modality == PromptInputModality.liveVoice) {
+      _isLiveVoiceActive = true;
+      _isDictating = false;
+      _modality = PromptInputModality.liveVoice;
+    } else {
+      _isDictating = false;
+      _isLiveVoiceActive = false;
+      _modality = PromptInputModality.voiceDictation;
+    }
+    _voicePromptMessage = resolvedLang == 'NP'
+        ? 'आवाज प्रश्न पठाइँदैछ...'
+        : 'Submitting spoken legal query...';
+
+    final reply = await submitPrompt(clean, resolvedLang);
+    if (reply != null) {
+      _voicePromptMessage = resolvedLang == 'NP'
+          ? 'नेपाली कानुनी उत्तर तयार भयो।'
+          : 'Voice legal response ready.';
+      _notifySafe();
+    }
+    return reply;
   }
 
   /// Starts a clean conversation thread and clears any unsent draft.
@@ -541,6 +704,7 @@ class PromptBackendService extends ChangeNotifier {
     _isDictating = false;
     _isLiveVoiceActive = false;
     _isSending = false;
+    _voicePromptMessage = null;
     _lastError = null;
     _lastReply = null;
     _notifySafe();
@@ -713,7 +877,7 @@ class PromptBackendService extends ChangeNotifier {
     PromptInputModality modality = PromptInputModality.text,
     DetectedInputScript? detectedScript,
   }) {
-    final normalizedLang = language.trim().toUpperCase() == 'NP' ? 'NP' : 'EN';
+    final normalizedLang = normalizeLanguageCode(language);
     final lower = query.toLowerCase();
     final script = detectedScript ?? PromptScriptDetector.detect(query);
 
@@ -734,6 +898,16 @@ class PromptBackendService extends ChangeNotifier {
     if (query.contains('भाडा') ||
         query.contains('घरबहाल') ||
         query.contains('धरौटी') ||
+        lower.contains('tenancy') ||
+        lower.contains('tenant') ||
+        lower.contains('lease') ||
+        lower.contains('deposit') ||
+        lower.contains('landlord') ||
+        lower.contains('gharbahal') ||
+        lower.contains('gharbeti') ||
+        lower.contains('gharbheti') ||
+        lower.contains('bhada') ||
+        lower.contains('bahal') ||
         lower.contains('rent') ||
         lower.contains('ghar')) {
       return PromptRagReply(
@@ -756,7 +930,13 @@ class PromptBackendService extends ChangeNotifier {
     if (query.contains('अंश') ||
         query.contains('सम्पत्ति') ||
         query.contains('विरासत') ||
-        query.contains('अपुताली')) {
+        query.contains('अपुताली') ||
+        query.contains('उत्तराधिकार') ||
+        lower.contains('inheritance') ||
+        lower.contains('ansha') ||
+        lower.contains('property') ||
+        lower.contains('sampatti') ||
+        lower.contains('partition')) {
       return PromptRagReply(
         answer:
             '**मुलुकी देवानी संहिता, २०७४ (भाग ३, परिच्छेद १० र ११)** अनुसार पैतृक सम्पत्ति र अंशबन्डा सम्बन्धी मुख्य प्रावधानहरू:\n'
@@ -774,10 +954,41 @@ class PromptBackendService extends ChangeNotifier {
       );
     }
 
+    if (query.contains('कम्पनी') ||
+        query.contains('दर्ता') ||
+        lower.contains('company') ||
+        lower.contains('incorporat') ||
+        lower.contains('private limited') ||
+        lower.contains('pvt') ||
+        lower.contains('ocr')) {
+      return PromptRagReply(
+        answer:
+            '**कम्पनी ऐन, २०६३** अनुसार नेपालमा प्राइभेट कम्पनी दर्ता प्रक्रिया:\n'
+            '१. **नाम स्वीकृति**: कम्पनी रजिष्ट्रारको कार्यालय (OCR) को अनलाइन पोर्टलमार्फत प्रस्तावित कम्पनीको नाम जाँच गरी स्वीकृति लिनुपर्दछ [कम्पनी ऐन, २०६३, दफा ५–६]।\n'
+            '२. **कागजात पेश**: प्रबन्धपत्र (MOA), नियमावली (AOA), संस्थापकको नागरिकता प्रतिलिपि र तोकिएको दस्तुर बुझाई दर्ता प्रमाणपत्र प्राप्त गर्नुपर्छ [कम्पनी ऐन, २०६३, दफा ३–४, ९]।\n'
+            '३. **दर्ता पछिको अनुपालन**: आन्तरिक राजस्व कार्यालयबाट PAN/VAT र स्थानीय वडा कार्यालयबाट व्यवसाय दर्ता गर्नुपर्दछ [कम्पनी ऐन, २०६३, दफा ५]।\n\n'
+            'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
+        language: 'NP',
+        citations: const <String>[
+          'कम्पनी ऐन, २०६३, दफा ३',
+          'कम्पनी ऐन, २०६३, दफा ५',
+          'कम्पनी ऐन, २०६३, दफा ९',
+        ],
+        isFallback: true,
+      );
+    }
+
     if (query.contains('संविधान') ||
         query.contains('मौलिक हक') ||
         query.contains('नागरिकता') ||
-        query.contains('धारा')) {
+        query.contains('धारा') ||
+        lower.contains('constitution') ||
+        lower.contains('samvidhan') ||
+        lower.contains('sambidhan') ||
+        lower.contains('citizenship') ||
+        lower.contains('nagarikta') ||
+        lower.contains('fundamental') ||
+        lower.contains('privacy')) {
       return PromptRagReply(
         answer:
             '**नेपालको संविधान, २०७२** अनुसार नागरिक अधिकार र संवैधानिक उपचार:\n'
