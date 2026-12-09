@@ -63,14 +63,8 @@ class FloatingPromptBar extends StatefulWidget {
 }
 
 class _FloatingPromptBarState extends State<FloatingPromptBar> {
-  static const List<({String label, String transcript})> _dictationSamples = [
-    (
-      label: 'English',
-      transcript: 'Explain residential tenant security deposit rights in Nepal',
-    ),
-    (label: 'नेपाली', transcript: 'घरबहाल धरौटी फिर्ता कानून के छ?'),
-    (label: 'Nepglish', transcript: 'Gharbahal dafa 391 ke ho?'),
-  ];
+  static const String _defaultDictationFallbackTranscript =
+      'Explain residential tenant security deposit rights in Nepal';
 
   static const List<({String label, String transcript})> _liveVoicePresets = [
     (
@@ -329,7 +323,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     }
     final transcript = (spoken != null && spoken.trim().isNotEmpty)
         ? spoken.trim()
-        : _dictationSamples.first.transcript;
+        : _defaultDictationFallbackTranscript;
     await _insertDictationPhrase(transcript);
   }
 
@@ -834,7 +828,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
               : 'Voice Dictation Active');
     final statusSubcopy =
         dictationSnapshot?.statusMessage ??
-        'Tap Transcribe or select a quick phrase';
+        'Tap Transcribe to insert voice text';
 
     return Container(
       key: const Key('us17_dictation_banner'),
@@ -1006,36 +1000,6 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                   ),
                 ),
               ),
-              for (int i = 0; i < _dictationSamples.length; i++)
-                Material(
-                  color: AppColors.surfaceLow,
-                  borderRadius: BorderRadius.circular(9999),
-                  child: InkWell(
-                    key: Key('us17_dictation_sample_$i'),
-                    borderRadius: BorderRadius.circular(9999),
-                    onTap: () => unawaited(
-                      _insertDictationPhrase(_dictationSamples[i].transcript),
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(9999),
-                        border: Border.all(color: AppColors.surfaceHighest),
-                      ),
-                      child: Text(
-                        _dictationSamples[i].label,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
             ],
           ),
         ],
