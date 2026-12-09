@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class CategoryEnum(str, Enum):
@@ -319,6 +319,74 @@ class ChatRequest(BaseModel):
     stream: bool = Field(default=False, description="Whether streaming SSE is requested.")
 
 
+_DEVANAGARI_DIGITS_MAP = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+class StatutoryTakeaway(BaseModel):
+    """Numbered statutory takeaway card extracted from a grounded legal answer (`US-25`)."""
+
+    index: int = Field(..., ge=1, description="1-based sequential order of the takeaway.")
+    code: str = Field(
+        default="",
+        description="Zero-padded two-digit takeaway code (`'01'`, `'02'`, ...).",
+    )
+    title: str = Field(..., min_length=1, description="Short scannable statutory mandate headline.")
+    summary: str = Field(..., min_length=1, description="Concise grounded explanation of the rule.")
+    citation: Optional[str] = Field(
+        default=None,
+        description="Grounded statutory or web citation label if verified.",
+    )
+    highlight_tag: Optional[str] = Field(
+        default=None,
+        description="Key statutory window, notice period, or monetary threshold (e.g. `'35-day notice'`, `'15-day cure window'`, `'NPR 20,000'`, `'३५ दिन'`).",
+    )
+
+    @field_validator("title", "summary", mode="before")
+    @classmethod
+    def _strip_required_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("citation", "highlight_tag", mode="before")
+    @classmethod
+    def _normalize_optional_text(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def _normalize_code_input(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, int) and not isinstance(value, bool):
+            if value < 1:
+                raise ValueError("code must represent a positive takeaway index >= 1")
+            return f"{value:02d}"
+        if isinstance(value, str):
+            stripped = value.strip().translate(_DEVANAGARI_DIGITS_MAP)
+            if not stripped:
+                return ""
+            if not stripped.isdigit() or int(stripped) < 1:
+                raise ValueError("code must be a zero-padded numeric string such as '01'")
+            return f"{int(stripped):02d}"
+        raise ValueError("code must be a zero-padded numeric string such as '01'")
+
+    @model_validator(mode="after")
+    def _sync_code_with_index(self) -> StatutoryTakeaway:
+        if not self.code:
+            self.code = f"{self.index:02d}"
+        elif int(self.code) != self.index:
+            raise ValueError(
+                f"code '{self.code}' must match index {self.index} ('{self.index:02d}')"
+            )
+        return self
+
+
 class ChatResponse(BaseModel):
     """Structured WakilAI legal RAG chat response with grounded statutory and web citations."""
 
@@ -335,6 +403,10 @@ class ChatResponse(BaseModel):
     web_results: list[WebSearchResult] = Field(
         default_factory=list,
         description="Live web search results provided as supplementary context.",
+    )
+    takeaways: list[StatutoryTakeaway] = Field(
+        default_factory=list,
+        description="Numbered statutory takeaways extracted from the grounded answer.",
     )
     usage: dict[str, Any] = Field(
         default_factory=dict,
