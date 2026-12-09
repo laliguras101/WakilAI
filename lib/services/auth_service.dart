@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
+import 'chat_history_service.dart';
 import 'firebase_bootstrap.dart';
 import 'role_routing_service.dart';
 import 'session_service.dart';
@@ -391,6 +392,8 @@ class AuthService implements WakilAuthRepository {
   final FirebaseFirestore? _firestore;
   final SessionService _sessionService;
   final RoleRoutingService _roleRoutingService;
+  final SecureKeyValueStore _preferencesStore;
+  final Future<String?> Function(String uid)? _preferredLanguageResolver;
   final PhoneToEmailResolver? _phoneToEmailResolver;
   final bool _forceLocalFallback;
   final String _fallbackGoogleEmail;
@@ -416,6 +419,8 @@ class AuthService implements WakilAuthRepository {
     FirebaseFirestore? firestoreOverride,
     SessionService? sessionService,
     RoleRoutingService? roleRoutingService,
+    SecureKeyValueStore? preferencesStore,
+    this._preferredLanguageResolver,
     this._phoneToEmailResolver,
     this._forceLocalFallback = false,
     this._fallbackGoogleEmail = 'citizen.google@wakil.ai',
@@ -423,12 +428,15 @@ class AuthService implements WakilAuthRepository {
   })  : _firebaseAuthOverride = firebaseAuth,
         _firestore = firestoreOverride,
         _sessionService = sessionService ?? SessionService(),
-        _roleRoutingService = roleRoutingService ?? RoleRoutingService();
+        _roleRoutingService = roleRoutingService ?? RoleRoutingService(),
+        _preferencesStore = preferencesStore ?? ResilientSecureStorage();
 
   /// Convenience constructor locked to deterministic local/offline mode.
   factory AuthService.localFallback({
     SessionService? sessionService,
     RoleRoutingService? roleRoutingService,
+    SecureKeyValueStore? preferencesStore,
+    Future<String?> Function(String uid)? preferredLanguageResolver,
     String fallbackGoogleEmail = 'citizen.google@wakil.ai',
     String? expectedTestOtp,
   }) {
@@ -436,6 +444,8 @@ class AuthService implements WakilAuthRepository {
       sessionService: sessionService ??
           SessionService(store: InMemoryKeyValueStore()),
       roleRoutingService: roleRoutingService ?? RoleRoutingService(),
+      preferencesStore: preferencesStore ?? InMemoryKeyValueStore(),
+      preferredLanguageResolver: preferredLanguageResolver,
       forceLocalFallback: true,
       fallbackGoogleEmail: fallbackGoogleEmail,
       expectedTestOtp: expectedTestOtp,
@@ -1590,6 +1600,42 @@ class AuthService implements WakilAuthRepository {
     );
   }
 
+  Future<String?> _resolveLocalPreferredLanguage(String uid) async {
+    if (_preferredLanguageResolver != null) {
+      try {
+        final resolved = await _preferredLanguageResolver(uid);
+        final normalized = ChatHistoryService.tryNormalizeLanguageCode(
+          resolved,
+        );
+        if (normalized != null) {
+          return normalized;
+        }
+      } catch (error) {
+        debugPrint(
+          'Wakil AuthService preferredLanguageResolver warning: $error',
+        );
+      }
+    }
+
+    final safeUid = ChatHistoryService.sanitizeId(uid);
+    final keysToCheck = <String>{
+      'wakil.prefs.language.$safeUid',
+      'wakil.prefs.language.${uid.trim()}',
+    };
+    for (final key in keysToCheck) {
+      try {
+        final raw = await _preferencesStore.read(key);
+        final normalized = ChatHistoryService.tryNormalizeLanguageCode(raw);
+        if (normalized != null) {
+          return normalized;
+        }
+      } catch (error) {
+        debugPrint('Wakil AuthService local language read warning: $error');
+      }
+    }
+    return null;
+  }
+
   Future<void> _syncVerifiedUserProfileToFirestore({
     required WakilUser user,
     String? fullName,
@@ -1664,13 +1710,25 @@ class AuthService implements WakilAuthRepository {
       final disclaimerAccepted = await _sessionService.hasAcceptedDisclaimer();
       final existingSettings =
           await settingsDocRef.get().timeout(syncTimeout);
+      final localLanguage = await _resolveLocalPreferredLanguage(uid);
       if (existingSettings.exists) {
-        await settingsDocRef
-            .update(<String, dynamic>{
-              'disclaimerAccepted': disclaimerAccepted,
-              'updatedAt': FieldValue.serverTimestamp(),
-            })
-            .timeout(syncTimeout);
+        final existingData = existingSettings.data();
+        final existingLang = ChatHistoryService.tryNormalizeLanguageCode(
+          existingData?['preferredLanguage'],
+        );
+        final updatePayload = <String, dynamic>{
+          'disclaimerAccepted': disclaimerAccepted,
+          'updatedAt': FieldValue.serverTimestamp(),
+        };
+        // Preserve any existing Firestore preference; only fill when missing
+        // or normalize aliases into canonical 'EN' / 'NP'.
+        if (existingLang == null && localLanguage != null) {
+          updatePayload['preferredLanguage'] = localLanguage;
+        } else if (existingLang != null &&
+            existingData?['preferredLanguage'] != existingLang) {
+          updatePayload['preferredLanguage'] = existingLang;
+        }
+        await settingsDocRef.update(updatePayload).timeout(syncTimeout);
       } else {
         await settingsDocRef
             .set(<String, dynamic>{
@@ -1680,7 +1738,7 @@ class AuthService implements WakilAuthRepository {
               'foundationModel': 'gemini-2.5-flash',
               'temperature': 0.2,
               'maxOutputTokens': 2048,
-              'preferredLanguage': 'EN',
+              'preferredLanguage': localLanguage ?? 'EN',
               'disclaimerAccepted': disclaimerAccepted,
               'createdAt': FieldValue.serverTimestamp(),
               'updatedAt': FieldValue.serverTimestamp(),
