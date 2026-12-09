@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:firebase_core/firebase_core.dart' show FirebaseOptions;
 import 'package:flutter/material.dart';
 
 import 'constants/app_colors.dart';
@@ -15,9 +16,13 @@ import 'view/onboarding/splash_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await FirebaseBootstrap.initializeSafely(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
+  FirebaseOptions? firebaseOptions;
+  try {
+    firebaseOptions = DefaultFirebaseOptions.currentPlatform;
+  } on UnsupportedError {
+    firebaseOptions = null;
+  }
+  await FirebaseBootstrap.initializeSafely(options: firebaseOptions);
   runApp(const WakilApp());
 }
 
