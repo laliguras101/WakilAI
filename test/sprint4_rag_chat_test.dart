@@ -243,20 +243,29 @@ Note: Informational only.
 
         // US-25: Numbered takeaway sub-cards (01, 02, 03)
         expect(
-          find.byKey(ValueKey<String>('takeaway_card_${msgId}_0')),
+          find.byKey(ValueKey<String>('statutory_takeaway_card_${msgId}_1')),
           findsOneWidget,
         );
         expect(
-          find.byKey(ValueKey<String>('takeaway_card_${msgId}_1')),
+          find.byKey(ValueKey<String>('statutory_takeaway_card_${msgId}_2')),
           findsOneWidget,
         );
         expect(
-          find.byKey(ValueKey<String>('takeaway_card_${msgId}_2')),
+          find.byKey(ValueKey<String>('statutory_takeaway_card_${msgId}_3')),
           findsOneWidget,
         );
-        expect(find.text('01'), findsOneWidget);
-        expect(find.text('02'), findsOneWidget);
-        expect(find.text('03'), findsOneWidget);
+        expect(
+          find.byKey(ValueKey<String>('statutory_takeaway_code_${msgId}_01')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(ValueKey<String>('statutory_takeaway_code_${msgId}_02')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(ValueKey<String>('statutory_takeaway_code_${msgId}_03')),
+          findsOneWidget,
+        );
 
         // US-26: Copy, Verify, Share, Thumbs Up/Down
         final copyBtn = find.byKey(ValueKey<String>('action_copy_$msgId'));
