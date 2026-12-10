@@ -1,4 +1,5 @@
 export '../models/prompt_models.dart';
+export '../models/statutory_takeaway.dart';
 export 'auth_service.dart';
 export 'chat_history_service.dart';
 export 'dictation_service.dart';
