@@ -12,6 +12,7 @@ import '../../services/prompt_backend_service.dart';
 import '../../services/prompt_database_service.dart';
 import '../../services/session_service.dart';
 import '../chat/widgets/floating_prompt_bar.dart';
+import '../chat/widgets/statutory_takeaways_card.dart';
 
 /// US-14, US-16, US-17, US-19, US-20, US-21: Citizen / Legal Advocate Main
 /// Workspace Screen (Swiss / Gemini Light Monochrome).
@@ -64,6 +65,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   bool _hasUserLanguageChange = false;
   int _threadsGeneration = 0;
   int _lastMessageCount = 0;
+  int _lastTailContentLength = 0;
   bool _lastIsSending = false;
 
   static const List<({IconData icon, String enPrompt, String npPrompt})>
@@ -142,6 +144,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   void _attachBackend(PromptBackendService service) {
     _lastMessageCount = service.messages.length;
+    _lastTailContentLength =
+        service.messages.isEmpty ? 0 : service.messages.last.content.length;
     _lastIsSending = service.isSending;
     if (service.draft.isNotEmpty && _queryController.text.isEmpty) {
       _queryController.value = TextEditingValue(
@@ -344,9 +348,19 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   void _onBackendChanged() {
     final currentCount = _backendService.messages.length;
+    final currentTailLength = _backendService.messages.isEmpty
+        ? 0
+        : _backendService.messages.last.content.length;
     final currentSending = _backendService.isSending;
+    final isStreamingTailGrowth =
+        currentCount == _lastMessageCount &&
+        currentCount > 0 &&
+        currentTailLength > _lastTailContentLength &&
+        _isNearChatBottom();
     final shouldScroll =
-        currentCount > _lastMessageCount || (currentSending && !_lastIsSending);
+        currentCount > _lastMessageCount ||
+        (currentSending && !_lastIsSending) ||
+        isStreamingTailGrowth;
 
     if (!_usesExternalPromptBackend &&
         currentSending &&
@@ -359,6 +373,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     }
 
     _lastMessageCount = currentCount;
+    _lastTailContentLength = currentTailLength;
     _lastIsSending = currentSending;
 
     if (mounted) {
@@ -367,6 +382,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         _scrollChatToBottom();
       }
     }
+  }
+
+  bool _isNearChatBottom() {
+    if (!_chatScrollController.hasClients) {
+      return true;
+    }
+    final position = _chatScrollController.position;
+    return (position.maxScrollExtent - position.pixels) <= 120.0;
   }
 
   Future<PromptRagReply> _bridgePromptTransport(
@@ -409,6 +432,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         answer: result.assistantMessage.content,
         language: result.thread.language,
         citations: result.assistantMessage.citations,
+        takeaways: result.assistantMessage.takeaways,
       );
     } catch (error) {
       if (mounted) {
@@ -843,6 +867,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             ),
           ),
         ),
+        _buildSessionContextBanner(),
         Expanded(
           child: Center(
             child: ConstrainedBox(
@@ -852,10 +877,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 child: ListView.separated(
                   key: const Key('us17_conversation_thread'),
                   controller: _chatScrollController,
-                  cacheExtent: 1200,
+                  scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
                   itemCount: threadItems.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 12),
                   itemBuilder: (context, index) => threadItems[index],
@@ -868,6 +893,56 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
+  Widget _buildSessionContextBanner() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 2),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Container(
+            key: const Key('active_session_context_pill'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceContainer,
+              borderRadius: BorderRadius.circular(9999),
+              border: Border.all(color: AppColors.surfaceHighest),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: const BoxDecoration(
+                    color: AppColors.primaryBlack,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Flexible(
+                  child: Text(
+                    _tr(
+                      'NEPAL LAW SESSION • VERIFIED',
+                      'नेपाली कानुन • प्रमाणित सत्र',
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.55,
+                      color: AppColors.textOnVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPromptMessageBubble(PromptMessageRecord message) {
     if (message.sender == 'ASSISTANT') {
       return _buildAssistantBubble(
@@ -877,6 +952,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         citations: message.citations,
         feedback: message.feedback ?? (message.flagged ? 'down' : null),
         isStreaming: message.isStreaming,
+        explicitTakeaways: message.takeaways,
       );
     }
     final isVoice =
@@ -900,6 +976,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         citations: message.citations,
         feedback: message.feedback ?? (message.flagged ? 'down' : null),
         isStreaming: message.isStreaming,
+        explicitTakeaways: message.takeaways,
       );
     }
     return _buildUserBubble(
@@ -1151,6 +1228,56 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     }
   }
 
+  Widget _buildAssistantBubbleHeader({required String tagLabel}) {
+    return Row(
+      children: [
+        Container(
+          width: 24,
+          height: 24,
+          decoration: const BoxDecoration(
+            color: AppColors.primaryBlack,
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.auto_awesome,
+            size: 13,
+            color: AppColors.surfacePure,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            _tr('Wakil AI', 'वकिल एआई'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
+              letterSpacing: -0.2,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceHigh,
+            borderRadius: BorderRadius.circular(9999),
+          ),
+          child: Text(
+            tagLabel,
+            style: const TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textOnVariant,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildAssistantBubble({
     required Key bubbleKey,
     required String messageId,
@@ -1158,11 +1285,26 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     required List<String> citations,
     String? feedback,
     bool isStreaming = false,
+    List<StatutoryTakeaway>? explicitTakeaways,
   }) {
+    final parsed = StatutoryTakeawayParser.splitContent(
+      content,
+      citations: citations,
+      explicitTakeaways: explicitTakeaways,
+    );
     final sections = LegalAssessmentSections.parse(
       content,
       citations: citations,
     );
+    final leadSummary = parsed.leadSummary.trim();
+    final takeaways = parsed.takeaways;
+    final disclaimerNote = parsed.disclaimerNote?.trim();
+    final hasDisclaimer = disclaimerNote != null && disclaimerNote.isNotEmpty;
+    final hasFallbackBody =
+        leadSummary.isEmpty &&
+        takeaways.isEmpty &&
+        !hasDisclaimer &&
+        content.trim().isNotEmpty;
 
     return Container(
       key: bubbleKey,
@@ -1177,137 +1319,29 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Container(
-                  width: 24,
-                  height: 24,
-                  decoration: const BoxDecoration(
-                    color: AppColors.primaryBlack,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.balance,
-                    size: 13,
-                    color: AppColors.surfacePure,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _tr('Legal Assessment', 'कानुनी मूल्याङ्कन'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isStreaming
-                        ? AppColors.primaryBlack
-                        : AppColors.surfaceLow,
-                    borderRadius: BorderRadius.circular(9999),
-                    border: Border.all(color: AppColors.surfaceHighest),
-                  ),
-                  child: Text(
-                    isStreaming
-                        ? _tr('Streaming...', 'प्रसारण हुँदै...')
-                        : _tr('Nepal Law', 'नेपाली कानुन'),
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: isStreaming
-                          ? AppColors.surfacePure
-                          : AppColors.textSecondary,
-                    ),
-                  ),
-                ),
-              ],
+            _buildAssistantBubbleHeader(
+              tagLabel: isStreaming
+                  ? _tr('Streaming...', 'प्रसारण हुँदै...')
+                  : _tr('Nepali Law V2.4', 'नेपाली कानुन'),
             ),
-            const SizedBox(height: 12),
-            Text(
-              sections.englishAnalysis,
-              key: ValueKey<String>('legal_assessment_analysis_$messageId'),
-              style: const TextStyle(
-                fontSize: 14,
-                height: 1.5,
-                color: AppColors.textPrimary,
+            if (leadSummary.isNotEmpty || hasFallbackBody) ...[
+              const SizedBox(height: 10),
+              buildFormattedLegalText(
+                leadSummary.isNotEmpty ? leadSummary : content.trim(),
+                style: const TextStyle(
+                  fontSize: 14,
+                  height: 1.5,
+                  color: AppColors.textPrimary,
+                ),
               ),
-            ),
-            if (sections.takeaways.isNotEmpty) ...[
+            ],
+            if (takeaways.isNotEmpty) ...[
               const SizedBox(height: 12),
-              for (int i = 0; i < sections.takeaways.length; i++) ...[
-                Container(
-                  key: ValueKey<String>('takeaway_card_${messageId}_$i'),
-                  width: double.infinity,
-                  margin: EdgeInsets.only(
-                    bottom: i < sections.takeaways.length - 1 ? 8 : 0,
-                  ),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceLow,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.surfaceHighest),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.primaryBlack,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          sections.takeaways[i].number,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.surfacePure,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              sections.takeaways[i].title,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              sections.takeaways[i].detail,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                height: 1.4,
-                                color: AppColors.textOnVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+              StatutoryTakeawaysSection(
+                messageId: messageId,
+                takeaways: takeaways,
+                isNepali: _isNepali,
+              ),
             ],
             if (sections.nepaliSummary.isNotEmpty) ...[
               const SizedBox(height: 12),
@@ -1344,15 +1378,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 ),
               ),
             ],
-            if (sections.note != null && sections.note!.isNotEmpty) ...[
+            if (hasDisclaimer) ...[
               const SizedBox(height: 10),
-              Text(
-                sections.note!,
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontStyle: FontStyle.italic,
-                  color: AppColors.textMuted,
-                ),
+              StatutoryDisclaimerCallout(
+                messageId: messageId,
+                note: disclaimerNote,
+                isNepali: _isNepali,
               ),
             ],
             if (citations.isNotEmpty) ...[
@@ -1532,30 +1563,40 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: AppColors.surfaceHighest),
       ),
-      child: Row(
-        key: const Key('chat_loading_indicator'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          const SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: AppColors.primaryBlack,
-            ),
+          _buildAssistantBubbleHeader(
+            tagLabel: _tr('Analyzing Statutes', 'ऐन विश्लेषण'),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              _tr(
-                'Consulting Nepalese statutes...',
-                'नेपाली ऐन तथा संहिता विश्लेषण गरिँदै...',
+          const SizedBox(height: 10),
+          Row(
+            key: const Key('chat_loading_indicator'),
+            children: [
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AppColors.primaryBlack,
+                ),
               ),
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: AppColors.textSecondary,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  _tr(
+                    'Consulting Nepalese statutes...',
+                    'नेपाली ऐन तथा संहिता विश्लेषण गरिँदै...',
+                  ),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
         ],
       ),

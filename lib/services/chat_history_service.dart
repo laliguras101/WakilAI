@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import '../models/statutory_takeaway.dart';
 import 'firebase_bootstrap.dart';
 import 'session_service.dart';
 
@@ -169,7 +170,11 @@ class ChatMessage {
   final bool isStreaming;
   final DateTime createdAt;
 
-  const ChatMessage({
+  /// Immutable list of numbered statutory takeaways parsed from [content] (or
+  /// hydrated from backend/cache metadata).
+  final List<StatutoryTakeaway> takeaways;
+
+  ChatMessage({
     required this.id,
     required this.userId,
     required this.chatId,
@@ -182,7 +187,16 @@ class ChatMessage {
     this.feedback,
     this.isStreaming = false,
     required this.createdAt,
-  });
+    List<StatutoryTakeaway>? takeaways,
+  }) : takeaways = List<StatutoryTakeaway>.unmodifiable(
+          takeaways ??
+              (ChatHistoryService.normalizeSender(sender) == 'ASSISTANT'
+                  ? StatutoryTakeawayParser.parse(
+                      content,
+                      citations: citations,
+                    )
+                  : const <StatutoryTakeaway>[]),
+        );
 
   ChatMessage copyWith({
     String? id,
@@ -198,20 +212,34 @@ class ChatMessage {
     bool clearFeedback = false,
     bool? isStreaming,
     DateTime? createdAt,
+    List<StatutoryTakeaway>? takeaways,
   }) {
+    final nextSender = sender ?? this.sender;
+    final nextContent = content ?? this.content;
+    final nextCitations = citations ?? this.citations;
+    final nextTakeaways = takeaways ??
+        ((content != null || citations != null)
+            ? (ChatHistoryService.normalizeSender(nextSender) == 'ASSISTANT'
+                ? StatutoryTakeawayParser.parse(
+                    nextContent,
+                    citations: nextCitations,
+                  )
+                : const <StatutoryTakeaway>[])
+            : this.takeaways);
     return ChatMessage(
       id: id ?? this.id,
       userId: userId ?? this.userId,
       chatId: chatId ?? this.chatId,
-      sender: sender ?? this.sender,
-      content: content ?? this.content,
-      citations: citations ?? this.citations,
+      sender: nextSender,
+      content: nextContent,
+      citations: nextCitations,
       hasCanvasDoc: hasCanvasDoc ?? this.hasCanvasDoc,
       canvasDocId: canvasDocId ?? this.canvasDocId,
       flagged: flagged ?? this.flagged,
       feedback: clearFeedback ? null : (feedback ?? this.feedback),
       isStreaming: isStreaming ?? this.isStreaming,
       createdAt: createdAt ?? this.createdAt,
+      takeaways: nextTakeaways,
     );
   }
 
@@ -228,6 +256,8 @@ class ChatMessage {
       'flagged': flagged,
       if (feedback != null) 'feedback': feedback,
       'createdAt': createdAt.toUtc().toIso8601String(),
+      if (takeaways.isNotEmpty)
+        'takeaways': takeaways.map((item) => item.toJson()).toList(),
     };
   }
 
@@ -293,6 +323,25 @@ class ChatMessage {
     final parsedCitations = rawCitations is List
         ? rawCitations.map((item) => item.toString()).toList()
         : const <String>[];
+    final normalizedSender = ChatHistoryService.normalizeSender(
+      json['sender'] as String?,
+    );
+    final safeContent = ChatHistoryService.clampContent(
+      json['content'] as String? ?? '',
+    );
+    final safeCitations = ChatHistoryService.clampCitations(parsedCitations);
+    final explicitTakeaways = StatutoryTakeawayParser.fromJsonList(
+      json['takeaways'],
+      citations: safeCitations,
+    );
+    final hydratedTakeaways = explicitTakeaways.isNotEmpty
+        ? explicitTakeaways
+        : (normalizedSender == 'ASSISTANT'
+            ? StatutoryTakeawayParser.parse(
+                safeContent,
+                citations: safeCitations,
+              )
+            : const <StatutoryTakeaway>[]);
 
     return ChatMessage(
       id: safeId,
@@ -303,9 +352,9 @@ class ChatMessage {
         rawChatId,
         fallback: 'chat_default',
       ),
-      sender: ChatHistoryService.normalizeSender(json['sender'] as String?),
-      content: ChatHistoryService.clampContent(json['content'] as String? ?? ''),
-      citations: ChatHistoryService.clampCitations(parsedCitations),
+      sender: normalizedSender,
+      content: safeContent,
+      citations: safeCitations,
       hasCanvasDoc: json['hasCanvasDoc'] as bool? ?? false,
       canvasDocId: ChatHistoryService.clampCanvasDocId(
         json['canvasDocId'] as String? ?? '',
@@ -313,6 +362,7 @@ class ChatMessage {
       flagged: json['flagged'] as bool? ?? false,
       feedback: json['feedback'] as String?,
       createdAt: ChatHistoryService.parseDateTime(json['createdAt']),
+      takeaways: hydratedTakeaways,
     );
   }
 }
@@ -985,12 +1035,23 @@ class ChatHistoryService {
       }
     }
 
-    final ({String answer, List<String> citations, String language}) reply;
+    final ({
+      String answer,
+      List<String> citations,
+      String language,
+      List<StatutoryTakeaway> takeaways,
+    }) reply;
     if (assistantResponse != null && assistantResponse.trim().isNotEmpty) {
+      final cleanAnswer = assistantResponse.trim();
+      final cleanCitations = clampCitations(citations);
       reply = (
-        answer: assistantResponse.trim(),
-        citations: clampCitations(citations),
+        answer: cleanAnswer,
+        citations: cleanCitations,
         language: normalizedLang,
+        takeaways: StatutoryTakeawayParser.parse(
+          cleanAnswer,
+          citations: cleanCitations,
+        ),
       );
     } else {
       reply = await _generateAssistantReply(
@@ -1001,17 +1062,26 @@ class ChatHistoryService {
     }
 
     final assistantCreatedAt = now.add(const Duration(milliseconds: 1));
+    final clampedContent = clampContent(reply.answer);
+    final clampedCitations = clampCitations(reply.citations);
+    final hydratedTakeaways = reply.takeaways.isNotEmpty
+        ? reply.takeaways
+        : StatutoryTakeawayParser.parse(
+            clampedContent,
+            citations: clampedCitations,
+          );
     final assistantMsgObj = ChatMessage(
       id: _generateId('msg_a'),
       userId: safeUid,
       chatId: safeChatId,
       sender: 'ASSISTANT',
-      content: clampContent(reply.answer),
-      citations: clampCitations(reply.citations),
+      content: clampedContent,
+      citations: clampedCitations,
       hasCanvasDoc: false,
       canvasDocId: '',
       flagged: false,
       createdAt: assistantCreatedAt,
+      takeaways: hydratedTakeaways,
     );
 
     if (chatDocRef != null) {
@@ -1357,7 +1427,12 @@ class ChatHistoryService {
     return normalized;
   }
 
-  Future<({String answer, List<String> citations, String language})>
+  Future<({
+    String answer,
+    List<String> citations,
+    String language,
+    List<StatutoryTakeaway> takeaways,
+  })>
   _generateAssistantReply({
     required String query,
     required List<ChatMessage> history,
@@ -1373,10 +1448,16 @@ class ChatHistoryService {
           language: normalizedLang,
         ).timeout(_operationTimeout);
         if (custom.answer.trim().isNotEmpty) {
+          final cleanAnswer = custom.answer.trim();
+          final cleanCitations = clampCitations(custom.citations);
           return (
-            answer: custom.answer.trim(),
-            citations: clampCitations(custom.citations),
+            answer: cleanAnswer,
+            citations: cleanCitations,
             language: normalizeLanguageCode(custom.language),
+            takeaways: StatutoryTakeawayParser.parse(
+              cleanAnswer,
+              citations: cleanCitations,
+            ),
           );
         }
       } catch (error) {
@@ -1400,7 +1481,12 @@ class ChatHistoryService {
     return _buildNepalLawFallbackReply(query: query, language: normalizedLang);
   }
 
-  Future<({String answer, List<String> citations, String language})?>
+  Future<({
+    String answer,
+    List<String> citations,
+    String language,
+    List<StatutoryTakeaway> takeaways,
+  })?>
   _callBackendChat({
     required String baseUrl,
     required String query,
@@ -1484,10 +1570,35 @@ class ChatHistoryService {
         }
       }
 
+      final clampedCitations = clampCitations(extractedCitations);
+      final jsonTakeaways = StatutoryTakeawayParser.fromJsonList(
+        decoded['takeaways'],
+        citations: clampedCitations,
+      );
+      final inlineTakeaways = StatutoryTakeawayParser.parse(
+        answer,
+        citations: clampedCitations,
+      );
+      final resolvedTakeaways =
+          jsonTakeaways.isNotEmpty ? jsonTakeaways : inlineTakeaways;
+      var resolvedAnswer = answer;
+      if (jsonTakeaways.isNotEmpty && inlineTakeaways.isEmpty) {
+        final split = StatutoryTakeawayParser.splitContent(
+          answer,
+          citations: clampedCitations,
+        );
+        resolvedAnswer = StatutoryTakeawayParser.formatWithTakeaways(
+          split.leadSummary,
+          jsonTakeaways,
+          disclaimerNote: split.disclaimerNote,
+        );
+      }
+
       return (
-        answer: answer,
-        citations: clampCitations(extractedCitations),
+        answer: resolvedAnswer,
+        citations: clampedCitations,
         language: responseLang,
+        takeaways: resolvedTakeaways,
       );
     } catch (error) {
       debugPrint('Wakil ChatHistoryService backend chat fallback: $error');
@@ -1497,7 +1608,12 @@ class ChatHistoryService {
     }
   }
 
-  static ({String answer, List<String> citations, String language})
+  static ({
+    String answer,
+    List<String> citations,
+    String language,
+    List<StatutoryTakeaway> takeaways,
+  })
   _buildNepalLawFallbackReply({
     required String query,
     required String language,
@@ -1505,27 +1621,56 @@ class ChatHistoryService {
     final q = query.toLowerCase();
     final isNp = normalizeLanguageCode(language) == 'NP';
 
+    ({
+      String answer,
+      List<String> citations,
+      String language,
+      List<StatutoryTakeaway> takeaways,
+    }) buildResult({
+      required String answer,
+      required List<String> citations,
+      required String language,
+    }) {
+      return (
+        answer: answer,
+        citations: citations,
+        language: language,
+        takeaways: StatutoryTakeawayParser.parse(
+          answer,
+          citations: citations,
+        ),
+      );
+    }
+
     if (q.contains('tenancy') ||
         q.contains('rent') ||
         q.contains('lease') ||
+        q.contains('deposit') ||
         q.contains('gharbahal') ||
         q.contains('gharbeti') ||
         q.contains('bhada') ||
         q.contains('घरबहाल') ||
-        q.contains('भाडा')) {
+        q.contains('भाडा') ||
+        q.contains('धरौटी')) {
       return isNp
-          ? (
+          ? buildResult(
               answer:
-                  'नेपालमा आवासीय घरबहाल सम्झौता मुलुकी देवानी संहिता, २०७४ (भाग ४, परिच्छेद ९ — घरबहाल सम्बन्धी व्यवस्था) अन्तर्गत पर्दछ। मुख्य बुँदाहरू: (१) २०,००० रुपैयाँभन्दा बढी मासिक भाडा वा दीर्घकालीन बहाल भए लिखित सम्झौता अनिवार्य हुन्छ; (२) घरधनीले उचित मर्मत र शान्तिपूर्ण भोगचलन सुनिश्चित गर्नुपर्छ र बहालवाला पक्षले समयमै भाडा बुझाउनुपर्छ; (३) सम्झौता अन्त्य गर्न लिखित सूचना अवधि (सामान्यतया ३५ दिन वा सम्झौतामा तोकिएको अवधि) पालना गर्नुपर्दछ।',
+                  'मुलुकी देवानी संहिता, २०७४ (भाग ४, परिच्छेद ९ — घरबहाल):\n'
+                  '०१. **लिखित सम्झौता**: मासिक रु. २०,००० भन्दा बढी भाडामा लिखित सम्झौता अनिवार्य छ [मुलुकी देवानी संहिता, २०७४, दफा ३८६]।\n'
+                  '०२. **धरौटी र मर्मत**: घर खाली गरेपछि धरौटी फिर्ता र उचित मर्मत सुनिश्चित गर्नुपर्दछ [मुलुकी देवानी संहिता, २०७४, दफा ३९१]।\n'
+                  '०३. **सूचना म्याद**: खाली गराउन ३५ दिनको लिखित सूचना (र बक्यौतामा १५ दिन सुधार म्याद) लागू हुन्छ [मुलुकी देवानी संहिता, २०७४, दफा ३९४]।',
               citations: const <String>[
                 'मुलुकी देवानी संहिता, २०७४, भाग ४ परिच्छेद ९ (घरबहाल)',
                 'स्थानीय सरकार सञ्चालन ऐन, २०७४',
               ],
               language: 'NP',
             )
-          : (
+          : buildResult(
               answer:
-                  'Under the Muluki Dewani Samhita 2074 (Part 4, Chapter 9 on House Rent), residential tenancy agreements in Nepal must specify rent, tenure, security deposit, and maintenance obligations. A written agreement is mandatory where monthly rent exceeds NPR 20,000, landlords must ensure peaceful possession and structural upkeep, and termination typically requires prior written notice (minimum 35 days or as stipulated in the contract).',
+                  'Muluki Dewani Samhita 2074 (Part 4, Ch. 9 — House Rent):\n'
+                  '01. **Written Lease**: Required when monthly rent exceeds NPR 20,000 [Muluki Dewani Samhita 2074, Sec. 386].\n'
+                  '02. **Deposit Refund**: Refund security deposit upon handover after verified dues [Muluki Dewani Samhita 2074, Sec. 391].\n'
+                  '03. **35-Day Notice**: Prior 35-day written notice required to vacate (or 15-day cure window if stipulated) [Muluki Dewani Samhita 2074, Sec. 394].',
               citations: const <String>[
                 'Muluki Dewani Samhita 2074, Part 4 Ch. 9 (House Rent)',
                 'Local Government Operation Act 2074',
@@ -1542,18 +1687,24 @@ class ChatHistoryService {
         q.contains('अंश') ||
         q.contains('उत्तराधिकार')) {
       return isNp
-          ? (
+          ? buildResult(
               answer:
-                  'मुलुकी देवानी संहिता, २०७४ (भाग ३, परिच्छेद १० र ११ — अंशबन्डा र अपुताली) अनुसार पति, पत्नी, बाबु, आमा, छोरा र छोरी समान अंशियार मानिन्छन्। वैवाहिक स्थितिको भेदभावबिना छोराछोरीलाई पैतृक सम्पत्तिमा समान हक रहन्छ, र अंशबन्डा लिखित रूपमा पारित गरी मालपोत कार्यालयबाट दाखिल खारेज गराउनुपर्दछ।',
+                  'मुलुकी देवानी संहिता, २०७४ (भाग ३, परिच्छेद १०–११ — अंशबन्डा):\n'
+                  '०१. **समान अंशियार**: पति, पत्नी, बाबु, आमा, छोरा र छोरी समान अंशियार हुन् [मुलुकी देवानी संहिता, २०७४, भाग ३ परिच्छेद १०]।\n'
+                  '०२. **समान पैतृक हक**: वैवाहिक स्थितिको भेदभावबिना सन्तानको समान हक रहन्छ [नेपालको संविधान, २०७२, धारा १८ र २५]।\n'
+                  '०३. **मालपोत दर्ता**: लिखित अंशबन्डा मालपोत कार्यालयबाट दाखिल खारेज गर्नुपर्छ [मुलुकी देवानी संहिता, २०७४, भाग ३ परिच्छेद १०]।',
               citations: const <String>[
                 'मुलुकी देवानी संहिता, २०७४, भाग ३ परिच्छेद १० (अंशबन्डा)',
                 'नेपालको संविधान, २०७२, धारा १८ र २५',
               ],
               language: 'NP',
             )
-          : (
+          : buildResult(
               answer:
-                  'Under the Muluki Dewani Samhita 2074 (Part 3, Chapters 10–11 on Partition and Succession), spouses, parents, sons, and daughters are equal coparceners entitled to equal shares in ancestral property regardless of marital status. Partition deeds must be executed in writing and registered with the Land Revenue Office (Malpot) to transfer title.',
+                  'Muluki Dewani Samhita 2074 (Part 3, Ch. 10–11 — Partition):\n'
+                  '01. **Equal Coparceners**: Spouses, parents, sons, and daughters share ancestral property equally [Muluki Dewani Samhita 2074, Part 3 Ch. 10].\n'
+                  '02. **Non-Discrimination**: Daughters retain equal inheritance rights regardless of marital status [Constitution of Nepal 2072, Art. 18 & Art. 25].\n'
+                  '03. **Malpot Registration**: Partition deeds must be written and registered at the Land Revenue Office [Muluki Dewani Samhita 2074, Part 3 Ch. 10].',
               citations: const <String>[
                 'Muluki Dewani Samhita 2074, Part 3 Ch. 10 (Partition)',
                 'Constitution of Nepal 2072, Art. 18 & Art. 25',
@@ -1569,18 +1720,24 @@ class ChatHistoryService {
         q.contains('कम्पनी') ||
         q.contains('दर्ता')) {
       return isNp
-          ? (
+          ? buildResult(
               answer:
-                  'नेपालमा प्राइभेट लिमिटेड कम्पनी दर्ता गर्न कम्पनी ऐन, २०६३ (दफा ४–५) बमोजिम कम्पनी रजिष्ट्रारको कार्यालय (OCR) को अनलाइन पोर्टलमार्फत नाम स्वीकृति लिनुपर्दछ। त्यसपछि प्रबन्धपत्र (MOA), नियमावली (AOA), संस्थापकको नागरिकता तथा शुल्क बुझाई दर्ता प्रमाणपत्र प्राप्त भएपछि आन्तरिक राजस्व कार्यालयबाट स्थायी लेखा नम्बर (PAN/VAT) र स्थानीय तहमा व्यवसाय दर्ता गर्नुपर्दछ।',
+                  'कम्पनी ऐन, २०६३ (दफा ४–६) अन्तर्गत कम्पनी दर्ता प्रक्रिया:\n'
+                  '०१. **नाम स्वीकृति**: OCR अनलाइन पोर्टलमार्फत कम्पनीको नाम स्वीकृत गराउनुपर्छ [कम्पनी ऐन, २०६३, दफा ४–६]।\n'
+                  '०२. **कागजात पेश**: MOA, AOA, नागरिकता र शुल्क बुझाई दर्ता प्रमाणपत्र लिनुपर्छ [कम्पनी ऐन, २०६३, दफा ४–६]।\n'
+                  '०३. **कर र वडा दर्ता**: PAN/VAT तथा स्थानीय वडा व्यवसाय दर्ता अनिवार्य छ [औद्योगिक व्यवसाय ऐन, २०७६]।',
               citations: const <String>[
                 'कम्पनी ऐन, २०६३, दफा ४–६',
                 'औद्योगिक व्यवसाय ऐन, २०७६',
               ],
               language: 'NP',
             )
-          : (
+          : buildResult(
               answer:
-                  'To register a private company in Kathmandu under the Companies Act 2063 (Sections 4–6), reserve the company name on the Office of the Company Registrar (OCR) portal, file the Memorandum of Association (MOA), Articles of Association (AOA), shareholder citizenship copies, and registration fees, then obtain PAN/VAT registration from the Inland Revenue Department and ward-level municipal business registration.',
+                  'Companies Act 2063 (Sections 4–6) registration steps in Kathmandu:\n'
+                  '01. **Name Reservation**: Reserve the company name on the Office of the Company Registrar (OCR) portal [Companies Act 2063, Sections 4–6].\n'
+                  '02. **Incorporation Filing**: Submit MOA, AOA, shareholder citizenship IDs, and fees [Companies Act 2063, Sections 4–6].\n'
+                  '03. **PAN/VAT & Ward**: Register for PAN/VAT at Inland Revenue and ward-level municipal licensing [Industrial Enterprises Act 2076].',
               citations: const <String>[
                 'Companies Act 2063, Sections 4–6',
                 'Industrial Enterprises Act 2076',
@@ -1599,18 +1756,24 @@ class ChatHistoryService {
         q.contains('मौलिक हक') ||
         q.contains('नागरिकता')) {
       return isNp
-          ? (
+          ? buildResult(
               answer:
-                  'नेपालको संविधान, २०७२ को भाग २ (धारा १०–१५) ले नागरिकताको हक र भाग ३ (धारा १६–४६) ले मौलिक हकहरू सुनिश्चित गरेको छ। धारा १८ ले समानताको हक, धारा २० ले न्याय तथा स्वच्छ सुनुवाइको हक र धारा २८ ले गोपनीयताको हक प्रत्याभूत गर्दछ भने मौलिक हक हनन भएमा धारा ४६ र १३३ बमोजिम सर्वोच्च अदालतमा संवैधानिक उपचार खोज्न सकिन्छ।',
+                  'नेपालको संविधान, २०७२ (नागरिकता र मौलिक हक):\n'
+                  '०१. **नागरिकता हक (भाग २)**: धारा १०–१५ ले नागरिकताको अधिकार सुनिश्चित गर्दछ [नेपालको संविधान, २०७२, धारा १०–१५]।\n'
+                  '०२. **समानता र न्याय (भाग ३)**: धारा १८ (समानता), २० (न्याय) र २८ (गोपनीयता) सुरक्षित छन् [नेपालको संविधान, २०७२, धारा १८ र २८]।\n'
+                  '०३. **संवैधानिक उपचार**: हक हननमा धारा ४६ र १३३ बमोजिम सर्वोच्च अदालतमा रिट लाग्दछ [नेपालको संविधान, २०७२, धारा १८ र २८]।',
               citations: const <String>[
                 'नेपालको संविधान, २०७२, धारा १०–१५',
                 'नेपालको संविधान, २०७२, धारा १८ र २८',
               ],
               language: 'NP',
             )
-          : (
+          : buildResult(
               answer:
-                  'The Constitution of Nepal 2072 guarantees citizenship rights under Part 2 (Articles 10–15) and fundamental rights under Part 3 (Articles 16–46), including equality before law (Art. 18), fair justice and legal aid (Art. 20), and privacy (Art. 28), enforceable via constitutional petitions before the Supreme Court or High Courts (Art. 46, 133, 144).',
+                  'Constitution of Nepal 2072 (Citizenship & Fundamental Rights):\n'
+                  '01. **Citizenship (Part 2)**: Articles 10–15 protect every Nepali citizen\'s right to citizenship [Constitution of Nepal 2072, Art. 10–15].\n'
+                  '02. **Fundamental Rights (Part 3)**: Guarantees equality (Art. 18), fair justice (Art. 20), and privacy (Art. 28) [Constitution of Nepal 2072, Art. 18 & Art. 28].\n'
+                  '03. **Writ Remedies**: Enforce violated rights via petitions to the Supreme or High Courts (Art. 46, 133, 144) [Constitution of Nepal 2072, Art. 18 & Art. 28].',
               citations: const <String>[
                 'Constitution of Nepal 2072, Art. 10–15',
                 'Constitution of Nepal 2072, Art. 18 & Art. 28',
@@ -1627,18 +1790,24 @@ class ChatHistoryService {
         q.contains('धरौटी') ||
         q.contains('साइबर')) {
       return isNp
-          ? (
+          ? buildResult(
               answer:
-                  'विद्युतीय कारोबार ऐन, २०६३ (दफा ४७) तथा मुलुकी फौजदारी कार्यविधि संहिता, २०७४ अनुसार अनलाइन मानहानी वा साइबर अपराधसम्बन्धी मुद्दा काठमाडौं जिल्ला अदालत वा अधिकारप्राप्त अदालतमा दायर हुन्छन्। धरौटी (Bail) सम्बन्धी निर्णय दफा ६७–६८ बमोजिम कसुरको गम्भीरता, प्रमाण नष्ट हुने जोखिम र अभियुक्तको पृष्ठभूमि हेरी तारेख वा धरौटमा रिहा गर्ने आदेश गरिन्छ।',
+                  'विद्युतीय कारोबार ऐन, २०६३ र मुलुकी फौजदारी कार्यविधि संहिता, २०७४:\n'
+                  '०१. **अधिकारक्षेत्र**: अनलाइन मानहानी वा साइबर कसुर मुद्दा अधिकारप्राप्त अदालतमा दायर हुन्छ [विद्युतीय कारोबार ऐन, २०६३, दफा ४७]।\n'
+                  '०२. **धरौटी मूल्याङ्कन**: कसुरको गम्भीरता, प्रमाण र फरार जोखिम हेरी धरौटी वा तारेख तय गरिन्छ [मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८]।\n'
+                  '०३. **कार्यविधि म्याद**: थुनछेक वा धरौटी आदेशउपर प्रचलित म्यादभित्र माथिल्लो अदालतमा समीक्षा हुन्छ [मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८]।',
               citations: const <String>[
                 'विद्युतीय कारोबार ऐन, २०६३, दफा ४७',
                 'मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८',
               ],
               language: 'NP',
             )
-          : (
+          : buildResult(
               answer:
-                  'Cyber offences in Nepal are primarily prosecuted under the Electronic Transactions Act 2063 (Section 47) alongside the Muluki Apradh Samhita 2074. Bail applications are evaluated under Sections 67–68 of the Muluki Criminal Procedure Code 2074 based on statutory sentence severity, prima facie evidence, and flight or tampering risk.',
+                  'Electronic Transactions Act 2063 & Muluki Criminal Procedure Code 2074:\n'
+                  '01. **Cyber Offence Forum**: Online defamation and cyber charges are tried by Kathmandu District or designated courts [Electronic Transactions Act 2063, Sec. 47].\n'
+                  '02. **Bail Assessment**: Courts weigh sentence severity, prima facie evidence, and flight/tampering risk [Muluki Criminal Procedure Code 2074, Sec. 67–68].\n'
+                  '03. **Procedural Review**: Detention and bail orders remain reviewable within statutory criminal procedure deadlines [Muluki Criminal Procedure Code 2074, Sec. 67–68].',
               citations: const <String>[
                 'Electronic Transactions Act 2063, Sec. 47',
                 'Muluki Criminal Procedure Code 2074, Sec. 67–68',
@@ -1648,9 +1817,12 @@ class ChatHistoryService {
     }
 
     return isNp
-        ? (
+        ? buildResult(
             answer:
-                'तपाईंको जिज्ञासा ("$query") नेपालको संविधान २०७२, मुलुकी देवानी संहिता २०७४ तथा मुलुकी अपराध संहिता २०७४ का सान्दर्भिक प्रावधानहरूअनुसार समीक्षा गरिएको छ। विषयवस्तुअनुसार लिखित सम्झौता, प्रमाण कागजात र अधिकारप्राप्त निकाय वा जिल्ला अदालतमा हदम्यादभित्र निवेदन दिनु आवश्यक हुन्छ। थप स्पष्टताका लागि सम्बन्धित ऐन वा दफा उल्लेख गर्नुहोस्।',
+                'तपाईंको जिज्ञासा ("$query") सम्बन्धित नेपाल कानून समीक्षा:\n'
+                '०१. **मूल संहिता**: संविधान २०७२, मुलुकी देवानी संहिता २०७४ र अपराध संहिता २०७४ लागू हुन्छन् [नेपालको संविधान, २०७२]।\n'
+                '०२. **प्रमाण र हदम्याद**: लिखित सम्झौता, परिचय र हदम्याद समयमै यकिन गर्नुहोस् [मुलुकी देवानी संहिता, २०७४]।\n'
+                '०३. **सक्षम निकाय**: स्थानीय न्यायिक समिति वा जिल्ला अदालतमा निवेदन दिनुहोस् [मुलुकी अपराध संहिता, २०७४]।',
             citations: const <String>[
               'नेपालको संविधान, २०७२',
               'मुलुकी देवानी संहिता, २०७४',
@@ -1658,9 +1830,12 @@ class ChatHistoryService {
             ],
             language: 'NP',
           )
-        : (
+        : buildResult(
             answer:
-                'Your inquiry ("$query") has been reviewed against Nepalese statutory frameworks including the Constitution of Nepal 2072, Muluki Dewani Samhita 2074, and Muluki Apradh Samhita 2074. Ensure supporting written agreements, identity records, and statutory limitation periods are verified before filing with the competent authority or District Court.',
+                'Statutory review for "$query" under Nepalese law:\n'
+                '01. **Governing Codes**: Constitution of Nepal 2072, Muluki Dewani Samhita 2074, and Apradh Samhita 2074 [Constitution of Nepal 2072].\n'
+                '02. **Records & Limits**: Verify written contracts, IDs, and statutory limitation periods before filing [Muluki Dewani Samhita 2074].\n'
+                '03. **Competent Forum**: Approach the municipal Judicial Committee or District Court [Muluki Apradh Samhita 2074].',
             citations: const <String>[
               'Constitution of Nepal 2072',
               'Muluki Dewani Samhita 2074',

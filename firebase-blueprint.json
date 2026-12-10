@@ -59,7 +59,7 @@
         },
         "content": {
           "type": "string",
-          "description": "Message text body."
+          "description": "Message text body. For US-25 assistant responses, canonical numbered statutory takeaways (01., 02., 03. / ०१., ०२., ०३.) are serialized inside content so Firestore preserves structured takeaways within the 9-field ChatMessage contract."
         },
         "citations": {
           "type": "array",

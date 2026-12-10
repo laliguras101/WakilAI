@@ -12,7 +12,7 @@ from typing import Any, AsyncIterator, Literal, Mapping, Optional, Sequence
 
 from app.config import Settings, get_settings
 from app.ingestion.pipeline import IngestionPipeline
-from app.llm.prompts import build_rag_messages
+from app.llm.prompts import build_rag_messages, extract_statutory_takeaways
 from app.llm.providers import (
     LLMConfigurationError,
     LLMProviderError,
@@ -462,6 +462,7 @@ class WakilRAGPipeline:
         )
         completion = await self.llm_router.complete(ctx.messages, llm=req.llm)
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        takeaways = extract_statutory_takeaways(completion.content, ctx.citations)
         return ChatResponse(
             answer=completion.content,
             language=ctx.resolved_language,
@@ -471,6 +472,7 @@ class WakilRAGPipeline:
             used_web_search=ctx.used_web_search,
             citations=ctx.citations,
             web_results=ctx.web_results,
+            takeaways=takeaways,
             usage=completion.usage,
             latency_ms=latency_ms,
         )
@@ -540,16 +542,19 @@ class WakilRAGPipeline:
             return
 
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        full_answer = "".join(answer_parts)
+        takeaways = extract_statutory_takeaways(full_answer, ctx.citations)
         yield {
             "event": "done",
             "data": json.dumps(
                 {
-                    "answer": "".join(answer_parts),
+                    "answer": full_answer,
                     "language": ctx.resolved_language,
                     "provider": actual_provider,
                     "model": actual_model,
                     "used_rag": ctx.used_rag,
                     "used_web_search": ctx.used_web_search,
+                    "takeaways": [t.model_dump(mode="json") for t in takeaways],
                     "usage": last_usage,
                     "latency_ms": latency_ms,
                 },
