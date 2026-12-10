@@ -47,7 +47,10 @@ class ResilientSecureStorage implements SecureKeyValueStore {
       : _storage = storage ??
             const FlutterSecureStorage(
               aOptions: AndroidOptions(storageNamespace: 'wakil_ai_session'),
-            );
+            ),
+        _usingMemoryFallback = storage == null &&
+            !kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.linux;
 
   /// Whether storage fell back to in-memory persistence due to missing
   /// platform channels or platform storage failure.
