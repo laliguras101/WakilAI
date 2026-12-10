@@ -71,29 +71,10 @@ class FloatingPromptBar extends StatefulWidget {
 }
 
 class _FloatingPromptBarState extends State<FloatingPromptBar> {
-  static const List<({String label, String transcript})> _dictationSamplesEn = [
-    (
-      label: 'English',
-      transcript: 'Explain residential tenant security deposit rights in Nepal',
-    ),
-    (label: 'नेपाली', transcript: 'घरबहाल धरौटी फिर्ता कानून के छ?'),
-    (label: 'Nepglish', transcript: 'Gharbahal dafa 391 ke ho?'),
-  ];
-
-  static const List<({String label, String transcript})> _dictationSamplesNp = [
-    (
-      label: 'नेपाली',
-      transcript: 'घरबहाल धरौटी फिर्ता कानून के छ?',
-    ),
-    (
-      label: 'अंग्रेजी',
-      transcript: 'Explain residential tenant security deposit rights in Nepal',
-    ),
-    (
-      label: 'नेपग्लिस',
-      transcript: 'Gharbahal dafa 391 ke ho?',
-    ),
-  ];
+  String get _defaultDictationFallbackTranscript => _tr(
+    'Explain residential tenant security deposit rights in Nepal',
+    'घरबहाल धरौटी फिर्ता कानून के छ?',
+  );
 
   static const List<({String label, String transcript})> _liveVoicePresetsEn = [
     (
@@ -135,9 +116,6 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
       'NP';
 
   String _tr(String en, String np) => _isNepali ? np : en;
-
-  List<({String label, String transcript})> get _dictationSamples =>
-      _isNepali ? _dictationSamplesNp : _dictationSamplesEn;
 
   List<({String label, String transcript})> get _liveVoicePresets =>
       _isNepali ? _liveVoicePresetsNp : _liveVoicePresetsEn;
@@ -416,7 +394,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     }
     final transcript = (spoken != null && spoken.trim().isNotEmpty)
         ? spoken.trim()
-        : _dictationSamples.first.transcript;
+        : _defaultDictationFallbackTranscript;
     await _insertDictationPhrase(transcript);
   }
 
@@ -946,8 +924,8 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     final statusSubcopy =
         dictationSnapshot?.statusMessage ??
         _tr(
-          'Tap Transcribe or select a quick phrase',
-          'बोलेको पाठ लेख्न वा द्रुत वाक्य छान्न थिच्नुहोस्',
+          'Tap Transcribe to insert voice text',
+          'आवाज पाठ लेख्न Transcribe थिच्नुहोस्',
         );
 
     return Container(
@@ -1145,36 +1123,6 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                   ),
                 ),
               ),
-              for (int i = 0; i < _dictationSamples.length; i++)
-                Material(
-                  color: AppColors.surfaceLow,
-                  borderRadius: BorderRadius.circular(9999),
-                  child: InkWell(
-                    key: Key('us17_dictation_sample_$i'),
-                    borderRadius: BorderRadius.circular(9999),
-                    onTap: () => unawaited(
-                      _insertDictationPhrase(_dictationSamples[i].transcript),
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(9999),
-                        border: Border.all(color: AppColors.surfaceHighest),
-                      ),
-                      child: Text(
-                        _dictationSamples[i].label,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
             ],
           ),
         ],

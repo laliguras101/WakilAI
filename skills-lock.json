@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "skills": {
+    "openfilm": {
+      "source": "openfilm/openfilm",
+      "commit": "c78f6b00a8d39e6cf8ae91fae832d6853c1e23af",
+      "sourceType": "github",
+      "skillPath": "skills/openfilm/SKILL.md",
+      "computedHash": "11849765a5732cb67fa73f1ae58380102d96b84a265c1d4f65a411d5d45a84ff"
+    }
+  }
+}

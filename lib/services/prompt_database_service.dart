@@ -282,6 +282,54 @@ class PromptDatabaseService {
     }
   }
 
+  /// Updates user feedback (`'up'`, `'down'`, or `null`) on [messageId] and
+  /// mirrors `flagged` (`feedback == 'down'`) to Firestore when live.
+  Future<void> updateMessageFeedback(
+    String chatId,
+    String messageId,
+    String? feedback, {
+    String? userId,
+  }) async {
+    final uid = _resolveUserId(userId);
+    final normalizedFeedback =
+        (feedback == 'up' || feedback == 'down') ? feedback : null;
+    final flagged = normalizedFeedback == 'down';
+
+    final messages = List<PromptMessageRecord>.from(
+      await _readLocalMessages(uid, chatId),
+    );
+    for (var i = 0; i < messages.length; i++) {
+      if (messages[i].id == messageId) {
+        messages[i] = messages[i].copyWith(
+          flagged: flagged,
+          feedback: normalizedFeedback,
+          clearFeedback: normalizedFeedback == null,
+        );
+        break;
+      }
+    }
+    await _writeLocalMessages(uid, chatId, messages);
+
+    final firestore = _safeFirestore();
+    if (firestore != null && chatId.isNotEmpty && messageId.isNotEmpty) {
+      try {
+        await firestore
+            .collection('users')
+            .doc(uid)
+            .collection('chats')
+            .doc(chatId)
+            .collection('messages')
+            .doc(messageId)
+            .update(<String, dynamic>{'flagged': flagged})
+            .timeout(firestoreTimeout);
+      } catch (error) {
+        debugPrint(
+          'Wakil PromptDatabaseService Firestore updateMessageFeedback fallback: $error',
+        );
+      }
+    }
+  }
+
   /// Persists a [PromptMessageRecord] locally and mirrors it to Firestore
   /// `/users/{userId}/chats/{chatId}/messages/{messageId}` when live.
   Future<void> insertMessage(PromptMessageRecord message) async {
