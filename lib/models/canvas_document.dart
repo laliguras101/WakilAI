@@ -250,3 +250,54 @@ int _parseInt(dynamic value) {
   if (value is String) return int.tryParse(value.trim()) ?? 0;
   return 0;
 }
+
+/// Deterministic formatter and appender for inserting verified statutory
+/// quotes into an active [DraftingCanvasDocument] (`US-34`).
+class CanvasCitationFormatter {
+  CanvasCitationFormatter._();
+
+  /// Formats a [statute] quote block for the chosen [languageTab].
+  static String formatQuoteBlock(
+    StatuteReference statute, {
+    StatuteLanguageTab languageTab = StatuteLanguageTab.english,
+  }) {
+    final verbatim = statute.textForTab(languageTab).trim();
+    final header = statute.kind == CitationKind.nkpPrecedent
+        ? '[${statute.citationLabel} — ${statute.provenanceSource}]'
+        : '[${statute.citationLabel} | ${statute.actNo} | ${statute.chapter}]';
+    return '$header\n"$verbatim"';
+  }
+
+  /// Appends a formatted statutory citation quote to [document.disputeText].
+  ///
+  /// Returns `(document, inserted)` where `inserted` is `false` if the exact
+  /// quote block is already present in the document.
+  static ({DraftingCanvasDocument document, bool inserted}) appendCitationQuote(
+    DraftingCanvasDocument document,
+    StatuteReference statute, {
+    StatuteLanguageTab languageTab = StatuteLanguageTab.english,
+    DateTime? now,
+  }) {
+    final quoteBlock = formatQuoteBlock(statute, languageTab: languageTab);
+    final existing = document.disputeText.trim();
+    if (existing.contains(quoteBlock)) {
+      return (document: document, inserted: false);
+    }
+
+    final nextDispute =
+        existing.isEmpty ? quoteBlock : '$existing\n\n$quoteBlock';
+    final nextBadge =
+        statute.isVerified && !document.statuteBadge.contains(statute.citationLabel)
+            ? statute.citationLabel
+            : document.statuteBadge;
+
+    return (
+      document: document.copyWith(
+        disputeText: nextDispute,
+        statuteBadge: nextBadge,
+        updatedAt: (now ?? DateTime.now()).toUtc(),
+      ),
+      inserted: true,
+    );
+  }
+}
