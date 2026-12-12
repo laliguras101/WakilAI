@@ -2,6 +2,9 @@ import 'package:flutter/foundation.dart';
 
 import 'statutory_takeaway.dart';
 
+export 'canvas_document.dart';
+export 'nepal_statute_catalog.dart';
+export 'statute_models.dart';
 export 'statutory_takeaway.dart';
 
 /// Input modality used to compose or submit a user prompt in `US-17`.
