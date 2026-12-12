@@ -326,3 +326,127 @@ String? _cleanOptional(Object? value) {
   final trimmed = value.toString().trim();
   return trimmed.isEmpty ? null : trimmed;
 }
+
+/// Parsed representation of an inline legal citation label (`US-29`, `US-30`).
+@immutable
+class ParsedCitation {
+  /// Raw label as rendered in the citation badge.
+  final String raw;
+
+  /// Detected citation category (`statute`, `nkpPrecedent`, or `directive`).
+  final CitationKind kind;
+
+  /// Extracted normalized ASCII act/source token for lookup matching.
+  final String actKey;
+
+  /// Extracted normalized ASCII section/article/decision number, if present.
+  final String? number;
+
+  /// Creates a [ParsedCitation].
+  const ParsedCitation({
+    required this.raw,
+    required this.kind,
+    required this.actKey,
+    this.number,
+  });
+}
+
+/// Normalizes inline Nepal law and NKP citation badges into structured lookup
+/// keys (`US-29`, `US-30`).
+class StatuteCitationParser {
+  StatuteCitationParser._();
+
+  static final RegExp _nkpDecisionRegex = RegExp(
+    r'(?:decision|dec\.?|निर्णय)\s*#?\s*([0-9\u0966-\u096F]+)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _sectionNumberRegex = RegExp(
+    r'(?:sec\.?|section|art\.?|article|dafa|dhara|दफा|धारा)\s*([0-9\u0966-\u096F]+)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _yearRegex = RegExp(r'(20[0-9]{2}|[\u0966-\u096F]{4})');
+
+  /// Converts Devanagari numerals (`०`–`९`) to ASCII digits (`0`–`9`).
+  static String normalizeDigits(String input) {
+    if (input.isEmpty) return input;
+    const devanagariZero = 0x0966;
+    const asciiZero = 0x0030;
+    final buffer = StringBuffer();
+    for (final unit in input.codeUnits) {
+      if (unit >= devanagariZero && unit <= devanagariZero + 9) {
+        buffer.writeCharCode(asciiZero + (unit - devanagariZero));
+      } else {
+        buffer.writeCharCode(unit);
+      }
+    }
+    return buffer.toString();
+  }
+
+  /// Normalizes a citation label into a lowercase alphanumeric lookup key.
+  static String normalizeKey(String raw) {
+    final ascii = normalizeDigits(raw.trim().toLowerCase());
+    return ascii.replaceAll(RegExp(r'[\[\](),.#]+'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  /// Returns `true` when [raw] refers to a Supreme Court NKP precedent ruling.
+  static bool isNkpCitation(String raw) {
+    final lower = raw.toLowerCase();
+    return lower.contains('nkp') ||
+        lower.contains('nepal kanoon patrika') ||
+        raw.contains('नेकाप');
+  }
+
+  /// Parses [rawCitation] into a [ParsedCitation] for catalog and API lookup.
+  static ParsedCitation parse(String rawCitation) {
+    final clean = rawCitation.trim().replaceAll(RegExp(r'^\[|\]$'), '').trim();
+    final normalized = normalizeDigits(clean);
+    final lower = normalized.toLowerCase();
+
+    if (isNkpCitation(clean)) {
+      final decMatch = _nkpDecisionRegex.firstMatch(normalized);
+      final number = decMatch?.group(1);
+      final yearMatch = _yearRegex.firstMatch(normalized);
+      final year = yearMatch?.group(1) ?? '';
+      return ParsedCitation(
+        raw: clean,
+        kind: CitationKind.nkpPrecedent,
+        actKey: year.isNotEmpty ? 'nkp $year' : 'nkp',
+        number: number,
+      );
+    }
+
+    final secMatch = _sectionNumberRegex.firstMatch(normalized);
+    final number = secMatch?.group(1);
+
+    String actKey;
+    if (lower.contains('dewani') || lower.contains('civil code') || clean.contains('देवानी')) {
+      actKey = 'muluki civil code 2074';
+    } else if (lower.contains('faujdari') || lower.contains('penal') || lower.contains('criminal') || clean.contains('फौजदारी')) {
+      actKey = 'muluki penal code 2074';
+    } else if (lower.contains('constitution') || lower.contains('samvidhan') || clean.contains('संविधान')) {
+      actKey = 'constitution of nepal 2072';
+    } else if (lower.contains('labour') || lower.contains('labor') || clean.contains('श्रम')) {
+      actKey = 'labour act 2074';
+    } else if (lower.contains('companies') || lower.contains('company') || clean.contains('कम्पनी')) {
+      actKey = 'companies act 2063';
+    } else if (lower.contains('directive') || lower.contains('regulation') || clean.contains('निर्देशिका')) {
+      return ParsedCitation(
+        raw: clean,
+        kind: CitationKind.directive,
+        actKey: normalizeKey(clean),
+        number: number,
+      );
+    } else {
+      actKey = normalizeKey(clean);
+    }
+
+    return ParsedCitation(
+      raw: clean,
+      kind: CitationKind.statute,
+      actKey: actKey,
+      number: number,
+    );
+  }
+}
