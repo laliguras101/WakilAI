@@ -15,6 +15,7 @@ from app.api.routes_ingest import router as ingest_router
 from app.api.routes_models import router as models_router
 from app.api.routes_openai import router as openai_router
 from app.api.routes_rag import router as rag_router
+from app.api.routes_statutes import router as statutes_router
 from app.config import Settings, get_settings
 from app.firebase_auth import verify_firebase_if_required
 from app.pipeline import WakilRAGPipeline
@@ -24,6 +25,7 @@ OPENAPI_TAGS = [
     {"name": "Health", "description": "Service metadata, subsystem readiness, and OpenAPI entry points."},
     {"name": "Ingestion & Corpus", "description": "Upload, extract, chunk, bootstrap, and manage legal documents."},
     {"name": "Search & RAG", "description": "Hybrid Qdrant + BM25 + Nepglish retrieval and live legal web search."},
+    {"name": "Statutes & Canvas", "description": "Verified statute provenance lookup and Drafting Canvas citation insertion."},
     {"name": "Legal Chat", "description": "Grounded Nepalese legal Q&A and Server-Sent Events streaming."},
     {"name": "Models", "description": "Live KiloAI, Gemini, and OpenAI-compatible model catalog and testing."},
     {"name": "OpenAI Compatible", "description": "Drop-in `/v1/models` and `/v1/chat/completions` gateway with RAG."},
@@ -96,6 +98,7 @@ def create_app(
     fastapi_app.include_router(dictation_router, dependencies=auth_deps)
     fastapi_app.include_router(models_router, dependencies=auth_deps)
     fastapi_app.include_router(openai_router, dependencies=auth_deps)
+    fastapi_app.include_router(statutes_router, dependencies=auth_deps)
 
     return fastapi_app
 
