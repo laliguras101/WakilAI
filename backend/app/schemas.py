@@ -442,6 +442,110 @@ class StatutoryTakeaway(BaseModel):
         return self
 
 
+class CitationChipMeta(BaseModel):
+    """Structured inline citation badge metadata extracted for tappable grounding chips (`US-29`)."""
+
+    chip_id: str = Field(..., min_length=1, description="Deterministic identifier for the citation chip.")
+    label: str = Field(..., min_length=1, description="Canonical citation label.")
+    display_badge: str = Field(
+        default="",
+        description="Compact display badge text rendered inside UI citation pills.",
+    )
+    source_type: Literal["statute", "nkp_precedent", "regulation", "web"] = Field(
+        ...,
+        description="Legal source classification (`statute`, `nkp_precedent`, `regulation`, `web`).",
+    )
+    act_name: str = Field(default="", description="Normalized act, precedent, regulation, or web source title.")
+    section_num: Optional[str] = Field(
+        default=None,
+        description="Normalized ASCII section, article, or rule number if applicable.",
+    )
+    decision_number: Optional[str] = Field(
+        default=None,
+        description="Supreme Court NKP decision number (e.g., `10245`) if applicable.",
+    )
+    chunk_id: Optional[str] = Field(default=None, description="Linked retrieved chunk UUID if grounded in RAG.")
+    doc_id: Optional[str] = Field(default=None, description="Linked parent corpus document ID if grounded in RAG.")
+    snippet: Optional[str] = Field(
+        default=None,
+        description="Bounded verbatim excerpt from the matched statutory chunk or web result.",
+    )
+    retrieval_sources: list[str] = Field(
+        default_factory=list,
+        description="Retrieval signals or web providers that surfaced this source (e.g., `dense`, `bm25`, `tavily`).",
+    )
+    score: Optional[float] = Field(default=None, description="Relevance score from retrieval or web search.")
+    url: Optional[str] = Field(default=None, description="Authoritative source URL if available.")
+    language: str = Field(default="EN", description="Source or response language (`EN`, `NP`, `NE`, `BILINGUAL`).")
+
+    @field_validator("chip_id", "label", mode="before")
+    @classmethod
+    def _strip_required_chip_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("display_badge", "act_name", mode="before")
+    @classmethod
+    def _strip_string_default(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value.strip()
+        return str(value).strip()
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def _normalize_chip_language(cls, value: Any) -> str:
+        if value is None:
+            return "EN"
+        if isinstance(value, str):
+            return value.strip() or "EN"
+        return str(value).strip() or "EN"
+
+    @field_validator("chunk_id", "doc_id", "snippet", "url", mode="before")
+    @classmethod
+    def _normalize_optional_chip_text(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("section_num", "decision_number", mode="before")
+    @classmethod
+    def _normalize_ascii_identifier(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+        if isinstance(value, str):
+            stripped = value.strip().translate(_DEVANAGARI_DIGITS_MAP)
+            return stripped or None
+        return value
+
+    @field_validator("retrieval_sources", mode="before")
+    @classmethod
+    def _normalize_retrieval_sources(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, (list, tuple, set)):
+            seen: list[str] = []
+            for item in value:
+                cleaned = str(item).strip()
+                if cleaned and cleaned not in seen:
+                    seen.append(cleaned)
+            return seen
+        return value
+
+    @model_validator(mode="after")
+    def _sync_display_badge(self) -> CitationChipMeta:
+        if not self.display_badge:
+            self.display_badge = self.label
+        return self
+
+
 class ChatResponse(BaseModel):
     """Structured WakilAI legal RAG chat response with grounded statutory and web citations."""
 
@@ -462,6 +566,10 @@ class ChatResponse(BaseModel):
     takeaways: list[StatutoryTakeaway] = Field(
         default_factory=list,
         description="Numbered statutory takeaways extracted from the grounded answer.",
+    )
+    citation_chips: list[CitationChipMeta] = Field(
+        default_factory=list,
+        description="Tappable inline citation badge metadata extracted from the answer and retrieved sources (`US-29`).",
     )
     usage: dict[str, Any] = Field(
         default_factory=dict,
