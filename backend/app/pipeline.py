@@ -12,7 +12,12 @@ from typing import Any, AsyncIterator, Literal, Mapping, Optional, Sequence
 
 from app.config import Settings, get_settings
 from app.ingestion.pipeline import IngestionPipeline
-from app.llm.prompts import build_rag_messages, extract_statutory_takeaways
+from app.llm.prompts import (
+    build_context_citation_chips,
+    build_rag_messages,
+    extract_grounding_citation_chips,
+    extract_statutory_takeaways,
+)
 from app.llm.providers import (
     LLMConfigurationError,
     LLMProviderError,
@@ -509,6 +514,12 @@ class WakilRAGPipeline:
         completion = await self.llm_router.complete(ctx.messages, llm=req.llm)
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
         takeaways = extract_statutory_takeaways(completion.content, ctx.citations)
+        citation_chips = extract_grounding_citation_chips(
+            completion.content,
+            chunks=ctx.citations,
+            web_results=ctx.web_results,
+            language=ctx.resolved_language,
+        )
         return ChatResponse(
             answer=completion.content,
             language=ctx.resolved_language,
@@ -519,6 +530,7 @@ class WakilRAGPipeline:
             citations=ctx.citations,
             web_results=ctx.web_results,
             takeaways=takeaways,
+            citation_chips=citation_chips,
             usage=completion.usage,
             latency_ms=latency_ms,
         )
@@ -541,6 +553,11 @@ class WakilRAGPipeline:
         # Validate credentials before emitting `meta` so missing key errors fail cleanly with HTTP status.
         self.llm_router._validate_route_credentials(route)
 
+        meta_citation_chips = build_context_citation_chips(
+            chunks=ctx.citations,
+            web_results=ctx.web_results,
+            language=ctx.resolved_language,
+        )
         yield {
             "event": "meta",
             "data": json.dumps(
@@ -552,6 +569,7 @@ class WakilRAGPipeline:
                     "used_web_search": ctx.used_web_search,
                     "citations": [c.model_dump(mode="json") for c in ctx.citations],
                     "web_results": [w.model_dump(mode="json") for w in ctx.web_results],
+                    "citation_chips": [c.model_dump(mode="json") for c in meta_citation_chips],
                 },
                 ensure_ascii=False,
             ),
@@ -590,6 +608,12 @@ class WakilRAGPipeline:
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
         full_answer = "".join(answer_parts)
         takeaways = extract_statutory_takeaways(full_answer, ctx.citations)
+        citation_chips = extract_grounding_citation_chips(
+            full_answer,
+            chunks=ctx.citations,
+            web_results=ctx.web_results,
+            language=ctx.resolved_language,
+        )
         yield {
             "event": "done",
             "data": json.dumps(
@@ -601,6 +625,7 @@ class WakilRAGPipeline:
                     "used_rag": ctx.used_rag,
                     "used_web_search": ctx.used_web_search,
                     "takeaways": [t.model_dump(mode="json") for t in takeaways],
+                    "citation_chips": [c.model_dump(mode="json") for c in citation_chips],
                     "usage": last_usage,
                     "latency_ms": latency_ms,
                 },
