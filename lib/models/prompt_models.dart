@@ -1,7 +1,15 @@
 import 'package:flutter/foundation.dart';
 
+import 'statute_citation.dart';
 import 'statutory_takeaway.dart';
 
+export 'statute_citation.dart'
+    show
+        StatuteCitationDetail,
+        SupremeCourtPrecedentNote,
+        normalizeCitationDigits,
+        normalizeCitationSection,
+        parseStatuteCitationDetails;
 export 'statutory_takeaway.dart';
 
 /// Input modality used to compose or submit a user prompt in `US-17`.
@@ -222,8 +230,7 @@ class PromptScriptDetector {
     return DetectedInputScript.english;
   }
 
-  static const Map<String, String> _nepglishToStatutoryTerm =
-      <String, String>{
+  static const Map<String, String> _nepglishToStatutoryTerm = <String, String>{
         'gharbeti': 'landlord',
         'gharbheti': 'landlord',
         'gharbahal': 'house rent tenancy',
@@ -328,7 +335,8 @@ List<String> _parseCitations(dynamic raw) {
         citations.add(trimmed);
       }
     } else if (item is Map) {
-      final label = (item['citation_label'] ??
+      final label =
+          (item['citation_label'] ??
               item['citationLabel'] ??
               item['label'] ??
               '')
@@ -339,8 +347,9 @@ List<String> _parseCitations(dynamic raw) {
         continue;
       }
       final act = (item['act_name'] ?? item['actName'] ?? '').toString().trim();
-      final sec =
-          (item['section_num'] ?? item['sectionNum'] ?? '').toString().trim();
+      final sec = (item['section_num'] ?? item['sectionNum'] ?? '')
+          .toString()
+          .trim();
       if (act.isNotEmpty && sec.isNotEmpty) {
         citations.add('$act, Sec. $sec');
       } else if (act.isNotEmpty) {
@@ -416,10 +425,7 @@ class PromptChatSessionRecord {
 
   /// Serializes this session for local JSON persistence.
   Map<String, dynamic> toJson() {
-    return <String, dynamic>{
-      'id': id,
-      ...toFirestoreMap(),
-    };
+    return <String, dynamic>{'id': id, ...toFirestoreMap()};
   }
 
   /// Serializes this session matching the `ChatSession` schema in
@@ -512,6 +518,11 @@ class PromptMessageRecord {
   /// Bounded list of statutory citation labels referenced in the message.
   final List<String> citations;
 
+  /// Transient structured citation details (verbatim text + linked NKP
+  /// precedent notes, `US-32`) resolved from the backend payload. Kept out
+  /// of [toFirestoreMap] so the 9-field `ChatMessage` contract is unchanged.
+  final List<StatuteCitationDetail> citationDetails;
+
   /// Numbered statutory takeaways parsed from or attached to this message
   /// (`US-25`).
   final List<StatutoryTakeaway> takeaways;
@@ -546,6 +557,8 @@ class PromptMessageRecord {
     this.detectedScript = DetectedInputScript.english,
     List<String> citations = const <String>[],
     List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
     this.hasCanvasDoc = false,
     this.canvasDocId = '',
     this.flagged = false,
@@ -553,13 +566,13 @@ class PromptMessageRecord {
     this.isStreaming = false,
   })  : sender = _normalizeMessageSender(sender),
         citations = List<String>.unmodifiable(citations),
+       citationDetails = List<StatuteCitationDetail>.unmodifiable(
+         citationDetails,
+       ),
         takeaways = List<StatutoryTakeaway>.unmodifiable(
           takeaways ??
               (_normalizeMessageSender(sender) == 'ASSISTANT'
-                  ? StatutoryTakeawayParser.parse(
-                      content,
-                      citations: citations,
-                    )
+                 ? StatutoryTakeawayParser.parse(content, citations: citations)
                   : const <StatutoryTakeaway>[]),
         );
 
@@ -574,6 +587,7 @@ class PromptMessageRecord {
     DetectedInputScript? detectedScript,
     List<String>? citations,
     List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail>? citationDetails,
     bool? hasCanvasDoc,
     String? canvasDocId,
     bool? flagged,
@@ -585,7 +599,8 @@ class PromptMessageRecord {
     final nextSender = _normalizeMessageSender(sender ?? this.sender);
     final nextContent = content ?? this.content;
     final nextCitations = citations ?? this.citations;
-    final nextTakeaways = takeaways ??
+    final nextTakeaways =
+        takeaways ??
         ((content != null || citations != null)
             ? (nextSender == 'ASSISTANT'
                 ? StatutoryTakeawayParser.parse(
@@ -604,6 +619,7 @@ class PromptMessageRecord {
       detectedScript: detectedScript ?? this.detectedScript,
       citations: nextCitations,
       takeaways: nextTakeaways,
+      citationDetails: citationDetails ?? this.citationDetails,
       hasCanvasDoc: hasCanvasDoc ?? this.hasCanvasDoc,
       canvasDocId: canvasDocId ?? this.canvasDocId,
       flagged: flagged ?? this.flagged,
@@ -621,6 +637,10 @@ class PromptMessageRecord {
       ...toFirestoreMap(),
       if (takeaways.isNotEmpty)
         'takeaways': takeaways.map((item) => item.toJson()).toList(),
+      if (citationDetails.isNotEmpty)
+        'citationDetails': citationDetails
+            .map((item) => item.toJson())
+            .toList(),
     };
   }
 
@@ -675,6 +695,7 @@ class PromptMessageRecord {
       detectedScript: detectedScript,
       citations: citations,
       takeaways: resolvedTakeaways,
+      citationDetails: parseStatuteCitationDetails(json['citationDetails']),
       hasCanvasDoc: json['hasCanvasDoc'] as bool? ?? false,
       canvasDocId: json['canvasDocId'] as String? ?? '',
       flagged: json['flagged'] as bool? ?? false,
@@ -695,6 +716,7 @@ class PromptMessageRecord {
         other.modality == modality &&
         other.detectedScript == detectedScript &&
         listEquals(other.citations, citations) &&
+        listEquals(other.citationDetails, citationDetails) &&
         listEquals(other.takeaways, takeaways) &&
         other.hasCanvasDoc == hasCanvasDoc &&
         other.canvasDocId == canvasDocId &&
@@ -712,6 +734,7 @@ class PromptMessageRecord {
         modality,
         detectedScript,
         Object.hashAll(citations),
+    Object.hashAll(citationDetails),
         Object.hashAll(takeaways),
         hasCanvasDoc,
         canvasDocId,
@@ -732,6 +755,10 @@ class PromptRagReply {
 
   /// Statutory citations returned alongside [answer].
   final List<String> citations;
+
+  /// Structured citation details (verbatim text + linked NKP precedent
+  /// notes, `US-32`) parsed from the same backend `citations` payload.
+  final List<StatuteCitationDetail> citationDetails;
 
   /// Numbered statutory takeaways parsed from backend JSON or [answer].
   final List<StatutoryTakeaway> takeaways;
@@ -760,6 +787,8 @@ class PromptRagReply {
     String language = 'EN',
     List<String> citations = const <String>[],
     List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
     this.provider = 'wakil-local-fallback',
     this.model = 'nepal-statutes-v1',
     this.usedRag = false,
@@ -768,12 +797,12 @@ class PromptRagReply {
     this.latencyMs,
   })  : language = _normalizeBlueprintLanguage(language),
         citations = List<String>.unmodifiable(citations),
+       citationDetails = List<StatuteCitationDetail>.unmodifiable(
+         citationDetails,
+       ),
         takeaways = List<StatutoryTakeaway>.unmodifiable(
           takeaways ??
-              StatutoryTakeawayParser.parse(
-                answer,
-                citations: citations,
-              ),
+             StatutoryTakeawayParser.parse(answer, citations: citations),
         );
 
   /// Parses a FastAPI `ChatResponse` JSON payload into a [PromptRagReply],
@@ -794,6 +823,7 @@ class PromptRagReply {
       language: json['language'] as String? ?? 'EN',
       citations: citations,
       takeaways: resolvedTakeaways,
+      citationDetails: parseStatuteCitationDetails(json['citations']),
       provider: json['provider'] as String? ?? 'fastapi-rag',
       model: json['model'] as String? ?? '',
       usedRag: json['used_rag'] as bool? ?? false,
@@ -809,6 +839,7 @@ class PromptRagReply {
     String? language,
     List<String>? citations,
     List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail>? citationDetails,
     String? provider,
     String? model,
     bool? usedRag,
@@ -818,7 +849,8 @@ class PromptRagReply {
   }) {
     final nextAnswer = answer ?? this.answer;
     final nextCitations = citations ?? this.citations;
-    final nextTakeaways = takeaways ??
+    final nextTakeaways =
+        takeaways ??
         ((answer != null || citations != null)
             ? StatutoryTakeawayParser.parse(
                 nextAnswer,
@@ -830,6 +862,7 @@ class PromptRagReply {
       language: language ?? this.language,
       citations: nextCitations,
       takeaways: nextTakeaways,
+      citationDetails: citationDetails ?? this.citationDetails,
       provider: provider ?? this.provider,
       model: model ?? this.model,
       usedRag: usedRag ?? this.usedRag,
