@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../models/prompt_models.dart';
+import 'canvas_database_service.dart';
 import 'prompt_database_service.dart';
 
 /// Injectable transport hook for dispatching legal queries to FastAPI
@@ -666,6 +667,43 @@ class PromptBackendService extends ChangeNotifier {
       normalized,
       userId: _userId,
     );
+  }
+
+  /// Appends a verified [statute] quote to the user's active Drafting Canvas
+  /// document and links the originating [messageId] (`US-34`).
+  Future<({DraftingCanvasDocument document, bool inserted})>
+      insertCitationIntoCanvas({
+    required StatuteReference statute,
+    String? messageId,
+    StatuteLanguageTab languageTab = StatuteLanguageTab.english,
+    CanvasDatabaseService? canvasService,
+  }) async {
+    final service = canvasService ?? CanvasDatabaseService(defaultUserId: _userId);
+    final result = await service.insertCitationQuote(
+      statute,
+      languageTab: languageTab,
+      userId: _userId,
+    );
+    if (messageId != null && messageId.trim().isNotEmpty) {
+      final targetId = messageId.trim();
+      for (var i = 0; i < _messages.length; i++) {
+        if (_messages[i].id == targetId) {
+          _messages[i] = _messages[i].copyWith(
+            hasCanvasDoc: true,
+            canvasDocId: result.document.id,
+          );
+          _notifySafe();
+          break;
+        }
+      }
+      await _databaseService.linkMessageToCanvasDoc(
+        _chatId,
+        targetId,
+        result.document.id,
+        userId: _userId,
+      );
+    }
+    return result;
   }
 
   /// Submits a spoken [transcript] directly as a `live_voice` (`VOICE`) turn.
