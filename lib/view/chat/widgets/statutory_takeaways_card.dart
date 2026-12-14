@@ -9,7 +9,9 @@ final RegExp _inlineMarkdownRegex = RegExp(
 );
 
 final RegExp _trailingUnclosedBoldRegex = RegExp(
-  r'(?:^|(?<=[\s(\["' "'" r'‘“]))\*\*([^\s*].*)$',
+  r'(?:^|(?<=[\s(\["'
+  "'"
+  r'‘“]))\*\*([^\s*].*)$',
   dotAll: true,
 );
 
@@ -23,12 +25,9 @@ Widget buildFormattedLegalText(
   TextOverflow? overflow,
   TextAlign textAlign = TextAlign.start,
 }) {
-  final baseStyle = style ??
-      const TextStyle(
-        fontSize: 14,
-        height: 1.5,
-        color: AppColors.textPrimary,
-      );
+  final baseStyle =
+      style ??
+      const TextStyle(fontSize: 14, height: 1.5, color: AppColors.textPrimary);
   final spans = _parseInlineLegalSpans(text, baseStyle);
 
   if (spans.length == 1 && spans.first.style == null) {
@@ -116,12 +115,16 @@ class StatutoryTakeawaysSection extends StatelessWidget {
   /// Whether localized Nepali headings should be displayed.
   final bool isNepali;
 
+  /// Tapped citation label handler (`US-29`); renders chips inert when null.
+  final ValueChanged<String>? onCitationTap;
+
   /// Creates a [StatutoryTakeawaysSection].
   const StatutoryTakeawaysSection({
     super.key,
     required this.messageId,
     required this.takeaways,
     this.isNepali = false,
+    this.onCitationTap,
   });
 
   @override
@@ -131,8 +134,9 @@ class StatutoryTakeawaysSection extends StatelessWidget {
     }
 
     final countLabel = StatutoryTakeaway.formatCode(takeaways.length);
-    final sectionTitle =
-        isNepali ? 'मुख्य कानुनी बुँदाहरू' : 'KEY STATUTORY TAKEAWAYS';
+    final sectionTitle = isNepali
+        ? 'मुख्य कानुनी बुँदाहरू'
+        : 'KEY STATUTORY TAKEAWAYS';
 
     return Column(
       key: ValueKey<String>('statutory_takeaways_section_$messageId'),
@@ -188,6 +192,7 @@ class StatutoryTakeawaysSection extends StatelessWidget {
           _StatutoryTakeawayCard(
             messageId: messageId,
             takeaway: takeaways[i],
+            onCitationTap: onCitationTap,
           ),
           if (i < takeaways.length - 1) const SizedBox(height: 8),
         ],
@@ -199,10 +204,12 @@ class StatutoryTakeawaysSection extends StatelessWidget {
 class _StatutoryTakeawayCard extends StatelessWidget {
   final String messageId;
   final StatutoryTakeaway takeaway;
+  final ValueChanged<String>? onCitationTap;
 
   const _StatutoryTakeawayCard({
     required this.messageId,
     required this.takeaway,
+    this.onCitationTap,
   });
 
   @override
@@ -314,7 +321,12 @@ class _StatutoryTakeawayCard extends StatelessWidget {
                 ],
                 if (hasCitation) ...[
                   const SizedBox(height: 8),
-                  Container(
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onCitationTap == null
+                        ? null
+                        : () => onCitationTap!(citation),
+                    child: Container(
                     key: ValueKey<String>(
                       'statutory_takeaway_citation_${messageId}_${takeaway.index}',
                     ),
@@ -348,6 +360,7 @@ class _StatutoryTakeawayCard extends StatelessWidget {
                         ),
                       ],
                     ),
+                  ),
                   ),
                 ],
               ],
