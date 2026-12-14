@@ -330,6 +330,55 @@ class PromptDatabaseService {
     }
   }
 
+  /// Links an assistant [messageId] to a Drafting Canvas [canvasDocId] locally
+  /// and mirrors `hasCanvasDoc` / `canvasDocId` to Firestore when live (`US-34`).
+  Future<void> linkMessageToCanvasDoc(
+    String chatId,
+    String messageId,
+    String canvasDocId, {
+    String? userId,
+  }) async {
+    final uid = _resolveUserId(userId);
+    final cleanDocId = canvasDocId.trim();
+    final hasDoc = cleanDocId.isNotEmpty;
+
+    final messages = List<PromptMessageRecord>.from(
+      await _readLocalMessages(uid, chatId),
+    );
+    for (var i = 0; i < messages.length; i++) {
+      if (messages[i].id == messageId) {
+        messages[i] = messages[i].copyWith(
+          hasCanvasDoc: hasDoc,
+          canvasDocId: cleanDocId,
+        );
+        break;
+      }
+    }
+    await _writeLocalMessages(uid, chatId, messages);
+
+    final firestore = _safeFirestore();
+    if (firestore != null && chatId.isNotEmpty && messageId.isNotEmpty) {
+      try {
+        await firestore
+            .collection('users')
+            .doc(uid)
+            .collection('chats')
+            .doc(chatId)
+            .collection('messages')
+            .doc(messageId)
+            .update(<String, dynamic>{
+              'hasCanvasDoc': hasDoc,
+              'canvasDocId': cleanDocId,
+            })
+            .timeout(firestoreTimeout);
+      } catch (error) {
+        debugPrint(
+          'Wakil PromptDatabaseService Firestore linkMessageToCanvasDoc fallback: $error',
+        );
+      }
+    }
+  }
+
   /// Persists a [PromptMessageRecord] locally and mirrors it to Firestore
   /// `/users/{userId}/chats/{chatId}/messages/{messageId}` when live.
   Future<void> insertMessage(PromptMessageRecord message) async {
