@@ -27,6 +27,10 @@ class PromptDatabaseService {
   static const String _historyPrefix = 'wakil.prompt.history';
   static const String _sessionsPrefix = 'wakil.prompt.sessions';
   static const String _messagesPrefix = 'wakil.prompt.messages';
+  static const String _citationMetaPrefix = 'wakil.prompt.citation_meta';
+  static const String _verifiedCitationsPrefix = 'wakil.citations.verified';
+  static const String _verifiedCitationTimesPrefix =
+      'wakil.citations.verified_times';
 
   final SecureKeyValueStore _store;
   final FirebaseFirestore? Function() _firestoreProvider;
@@ -67,6 +71,18 @@ class PromptDatabaseService {
 
   String _messagesKey(String userId, String chatId) =>
       '$_messagesPrefix.$userId.$chatId';
+
+  String _citationMetaKey(String userId, String chatId, String messageId) =>
+      '$_citationMetaPrefix.$userId.$chatId.$messageId';
+
+  String _citationMetaIndexKey(String userId, String chatId) =>
+      '$_citationMetaPrefix.index.$userId.$chatId';
+
+  String _verifiedCitationsKey(String userId) =>
+      '$_verifiedCitationsPrefix.$userId';
+
+  String _verifiedCitationTimesKey(String userId) =>
+      '$_verifiedCitationTimesPrefix.$userId';
 
   FirebaseFirestore? _safeFirestore() {
     try {
@@ -262,6 +278,19 @@ class PromptDatabaseService {
       await _readLocalSessions(uid),
     )..removeWhere((item) => item.id == chatId);
     await _writeLocalSessions(uid, sessions);
+
+    final indexedIds = await _readCitationMetaIndex(uid, chatId);
+    final localMsgs = await _readLocalMessages(uid, chatId);
+    final allMessageIds = <String>{
+      ...indexedIds,
+      for (final msg in localMsgs) msg.id,
+    };
+    for (final msgId in allMessageIds) {
+      if (msgId.isNotEmpty) {
+        await _store.delete(_citationMetaKey(uid, chatId, msgId));
+      }
+    }
+    await _store.delete(_citationMetaIndexKey(uid, chatId));
     await _store.delete(_messagesKey(uid, chatId));
 
     final firestore = _safeFirestore();
@@ -349,6 +378,14 @@ class PromptDatabaseService {
     }
     final sorted = _sortMessagesChronological(messages);
     await _writeLocalMessages(uid, normalized.chatId, sorted);
+    if (normalized.groundingChips.isNotEmpty) {
+      await saveCitationMetadata(
+        normalized.chatId,
+        normalized.id,
+        normalized.groundingChips,
+        userId: uid,
+      );
+    }
 
     final firestore = _safeFirestore();
     if (firestore != null &&
@@ -372,7 +409,8 @@ class PromptDatabaseService {
     }
   }
 
-  /// Returns all messages in [chatId] for [userId], ordered chronologically.
+  /// Returns all messages in [chatId] for [userId], ordered chronologically
+  /// and hydrated with locally cached citation provenance and verification state.
   Future<List<PromptMessageRecord>> getMessages(
     String chatId, {
     String? userId,
@@ -402,8 +440,9 @@ class PromptDatabaseService {
           byId[remote.id] = remote;
         }
         final merged = _sortMessagesChronological(byId.values.toList());
-        await _writeLocalMessages(uid, chatId, merged);
-        return List<PromptMessageRecord>.unmodifiable(merged);
+        final hydrated = await _hydrateMessagesCitations(uid, chatId, merged);
+        await _writeLocalMessages(uid, chatId, hydrated);
+        return List<PromptMessageRecord>.unmodifiable(hydrated);
       } catch (error) {
         debugPrint(
           'Wakil PromptDatabaseService Firestore getMessages fallback: $error',
@@ -411,7 +450,318 @@ class PromptDatabaseService {
       }
     }
 
-    return List<PromptMessageRecord>.unmodifiable(localList);
+    final hydratedLocal = await _hydrateMessagesCitations(uid, chatId, localList);
+    return List<PromptMessageRecord>.unmodifiable(hydratedLocal);
+  }
+
+  /// Persists rich [GroundingCitationChip] provenance for [messageId] inside
+  /// local [SecureKeyValueStore] without adding extra Firestore `ChatMessage` keys.
+  Future<void> saveCitationMetadata(
+    String chatId,
+    String messageId,
+    List<GroundingCitationChip> chips, {
+    String? userId,
+  }) async {
+    final uid = _resolveUserId(userId);
+    final cleanChatId = chatId.trim();
+    final cleanMessageId = messageId.trim();
+    if (cleanChatId.isEmpty || cleanMessageId.isEmpty) {
+      return;
+    }
+    if (chips.isEmpty) {
+      await _store.delete(_citationMetaKey(uid, cleanChatId, cleanMessageId));
+      return;
+    }
+    await _store.write(
+      _citationMetaKey(uid, cleanChatId, cleanMessageId),
+      jsonEncode(chips.map((chip) => chip.toJson()).toList()),
+    );
+    await _addCitationMetaIndexEntry(uid, cleanChatId, cleanMessageId);
+  }
+
+  /// Restores locally cached [GroundingCitationChip] metadata for [messageId],
+  /// enriched with local citation verification state, or returns an empty list
+  /// if none is cached.
+  Future<List<GroundingCitationChip>> loadCitationMetadata(
+    String chatId,
+    String messageId, {
+    String? userId,
+  }) async {
+    final uid = _resolveUserId(userId);
+    final chips = await _readRawCitationMetadata(uid, chatId, messageId);
+    if (chips.isEmpty) {
+      return chips;
+    }
+    final verifiedTimes = await _loadVerifiedCitationTimes(uid);
+    if (verifiedTimes.isEmpty) {
+      return chips;
+    }
+    return List<GroundingCitationChip>.unmodifiable(
+      chips.map((chip) => _applyVerificationState(chip, verifiedTimes)),
+    );
+  }
+
+  Future<List<GroundingCitationChip>> _readRawCitationMetadata(
+    String uid,
+    String chatId,
+    String messageId,
+  ) async {
+    final cleanChatId = chatId.trim();
+    final cleanMessageId = messageId.trim();
+    if (cleanChatId.isEmpty || cleanMessageId.isEmpty) {
+      return const <GroundingCitationChip>[];
+    }
+    final raw = await _store.read(
+      _citationMetaKey(uid, cleanChatId, cleanMessageId),
+    );
+    if (raw == null || raw.isEmpty) {
+      return const <GroundingCitationChip>[];
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        return const <GroundingCitationChip>[];
+      }
+      final parsed = <GroundingCitationChip>[];
+      for (final item in decoded) {
+        if (item is Map<String, dynamic>) {
+          parsed.add(GroundingCitationChip.fromJson(item));
+        } else if (item is Map) {
+          parsed.add(
+            GroundingCitationChip.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+      return List<GroundingCitationChip>.unmodifiable(parsed);
+    } catch (_) {
+      return const <GroundingCitationChip>[];
+    }
+  }
+
+  /// Records local verification for [chipLabel] under [userId] and marks
+  /// matching cached citation chips as verified with a UTC timestamp.
+  Future<void> recordCitationVerification(
+    String userId,
+    String chipLabel,
+  ) async {
+    final uid = _resolveUserId(userId);
+    final clean = chipLabel.trim();
+    if (clean.isEmpty) {
+      return;
+    }
+    final now = DateTime.now().toUtc();
+    final targetKey = GroundingCitationExtractor.normalizeKey(clean);
+    final existing = await loadVerifiedCitationLabels(uid);
+    final alreadyPresent = existing.any(
+      (label) => GroundingCitationExtractor.normalizeKey(label) == targetKey,
+    );
+    if (!alreadyPresent) {
+      final updated = <String>[...existing, clean];
+      await _store.write(_verifiedCitationsKey(uid), jsonEncode(updated));
+    }
+
+    final existingTimes = await _loadVerifiedCitationTimes(uid);
+    if (!existingTimes.containsKey(targetKey)) {
+      final nextTimes = <String, String>{
+        for (final entry in existingTimes.entries)
+          entry.key: entry.value.toIso8601String(),
+        targetKey: now.toIso8601String(),
+      };
+      await _store.write(
+        _verifiedCitationTimesKey(uid),
+        jsonEncode(nextTimes),
+      );
+    }
+
+    final sessions = await _readLocalSessions(uid);
+    for (final session in sessions) {
+      if (session.id.isEmpty) {
+        continue;
+      }
+      final messages = List<PromptMessageRecord>.from(
+        await _readLocalMessages(uid, session.id),
+      );
+      var changedMessages = false;
+      for (var i = 0; i < messages.length; i++) {
+        final msg = messages[i];
+        if (msg.groundingChips.isEmpty) {
+          continue;
+        }
+        var changedChips = false;
+        final nextChips = msg.groundingChips.map((chip) {
+          if (GroundingCitationExtractor.normalizeKey(chip.label) ==
+              targetKey) {
+            changedChips = true;
+            return chip.copyWith(
+              verified: true,
+              verifiedAt: chip.verifiedAt ?? now,
+            );
+          }
+          return chip;
+        }).toList();
+        if (changedChips) {
+          changedMessages = true;
+          messages[i] = msg.copyWith(groundingChips: nextChips);
+          await saveCitationMetadata(
+            session.id,
+            msg.id,
+            nextChips,
+            userId: uid,
+          );
+        }
+      }
+      if (changedMessages) {
+        await _writeLocalMessages(uid, session.id, messages);
+      }
+    }
+  }
+
+  /// Returns all citation labels verified locally by [userId].
+  Future<List<String>> loadVerifiedCitationLabels(String userId) async {
+    final uid = _resolveUserId(userId);
+    final raw = await _store.read(_verifiedCitationsKey(uid));
+    if (raw == null || raw.isEmpty) {
+      return const <String>[];
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        return const <String>[];
+      }
+      final seenKeys = <String>{};
+      final labels = <String>[];
+      for (final entry in decoded) {
+        final clean = entry?.toString().trim() ?? '';
+        if (clean.isEmpty) {
+          continue;
+        }
+        final key = GroundingCitationExtractor.normalizeKey(clean);
+        if (seenKeys.add(key)) {
+          labels.add(clean);
+        }
+      }
+      return List<String>.unmodifiable(labels);
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  Future<Map<String, DateTime>> _loadVerifiedCitationTimes(String uid) async {
+    final result = <String, DateTime>{};
+    final rawTimes = await _store.read(_verifiedCitationTimesKey(uid));
+    if (rawTimes != null && rawTimes.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawTimes);
+        if (decoded is Map) {
+          decoded.forEach((key, value) {
+            final cleanKey = key?.toString().trim() ?? '';
+            final parsed = DateTime.tryParse(value?.toString() ?? '')?.toUtc();
+            if (cleanKey.isNotEmpty && parsed != null) {
+              result[cleanKey] = parsed;
+            }
+          });
+        }
+      } catch (_) {}
+    }
+    final labels = await loadVerifiedCitationLabels(uid);
+    for (final label in labels) {
+      final key = GroundingCitationExtractor.normalizeKey(label);
+      result.putIfAbsent(key, () => DateTime.now().toUtc());
+    }
+    return result;
+  }
+
+  GroundingCitationChip _applyVerificationState(
+    GroundingCitationChip chip,
+    Map<String, DateTime> verifiedTimes,
+  ) {
+    final key = GroundingCitationExtractor.normalizeKey(chip.label);
+    final verifiedAt = verifiedTimes[key];
+    if (verifiedAt == null) {
+      return chip;
+    }
+    if (chip.verified && chip.verifiedAt != null) {
+      return chip;
+    }
+    return chip.copyWith(
+      verified: true,
+      verifiedAt: chip.verifiedAt ?? verifiedAt,
+    );
+  }
+
+  Future<List<PromptMessageRecord>> _hydrateMessagesCitations(
+    String uid,
+    String chatId,
+    List<PromptMessageRecord> messages,
+  ) async {
+    if (messages.isEmpty) {
+      return messages;
+    }
+    final verifiedTimes = await _loadVerifiedCitationTimes(uid);
+    final hydrated = <PromptMessageRecord>[];
+    for (final msg in messages) {
+      final cachedChips = await _readRawCitationMetadata(uid, chatId, msg.id);
+      if (cachedChips.isEmpty && verifiedTimes.isEmpty) {
+        hydrated.add(msg);
+        continue;
+      }
+      final mergedChips = cachedChips.isNotEmpty
+          ? GroundingCitationExtractor.extract(
+              content: msg.content,
+              citations: msg.citations,
+              takeaways: msg.takeaways,
+              explicitChips: <GroundingCitationChip>[
+                ...cachedChips,
+                ...msg.groundingChips,
+              ],
+            )
+          : msg.groundingChips;
+      final appliedChips = verifiedTimes.isEmpty
+          ? mergedChips
+          : mergedChips
+                .map((chip) => _applyVerificationState(chip, verifiedTimes))
+                .toList();
+      hydrated.add(
+        listEquals(appliedChips, msg.groundingChips)
+            ? msg
+            : msg.copyWith(groundingChips: appliedChips),
+      );
+    }
+    return hydrated;
+  }
+
+  Future<List<String>> _readCitationMetaIndex(String uid, String chatId) async {
+    final raw = await _store.read(_citationMetaIndexKey(uid, chatId));
+    if (raw == null || raw.isEmpty) {
+      return const <String>[];
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        return const <String>[];
+      }
+      return decoded
+          .map((e) => e?.toString().trim() ?? '')
+          .where((e) => e.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  Future<void> _addCitationMetaIndexEntry(
+    String uid,
+    String chatId,
+    String messageId,
+  ) async {
+    final existing = await _readCitationMetaIndex(uid, chatId);
+    if (existing.contains(messageId)) {
+      return;
+    }
+    await _store.write(
+      _citationMetaIndexKey(uid, chatId),
+      jsonEncode(<String>[...existing, messageId]),
+    );
   }
 
   Future<List<PromptChatSessionRecord>> _readLocalSessions(String uid) async {

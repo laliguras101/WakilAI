@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
 
+import 'grounding_citation.dart';
 import 'statute_citation.dart';
 import 'statutory_takeaway.dart';
 
+export 'grounding_citation.dart';
 export 'statute_citation.dart'
     show
         StatuteCitationDetail,
@@ -527,6 +529,12 @@ class PromptMessageRecord {
   /// (`US-25`).
   final List<StatutoryTakeaway> takeaways;
 
+  /// Extracted or backend-hydrated tappable grounding citation chips (`US-29`).
+  ///
+  /// Persisted locally in JSON and `PromptDatabaseService`, never added to the
+  /// strict Firestore `ChatMessage` field payload.
+  final List<GroundingCitationChip> groundingChips;
+
   /// Whether this message links to a drafted legal canvas document.
   final bool hasCanvasDoc;
 
@@ -559,6 +567,7 @@ class PromptMessageRecord {
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail> citationDetails =
         const <StatuteCitationDetail>[],
+    List<GroundingCitationChip>? groundingChips,
     this.hasCanvasDoc = false,
     this.canvasDocId = '',
     this.flagged = false,
@@ -574,6 +583,16 @@ class PromptMessageRecord {
               (_normalizeMessageSender(sender) == 'ASSISTANT'
                  ? StatutoryTakeawayParser.parse(content, citations: citations)
                   : const <StatutoryTakeaway>[]),
+        ),
+        groundingChips = List<GroundingCitationChip>.unmodifiable(
+          groundingChips ??
+              (_normalizeMessageSender(sender) == 'ASSISTANT'
+                  ? GroundingCitationExtractor.extract(
+                      content: content,
+                      citations: citations,
+                      takeaways: takeaways ?? const <StatutoryTakeaway>[],
+                    )
+                  : const <GroundingCitationChip>[]),
         );
 
   /// Returns a copy of this message record with selected fields replaced.
@@ -588,6 +607,7 @@ class PromptMessageRecord {
     List<String>? citations,
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail>? citationDetails,
+    List<GroundingCitationChip>? groundingChips,
     bool? hasCanvasDoc,
     String? canvasDocId,
     bool? flagged,
@@ -609,6 +629,27 @@ class PromptMessageRecord {
                   )
                 : const <StatutoryTakeaway>[])
             : this.takeaways);
+    final List<GroundingCitationChip> nextGroundingChips;
+    if (groundingChips != null) {
+      nextGroundingChips = groundingChips;
+    } else if (content != null || citations != null || takeaways != null) {
+      if (nextSender == 'ASSISTANT') {
+        final extracted = GroundingCitationExtractor.extract(
+          content: nextContent,
+          citations: nextCitations,
+          takeaways: nextTakeaways,
+        );
+        nextGroundingChips = _enrichWithExistingChips(
+          extracted,
+          this.groundingChips,
+          retainExtrasWhenCitationsUnchanged: citations == null,
+        );
+      } else {
+        nextGroundingChips = const <GroundingCitationChip>[];
+      }
+    } else {
+      nextGroundingChips = this.groundingChips;
+    }
     return PromptMessageRecord(
       id: id ?? this.id,
       userId: userId ?? this.userId,
@@ -620,6 +661,7 @@ class PromptMessageRecord {
       citations: nextCitations,
       takeaways: nextTakeaways,
       citationDetails: citationDetails ?? this.citationDetails,
+      groundingChips: nextGroundingChips,
       hasCanvasDoc: hasCanvasDoc ?? this.hasCanvasDoc,
       canvasDocId: canvasDocId ?? this.canvasDocId,
       flagged: flagged ?? this.flagged,
@@ -629,7 +671,8 @@ class PromptMessageRecord {
     );
   }
 
-  /// Serializes this message for local JSON persistence (preserving [takeaways]).
+  /// Serializes this message for local JSON persistence (preserving [takeaways]
+  /// and [groundingChips]).
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -641,6 +684,9 @@ class PromptMessageRecord {
         'citationDetails': citationDetails
             .map((item) => item.toJson())
             .toList(),
+      if (groundingChips.isNotEmpty)
+        'groundingChips':
+            groundingChips.map((chip) => chip.toJson()).toList(),
     };
   }
 
@@ -663,7 +709,8 @@ class PromptMessageRecord {
   }
 
   /// Reconstructs a [PromptMessageRecord] from JSON or Firestore data,
-  /// restoring [takeaways] or parsing them from [content] when absent.
+  /// restoring [takeaways] and [groundingChips] or hydrating them from
+  /// [content] and [citations] when absent.
   factory PromptMessageRecord.fromJson(
     Map<String, dynamic> json, {
     String? id,
@@ -680,6 +727,20 @@ class PromptMessageRecord {
         : (normalizedSender == 'ASSISTANT'
             ? StatutoryTakeawayParser.parse(content, citations: citations)
             : const <StatutoryTakeaway>[]);
+    final explicitChips = _parseGroundingChipList(
+      json['groundingChips'] ??
+          json['grounding_chips'] ??
+          json['citation_chips'],
+    );
+    final resolvedChips = explicitChips.isNotEmpty
+        ? explicitChips
+        : (normalizedSender == 'ASSISTANT'
+            ? GroundingCitationExtractor.extract(
+                content: content,
+                citations: citations,
+                takeaways: resolvedTakeaways,
+              )
+            : const <GroundingCitationChip>[]);
     final scriptRaw = (json['detectedScript'] as String? ?? '').trim();
     final detectedScript = DetectedInputScript.values.firstWhere(
       (value) => value.name == scriptRaw,
@@ -696,6 +757,7 @@ class PromptMessageRecord {
       citations: citations,
       takeaways: resolvedTakeaways,
       citationDetails: parseStatuteCitationDetails(json['citationDetails']),
+      groundingChips: resolvedChips,
       hasCanvasDoc: json['hasCanvasDoc'] as bool? ?? false,
       canvasDocId: json['canvasDocId'] as String? ?? '',
       flagged: json['flagged'] as bool? ?? false,
@@ -718,6 +780,7 @@ class PromptMessageRecord {
         listEquals(other.citations, citations) &&
         listEquals(other.citationDetails, citationDetails) &&
         listEquals(other.takeaways, takeaways) &&
+        listEquals(other.groundingChips, groundingChips) &&
         other.hasCanvasDoc == hasCanvasDoc &&
         other.canvasDocId == canvasDocId &&
         other.flagged == flagged &&
@@ -736,6 +799,7 @@ class PromptMessageRecord {
         Object.hashAll(citations),
     Object.hashAll(citationDetails),
         Object.hashAll(takeaways),
+        Object.hashAll(groundingChips),
         hasCanvasDoc,
         canvasDocId,
         flagged,
@@ -763,6 +827,9 @@ class PromptRagReply {
   /// Numbered statutory takeaways parsed from backend JSON or [answer].
   final List<StatutoryTakeaway> takeaways;
 
+  /// Extracted or backend-hydrated grounding citation chips (`US-29`).
+  final List<GroundingCitationChip> groundingChips;
+
   /// Backend LLM provider identifier (e.g. `gemini`, `kilo`, `wakil-local-fallback`).
   final String provider;
 
@@ -789,6 +856,7 @@ class PromptRagReply {
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail> citationDetails =
         const <StatuteCitationDetail>[],
+    List<GroundingCitationChip>? groundingChips,
     this.provider = 'wakil-local-fallback',
     this.model = 'nepal-statutes-v1',
     this.usedRag = false,
@@ -802,14 +870,27 @@ class PromptRagReply {
        ),
         takeaways = List<StatutoryTakeaway>.unmodifiable(
           takeaways ??
-             StatutoryTakeawayParser.parse(answer, citations: citations),
+              StatutoryTakeawayParser.parse(
+                answer,
+                citations: citations,
+              ),
+        ),
+        groundingChips = List<GroundingCitationChip>.unmodifiable(
+          groundingChips ??
+              GroundingCitationExtractor.extract(
+                content: answer,
+                citations: citations,
+                takeaways: takeaways ?? const <StatutoryTakeaway>[],
+                language: _normalizeBlueprintLanguage(language),
+              ),
         );
 
   /// Parses a FastAPI `ChatResponse` JSON payload into a [PromptRagReply],
-  /// reading `decoded['takeaways']` with fallback to
-  /// `StatutoryTakeawayParser.parse(answer, citations: citations)`.
+  /// reading `decoded['takeaways']`, `decoded['citation_chips']`,
+  /// `decoded['groundingChips']`, and `decoded['chunks']` metadata.
   factory PromptRagReply.fromChatResponseJson(Map<String, dynamic> json) {
     final answer = json['answer'] as String? ?? '';
+    final language = _normalizeBlueprintLanguage(json['language'] as String? ?? 'EN');
     final citations = _parseCitations(json['citations']);
     final explicitTakeaways = StatutoryTakeawayParser.fromJsonList(
       json['takeaways'],
@@ -818,12 +899,23 @@ class PromptRagReply {
     final resolvedTakeaways = explicitTakeaways.isNotEmpty
         ? explicitTakeaways
         : StatutoryTakeawayParser.parse(answer, citations: citations);
+
+    final chipCandidates = _parseResponseGroundingChips(json);
+    final resolvedChips = GroundingCitationExtractor.extract(
+      content: answer,
+      citations: citations,
+      takeaways: resolvedTakeaways,
+      explicitChips: chipCandidates.isEmpty ? null : chipCandidates,
+      language: language,
+    );
+
     return PromptRagReply(
       answer: answer,
-      language: json['language'] as String? ?? 'EN',
+      language: language,
       citations: citations,
       takeaways: resolvedTakeaways,
       citationDetails: parseStatuteCitationDetails(json['citations']),
+      groundingChips: resolvedChips,
       provider: json['provider'] as String? ?? 'fastapi-rag',
       model: json['model'] as String? ?? '',
       usedRag: json['used_rag'] as bool? ?? false,
@@ -840,6 +932,7 @@ class PromptRagReply {
     List<String>? citations,
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail>? citationDetails,
+    List<GroundingCitationChip>? groundingChips,
     String? provider,
     String? model,
     bool? usedRag,
@@ -848,6 +941,7 @@ class PromptRagReply {
     double? latencyMs,
   }) {
     final nextAnswer = answer ?? this.answer;
+    final nextLanguage = _normalizeBlueprintLanguage(language ?? this.language);
     final nextCitations = citations ?? this.citations;
     final nextTakeaways =
         takeaways ??
@@ -857,12 +951,31 @@ class PromptRagReply {
                 citations: nextCitations,
               )
             : this.takeaways);
+    final List<GroundingCitationChip> nextChips;
+    if (groundingChips != null) {
+      nextChips = groundingChips;
+    } else if (answer != null || citations != null || takeaways != null) {
+      final extracted = GroundingCitationExtractor.extract(
+        content: nextAnswer,
+        citations: nextCitations,
+        takeaways: nextTakeaways,
+        language: nextLanguage,
+      );
+      nextChips = _enrichWithExistingChips(
+        extracted,
+        this.groundingChips,
+        retainExtrasWhenCitationsUnchanged: citations == null,
+      );
+    } else {
+      nextChips = this.groundingChips;
+    }
     return PromptRagReply(
       answer: nextAnswer,
-      language: language ?? this.language,
+      language: nextLanguage,
       citations: nextCitations,
       takeaways: nextTakeaways,
       citationDetails: citationDetails ?? this.citationDetails,
+      groundingChips: nextChips,
       provider: provider ?? this.provider,
       model: model ?? this.model,
       usedRag: usedRag ?? this.usedRag,
@@ -871,6 +984,193 @@ class PromptRagReply {
       latencyMs: latencyMs ?? this.latencyMs,
     );
   }
+}
+
+List<GroundingCitationChip> _parseGroundingChipList(Object? raw) {
+  if (raw is! List || raw.isEmpty) {
+    return const <GroundingCitationChip>[];
+  }
+  final parsed = <GroundingCitationChip>[];
+  for (final item in raw) {
+    if (item is Map<String, dynamic>) {
+      final chip = GroundingCitationChip.fromJson(item);
+      if (chip.label.isNotEmpty || (chip.url != null && chip.url!.isNotEmpty)) {
+        parsed.add(chip);
+      }
+    } else if (item is Map) {
+      final chip = GroundingCitationChip.fromJson(
+        Map<String, dynamic>.from(item),
+      );
+      if (chip.label.isNotEmpty || (chip.url != null && chip.url!.isNotEmpty)) {
+        parsed.add(chip);
+      }
+    }
+  }
+  return parsed;
+}
+
+List<GroundingCitationChip> _parseResponseGroundingChips(
+  Map<String, dynamic> json,
+) {
+  final primary = _parseGroundingChipList(
+    json['citation_chips'] ??
+        json['groundingChips'] ??
+        json['grounding_chips'],
+  );
+  final chunkChips = _parseGroundingChipList(json['chunks']);
+  final citationMaps = <GroundingCitationChip>[];
+  final rawCitations = json['citations'];
+  if (rawCitations is List) {
+    for (final entry in rawCitations) {
+      if (entry is Map<String, dynamic>) {
+        final chip = GroundingCitationChip.fromJson(entry);
+        if (chip.label.isNotEmpty ||
+            (chip.url != null && chip.url!.isNotEmpty)) {
+          citationMaps.add(chip);
+        }
+      } else if (entry is Map) {
+        final chip = GroundingCitationChip.fromJson(
+          Map<String, dynamic>.from(entry),
+        );
+        if (chip.label.isNotEmpty ||
+            (chip.url != null && chip.url!.isNotEmpty)) {
+          citationMaps.add(chip);
+        }
+      }
+    }
+  }
+  final webChips = _parseGroundingChipList(json['web_results']);
+
+  if (primary.isEmpty) {
+    return <GroundingCitationChip>[
+      ...citationMaps,
+      ...chunkChips,
+      ...webChips,
+    ];
+  }
+
+  final chunkByChunkId = <String, GroundingCitationChip>{};
+  for (final c in <GroundingCitationChip>[...chunkChips, ...citationMaps]) {
+    if (c.chunkId != null && c.chunkId!.isNotEmpty) {
+      chunkByChunkId[c.chunkId!] = c;
+    }
+  }
+
+  final enrichedPrimary = primary.map((chip) {
+    final matchingChunk =
+        (chip.chunkId != null && chunkByChunkId.containsKey(chip.chunkId))
+            ? chunkByChunkId[chip.chunkId!]
+            : null;
+    if (matchingChunk == null) {
+      return chip;
+    }
+    final mergedSources = <String>[
+      ...chip.retrievalSources,
+      for (final s in matchingChunk.retrievalSources)
+        if (!chip.retrievalSources.contains(s)) s,
+    ];
+    return chip.copyWith(
+      actName: (chip.actName != null && chip.actName!.isNotEmpty)
+          ? chip.actName
+          : matchingChunk.actName,
+      sectionNum: (chip.sectionNum != null && chip.sectionNum!.isNotEmpty)
+          ? chip.sectionNum
+          : matchingChunk.sectionNum,
+      decisionNumber:
+          (chip.decisionNumber != null && chip.decisionNumber!.isNotEmpty)
+              ? chip.decisionNumber
+              : matchingChunk.decisionNumber,
+      docId: (chip.docId != null && chip.docId!.isNotEmpty)
+          ? chip.docId
+          : matchingChunk.docId,
+      snippet: (chip.snippet != null && chip.snippet!.isNotEmpty)
+          ? chip.snippet
+          : matchingChunk.snippet,
+      retrievalSources: mergedSources,
+      score: chip.score ?? matchingChunk.score,
+      url: (chip.url != null && chip.url!.isNotEmpty)
+          ? chip.url
+          : matchingChunk.url,
+    );
+  }).toList();
+
+  return <GroundingCitationChip>[
+    ...enrichedPrimary,
+    ...chunkChips,
+    ...citationMaps,
+    ...webChips,
+  ];
+}
+
+List<GroundingCitationChip> _enrichWithExistingChips(
+  List<GroundingCitationChip> extracted,
+  List<GroundingCitationChip> existing, {
+  required bool retainExtrasWhenCitationsUnchanged,
+}) {
+  if (existing.isEmpty) {
+    return extracted;
+  }
+  final byKey = <String, GroundingCitationChip>{};
+  final byUrl = <String, GroundingCitationChip>{};
+  for (final chip in existing) {
+    final key = GroundingCitationExtractor.normalizeKey(chip.label);
+    if (key.isNotEmpty) {
+      byKey[key] = chip;
+    }
+    if (chip.url != null && chip.url!.isNotEmpty) {
+      byUrl[chip.url!.trim().toLowerCase()] = chip;
+    }
+  }
+
+  final merged = <GroundingCitationChip>[];
+  final seenKeys = <String>{};
+  for (final chip in extracted) {
+    final key = GroundingCitationExtractor.normalizeKey(chip.label);
+    final urlKey = chip.url?.trim().toLowerCase();
+    final match = byKey[key] ?? (urlKey != null ? byUrl[urlKey] : null);
+    if (match != null) {
+      final mergedSources = <String>[
+        ...match.retrievalSources,
+        for (final s in chip.retrievalSources)
+          if (!match.retrievalSources.contains(s)) s,
+      ];
+      merged.add(
+        match.copyWith(
+          label: chip.label.isNotEmpty ? chip.label : match.label,
+          actName: (match.actName != null && match.actName!.isNotEmpty)
+              ? match.actName
+              : chip.actName,
+          sectionNum:
+              (match.sectionNum != null && match.sectionNum!.isNotEmpty)
+                  ? match.sectionNum
+                  : chip.sectionNum,
+          decisionNumber: (match.decisionNumber != null &&
+                  match.decisionNumber!.isNotEmpty)
+              ? match.decisionNumber
+              : chip.decisionNumber,
+          retrievalSources: mergedSources,
+        ),
+      );
+    } else {
+      merged.add(chip);
+    }
+    if (key.isNotEmpty) {
+      seenKeys.add(key);
+    }
+  }
+
+  if (retainExtrasWhenCitationsUnchanged) {
+    for (final chip in existing) {
+      final key = GroundingCitationExtractor.normalizeKey(chip.label);
+      if (key.isNotEmpty &&
+          !seenKeys.contains(key) &&
+          merged.length < GroundingCitationExtractor.defaultMaxChips) {
+        merged.add(chip);
+        seenKeys.add(key);
+      }
+    }
+  }
+  return merged;
 }
 
 /// Numbered statutory takeaway item (`01`, `02`, `03`) rendered inside a
