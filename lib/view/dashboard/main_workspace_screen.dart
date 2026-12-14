@@ -12,6 +12,7 @@ import '../../services/prompt_backend_service.dart';
 import '../../services/prompt_database_service.dart';
 import '../../services/session_service.dart';
 import '../chat/widgets/floating_prompt_bar.dart';
+import '../chat/widgets/statute_citation_bottom_sheet.dart';
 import '../chat/widgets/statutory_takeaways_card.dart';
 
 /// US-14, US-16, US-17, US-19, US-20, US-21: Citizen / Legal Advocate Main
@@ -144,8 +145,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   void _attachBackend(PromptBackendService service) {
     _lastMessageCount = service.messages.length;
-    _lastTailContentLength =
-        service.messages.isEmpty ? 0 : service.messages.last.content.length;
+    _lastTailContentLength = service.messages.isEmpty
+        ? 0
+        : service.messages.last.content.length;
     _lastIsSending = service.isSending;
     if (service.draft.isNotEmpty && _queryController.text.isEmpty) {
       _queryController.value = TextEditingValue(
@@ -433,6 +435,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         language: result.thread.language,
         citations: result.assistantMessage.citations,
         takeaways: result.assistantMessage.takeaways,
+        citationDetails: result.assistantMessage.citationDetails,
       );
     } catch (error) {
       if (mounted) {
@@ -506,10 +509,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     } catch (error) {
       debugPrint('Wakil select thread warning: $error');
       _showFeedbackSnackBar(
-        _tr(
-          'Unable to load this conversation.',
-          'यो कुराकानी लोड गर्न सकिएन।',
-        ),
+        _tr('Unable to load this conversation.', 'यो कुराकानी लोड गर्न सकिएन।'),
         isError: true,
       );
     }
@@ -522,10 +522,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     } catch (error) {
       debugPrint('Wakil load session warning: $error');
       _showFeedbackSnackBar(
-        _tr(
-          'Unable to load this conversation.',
-          'यो कुराकानी लोड गर्न सकिएन।',
-        ),
+        _tr('Unable to load this conversation.', 'यो कुराकानी लोड गर्न सकिएन।'),
         isError: true,
       );
     }
@@ -568,10 +565,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         } catch (error) {
           debugPrint('Wakil delete thread warning: $error');
           _showFeedbackSnackBar(
-            _tr(
-              'Could not delete conversation.',
-              'कुराकानी मेटाउन सकिएन।',
-            ),
+            _tr('Could not delete conversation.', 'कुराकानी मेटाउन सकिएन।'),
             isError: true,
           );
         }
@@ -589,10 +583,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           'Enter conversation title',
           'कुराकानीको शीर्षक लेख्नुहोस्',
         ),
-        emptyErrorText: _tr(
-          'Please enter a title',
-          'कृपया शीर्षक लेख्नुहोस्',
-        ),
+        emptyErrorText: _tr('Please enter a title', 'कृपया शीर्षक लेख्नुहोस्'),
         cancelText: _tr('Cancel', 'रद्द गर्नुहोस्'),
         saveText: _tr('Save', 'सुरक्षित गर्नुहोस्'),
       ),
@@ -610,10 +601,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     } catch (error) {
       debugPrint('Wakil rename thread warning: $error');
       _showFeedbackSnackBar(
-        _tr(
-          'Could not rename conversation.',
-          'कुराकानीको नाम बदल्न सकिएन।',
-        ),
+        _tr('Could not rename conversation.', 'कुराकानीको नाम बदल्न सकिएन।'),
         isError: true,
       );
     }
@@ -772,7 +760,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     final String activeTitle;
     if (_activeThread != null && _activeThread!.title.trim().isNotEmpty) {
       activeTitle = _activeThread!.title;
-    } else if (_usesExternalPromptBackend && _backendService.messages.isNotEmpty) {
+    } else if (_usesExternalPromptBackend &&
+        _backendService.messages.isNotEmpty) {
       final firstPrompt = _backendService.messages.first.content.trim();
       activeTitle = firstPrompt.length > 42
           ? '${firstPrompt.substring(0, 42)}...'
@@ -809,9 +798,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
           decoration: const BoxDecoration(
             color: AppColors.surfaceCanvas,
-            border: Border(
-              bottom: BorderSide(color: AppColors.surfaceHighest),
-            ),
+            border: Border(bottom: BorderSide(color: AppColors.surfaceHighest)),
           ),
           child: Center(
             child: ConstrainedBox(
@@ -953,6 +940,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         feedback: message.feedback ?? (message.flagged ? 'down' : null),
         isStreaming: message.isStreaming,
         explicitTakeaways: message.takeaways,
+        citationDetails: message.citationDetails,
       );
     }
     final isVoice =
@@ -977,6 +965,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         feedback: message.feedback ?? (message.flagged ? 'down' : null),
         isStreaming: message.isStreaming,
         explicitTakeaways: message.takeaways,
+        citationDetails: message.citationDetails,
       );
     }
     return _buildUserBubble(
@@ -1103,6 +1092,20 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
+  /// Opens the verbatim statute sheet for a tapped citation chip (`US-32`).
+  void _showStatuteCitationForLabel(
+    String label,
+    List<StatuteCitationDetail> citationDetails,
+  ) {
+    final detail = StatuteCitationDetail.resolveForLabel(
+      citationDetails,
+      label,
+    );
+    unawaited(
+      showStatuteCitationBottomSheet(context, detail, isNepali: _isNepali),
+    );
+  }
+
   void _handleVerifyOpinion(List<String> citations) {
     showModalBottomSheet<void>(
       context: context,
@@ -1198,8 +1201,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     String targetFeedback,
     String? currentFeedback,
   ) async {
-    final nextFeedback =
-        currentFeedback == targetFeedback ? null : targetFeedback;
+    final nextFeedback = currentFeedback == targetFeedback
+        ? null
+        : targetFeedback;
     if (_usesExternalPromptBackend) {
       await _backendService.setMessageFeedback(messageId, nextFeedback);
       return;
@@ -1286,6 +1290,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     String? feedback,
     bool isStreaming = false,
     List<StatutoryTakeaway>? explicitTakeaways,
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
   }) {
     final parsed = StatutoryTakeawayParser.splitContent(
       content,
@@ -1341,6 +1347,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 messageId: messageId,
                 takeaways: takeaways,
                 isNepali: _isNepali,
+                onCitationTap: (label) =>
+                    _showStatuteCitationForLabel(label, citationDetails),
               ),
             ],
             if (sections.nepaliSummary.isNotEmpty) ...[
@@ -1393,7 +1401,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 runSpacing: 6,
                 children: [
                   for (int i = 0; i < citations.length; i++)
-                    Container(
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _showStatuteCitationForLabel(
+                        citations[i],
+                        citationDetails,
+                      ),
+                      child: Container(
                       key: ValueKey<String>('us17_citation_${messageId}_$i'),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
@@ -1403,7 +1417,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                         color: AppColors.surfaceLow,
                         borderRadius: BorderRadius.circular(9999),
                         border: Border.all(
-                          color: AppColors.outlineVariant.withValues(alpha: 0.7),
+                            color: AppColors.outlineVariant.withValues(
+                              alpha: 0.7,
+                            ),
                         ),
                       ),
                       child: Row(
@@ -1427,6 +1443,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                           ),
                         ],
                       ),
+                    ),
                     ),
                 ],
               ),
@@ -1469,7 +1486,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     onTap: () => _handleFeedback(messageId, 'up', feedback),
                   ),
                   _buildActionIconButton(
-                    buttonKey: ValueKey<String>('action_thumbs_down_$messageId'),
+                    buttonKey: ValueKey<String>(
+                      'action_thumbs_down_$messageId',
+                    ),
                     icon: feedback == 'down'
                         ? Icons.thumb_down
                         : Icons.thumb_down_outlined,
@@ -2120,8 +2139,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         .toList();
     final String initials;
     if (letterTokens.length >= 2) {
-      initials =
-          '${letterTokens[0][0]}${letterTokens[1][0]}'.toUpperCase();
+      initials = '${letterTokens[0][0]}${letterTokens[1][0]}'.toUpperCase();
     } else if (letterTokens.isNotEmpty) {
       final single = letterTokens.first;
       initials = (single.length >= 2 ? single.substring(0, 2) : single)
@@ -2274,9 +2292,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
-              color: selected
-                  ? AppColors.surfacePure
-                  : AppColors.textOnVariant,
+              color: selected ? AppColors.surfacePure : AppColors.textOnVariant,
             ),
           ),
         ),
