@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../../constants/app_colors.dart';
+import '../../../models/grounding_citation.dart';
 import '../../../models/statutory_takeaway.dart';
+import 'grounding_citation_chip.dart';
 
 final RegExp _inlineMarkdownRegex = RegExp(
   r'\*\*(.+?)\*\*|(?<!\*)\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)',
@@ -115,8 +117,18 @@ class StatutoryTakeawaysSection extends StatelessWidget {
   /// Whether localized Nepali headings should be displayed.
   final bool isNepali;
 
-  /// Tapped citation label handler (`US-29`); renders chips inert when null.
+  /// Legacy tapped citation label handler (`US-32`); renders chips inert
+  /// when both this and [onCitationChipTap] are null.
   final ValueChanged<String>? onCitationTap;
+
+  /// Optional callback invoked when a takeaway's grounding citation chip is tapped (`US-29`).
+  final ValueChanged<GroundingCitationChip>? onCitationChipTap;
+
+  /// Normalized citation keys marked verified locally for visual check state.
+  final Set<String> verifiedCitationKeys;
+
+  /// Optional rich grounding chip metadata from the parent message for excerpt hydration.
+  final List<GroundingCitationChip> groundingChips;
 
   /// Creates a [StatutoryTakeawaysSection].
   const StatutoryTakeawaysSection({
@@ -125,6 +137,9 @@ class StatutoryTakeawaysSection extends StatelessWidget {
     required this.takeaways,
     this.isNepali = false,
     this.onCitationTap,
+    this.onCitationChipTap,
+    this.verifiedCitationKeys = const <String>{},
+    this.groundingChips = const <GroundingCitationChip>[],
   });
 
   @override
@@ -192,7 +207,11 @@ class StatutoryTakeawaysSection extends StatelessWidget {
           _StatutoryTakeawayCard(
             messageId: messageId,
             takeaway: takeaways[i],
+            isNepali: isNepali,
             onCitationTap: onCitationTap,
+            onCitationChipTap: onCitationChipTap,
+            verifiedCitationKeys: verifiedCitationKeys,
+            groundingChips: groundingChips,
           ),
           if (i < takeaways.length - 1) const SizedBox(height: 8),
         ],
@@ -204,13 +223,57 @@ class StatutoryTakeawaysSection extends StatelessWidget {
 class _StatutoryTakeawayCard extends StatelessWidget {
   final String messageId;
   final StatutoryTakeaway takeaway;
+  final bool isNepali;
   final ValueChanged<String>? onCitationTap;
+  final ValueChanged<GroundingCitationChip>? onCitationChipTap;
+  final Set<String> verifiedCitationKeys;
+  final List<GroundingCitationChip> groundingChips;
 
   const _StatutoryTakeawayCard({
     required this.messageId,
     required this.takeaway,
+    this.isNepali = false,
     this.onCitationTap,
+    this.onCitationChipTap,
+    this.verifiedCitationKeys = const <String>{},
+    this.groundingChips = const <GroundingCitationChip>[],
   });
+
+  GroundingCitationChip _resolveCitationChip(String rawCitation) {
+    final normalizedKey = GroundingCitationExtractor.normalizeKey(rawCitation);
+    GroundingCitationChip? matched;
+    for (final candidate in groundingChips) {
+      if (GroundingCitationExtractor.normalizeKey(candidate.label) ==
+          normalizedKey) {
+        matched = candidate;
+        break;
+      }
+    }
+    final classified = GroundingCitationExtractor.classifyLabel(rawCitation);
+    final baseChip = matched != null
+        ? matched.copyWith(
+            label: rawCitation,
+            actName: (matched.actName != null && matched.actName!.isNotEmpty)
+                ? matched.actName
+                : classified.actName,
+            sectionNum: (matched.sectionNum != null &&
+                    matched.sectionNum!.isNotEmpty)
+                ? matched.sectionNum
+                : classified.sectionNum,
+            decisionNumber: (matched.decisionNumber != null &&
+                    matched.decisionNumber!.isNotEmpty)
+                ? matched.decisionNumber
+                : classified.decisionNumber,
+          )
+        : classified;
+    final isVerified = baseChip.verified ||
+        verifiedCitationKeys.contains(
+          GroundingCitationExtractor.normalizeKey(baseChip.label),
+        );
+    return isVerified && !baseChip.verified
+        ? baseChip.copyWith(verified: true)
+        : baseChip;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -321,46 +384,29 @@ class _StatutoryTakeawayCard extends StatelessWidget {
                 ],
                 if (hasCitation) ...[
                   const SizedBox(height: 8),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onCitationTap == null
-                        ? null
-                        : () => onCitationTap!(citation),
-                    child: Container(
-                    key: ValueKey<String>(
-                      'statutory_takeaway_citation_${messageId}_${takeaway.index}',
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceHigh,
-                      borderRadius: BorderRadius.circular(9999),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.gavel_outlined,
-                          size: 12,
-                          color: AppColors.textOnVariant,
+                  Builder(
+                    builder: (_) {
+                      final citationChip = _resolveCitationChip(citation);
+                      return GroundingCitationChipWidget(
+                        key: ValueKey<String>(
+                          'statutory_takeaway_citation_${messageId}_${takeaway.index}',
                         ),
-                        const SizedBox(width: 5),
-                        Flexible(
-                          child: Text(
-                            citation,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              height: 1.25,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textOnVariant,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                        chip: citationChip,
+                        compact: true,
+                        isNepali: isNepali,
+                        isVerified: citationChip.verified,
+                        onTap: (onCitationChipTap == null &&
+                                onCitationTap == null)
+                            ? null
+                            : () {
+                                if (onCitationChipTap != null) {
+                                  onCitationChipTap!(citationChip);
+                                } else {
+                                  onCitationTap!(citationChip.label);
+                                }
+                              },
+                      );
+                    },
                   ),
                 ],
               ],
