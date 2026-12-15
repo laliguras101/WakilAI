@@ -462,3 +462,277 @@ class StatuteCopyButton extends StatelessWidget {
     );
   }
 }
+
+/// Verbatim Statute Bottom Sheet displaying Nepal Law Commission provenance,
+/// Act/Chapter/*Dafa* metadata, bilingual tabs, optional Supreme Court NKP
+/// precedent callout, one-tap Copy Text, and Insert Quote into Drafting Canvas
+/// (`US-30`, `US-31`, `US-32`, `US-33`, `US-34`, `US-35`).
+class StatuteBottomSheet extends StatefulWidget {
+  /// Resolved statute or NKP precedent reference to display.
+  final StatuteReference statute;
+
+  /// Initial language tab shown when the sheet opens.
+  final StatuteLanguageTab initialTab;
+
+  /// Whether surrounding UI hints should use Nepali labels.
+  final bool isNepali;
+
+  /// Optional callback invoked when the user taps "Insert Quote into Drafting Canvas".
+  final Future<void> Function(
+    StatuteReference statute,
+    StatuteLanguageTab languageTab,
+  )? onInsertToCanvas;
+
+  /// Creates a [StatuteBottomSheet].
+  const StatuteBottomSheet({
+    super.key,
+    required this.statute,
+    this.initialTab = StatuteLanguageTab.english,
+    this.isNepali = false,
+    this.onInsertToCanvas,
+  });
+
+  @override
+  State<StatuteBottomSheet> createState() => _StatuteBottomSheetState();
+}
+
+class _StatuteBottomSheetState extends State<StatuteBottomSheet> {
+  late StatuteLanguageTab _selectedTab;
+  bool _justCopied = false;
+  bool _isInserting = false;
+  String? _toastMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedTab = widget.initialTab;
+  }
+
+  Future<void> _handleCopy() async {
+    final verbatim = widget.statute.textForTab(_selectedTab);
+    final payload =
+        '${widget.statute.citationLabel} (${widget.statute.actNo})\n$verbatim';
+    await Clipboard.setData(ClipboardData(text: payload));
+    if (!mounted) return;
+    setState(() {
+      _justCopied = true;
+      _toastMessage = _selectedTab == StatuteLanguageTab.nepali
+          ? 'आधिकारिक मूल पाठ क्लिपबोर्डमा कपी गरियो।'
+          : 'Verbatim statute copied to clipboard.';
+    });
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text(_toastMessage!),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _handleInsertToCanvas() async {
+    if (_isInserting || widget.onInsertToCanvas == null) return;
+    setState(() => _isInserting = true);
+    try {
+      await widget.onInsertToCanvas!(widget.statute, _selectedTab);
+      if (!mounted) return;
+      setState(() {
+        _toastMessage = widget.isNepali
+            ? 'उद्धरण ड्राफ्टिङ क्यानभासमा थपियो।'
+            : 'Quote inserted into active Drafting Canvas.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _isInserting = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final verbatimText = widget.statute.textForTab(_selectedTab);
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.85;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: Container(
+        key: const Key('verbatim_statute_bottom_sheet'),
+        decoration: const BoxDecoration(
+          color: AppColors.surfacePure,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                StatuteProvenanceHeader(
+                  statute: widget.statute,
+                  isNepali: widget.isNepali,
+                  onClose: () => Navigator.of(context).maybePop(),
+                ),
+                const SizedBox(height: 14),
+                Flexible(
+                  child: SingleChildScrollView(
+                    key: const Key('statute_sheet_scroll_view'),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        StatuteMetadataGrid(statute: widget.statute),
+                        const SizedBox(height: 12),
+                        StatuteLanguageTabBar(
+                          selectedTab: _selectedTab,
+                          onChanged: (tab) {
+                            setState(() {
+                              _selectedTab = tab;
+                              _justCopied = false;
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                        Container(
+                          key: const Key('statute_verbatim_text_card'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceCanvas,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: AppColors.surfaceHighest,
+                            ),
+                          ),
+                          child: SelectableText(
+                            verbatimText,
+                            key: const Key('statute_verbatim_text'),
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              height: 1.55,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        if (_toastMessage != null) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            key: const Key('statute_inline_toast'),
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceHigh,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              _toastMessage!,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (widget.statute.precedentNote != null) ...[
+                          const SizedBox(height: 12),
+                          StatutePrecedentCallout(
+                            precedent: widget.statute.precedentNote!,
+                            languageTab: _selectedTab,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    StatuteCopyButton(
+                      onCopy: _handleCopy,
+                      justCopied: _justCopied,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        key: const Key('statute_insert_canvas_button'),
+                        onPressed:
+                            widget.onInsertToCanvas == null || _isInserting
+                                ? null
+                                : _handleInsertToCanvas,
+                        icon: _isInserting
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppColors.surfacePure,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.post_add_rounded,
+                                size: 17,
+                                color: AppColors.surfacePure,
+                              ),
+                        label: const Text(
+                          'Insert Quote into Drafting Canvas',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.surfacePure,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primaryBlack,
+                          disabledBackgroundColor: AppColors.surfaceHighest,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 12,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens the [StatuteBottomSheet] with backdrop scrim dismissal, Close (`X`)
+/// button, and drag-down dismissal enabled (`US-30`, `US-35`).
+Future<void> showStatuteBottomSheet({
+  required BuildContext context,
+  required StatuteReference statute,
+  StatuteLanguageTab initialTab = StatuteLanguageTab.english,
+  bool isNepali = false,
+  Future<void> Function(
+    StatuteReference statute,
+    StatuteLanguageTab languageTab,
+  )? onInsertToCanvas,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    isDismissible: true,
+    enableDrag: true,
+    barrierColor: AppColors.primaryBlack.withValues(alpha: 0.45),
+    backgroundColor: Colors.transparent,
+    builder: (_) => StatuteBottomSheet(
+      statute: statute,
+      initialTab: initialTab,
+      isNepali: isNepali,
+      onInsertToCanvas: onInsertToCanvas,
+    ),
+  );
+}
