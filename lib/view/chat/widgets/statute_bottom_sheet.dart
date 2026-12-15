@@ -319,3 +319,101 @@ class StatuteLanguageTabBar extends StatelessWidget {
     );
   }
 }
+
+/// Conditional Supreme Court of Nepal (NKP) Precedent Note callout box
+/// displayed inside the Statute Bottom Sheet (`US-32`).
+class StatutePrecedentCallout extends StatelessWidget {
+  /// Linked NKP precedent note.
+  final NkpPrecedentNote precedent;
+
+  /// Active language tab determining English vs Nepali summary when available.
+  final StatuteLanguageTab languageTab;
+
+  /// Creates a [StatutePrecedentCallout].
+  const StatutePrecedentCallout({
+    super.key,
+    required this.precedent,
+    this.languageTab = StatuteLanguageTab.english,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final summaryText = (languageTab == StatuteLanguageTab.nepali &&
+            precedent.nepaliSummary != null &&
+            precedent.nepaliSummary!.trim().isNotEmpty)
+        ? precedent.nepaliSummary!
+        : precedent.summary;
+
+    return Container(
+      key: const Key('statute_precedent_note_box'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.balance_outlined,
+                size: 14,
+                color: AppColors.primaryBlack,
+              ),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Supreme Court Precedent Note',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ),
+              Container(
+                key: const Key('statute_precedent_bench_badge'),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppColors.surfacePure,
+                  borderRadius: BorderRadius.circular(9999),
+                  border: Border.all(color: AppColors.surfaceHighest),
+                ),
+                child: Text(
+                  precedent.benchType,
+                  style: const TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textOnVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            precedent.decisionId,
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              fontFamily: 'monospace',
+              color: AppColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            summaryText,
+            style: const TextStyle(
+              fontSize: 12.5,
+              height: 1.45,
+              color: AppColors.textPrimary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
