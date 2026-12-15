@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import '../models/grounding_citation.dart';
 import '../models/statute_citation.dart';
 import '../models/statutory_takeaway.dart';
 import 'firebase_bootstrap.dart';
@@ -179,6 +180,10 @@ class ChatMessage {
   /// hydrated from backend/cache metadata).
   final List<StatutoryTakeaway> takeaways;
 
+  /// Extracted or backend-hydrated inline grounding citation chips (`US-29`),
+  /// cached locally and omitted from the 9-field Firestore `ChatMessage` payload.
+  final List<GroundingCitationChip> groundingChips;
+
   ChatMessage({
     required this.id,
     required this.userId,
@@ -195,6 +200,7 @@ class ChatMessage {
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail> citationDetails =
         const <StatuteCitationDetail>[],
+    List<GroundingCitationChip>? groundingChips,
   }) : citationDetails = List<StatuteCitationDetail>.unmodifiable(
          citationDetails,
        ),
@@ -203,6 +209,16 @@ class ChatMessage {
               (ChatHistoryService.normalizeSender(sender) == 'ASSISTANT'
                  ? StatutoryTakeawayParser.parse(content, citations: citations)
                   : const <StatutoryTakeaway>[]),
+        ),
+        groundingChips = List<GroundingCitationChip>.unmodifiable(
+          groundingChips ??
+              (ChatHistoryService.normalizeSender(sender) == 'ASSISTANT'
+                  ? GroundingCitationExtractor.extract(
+                      content: content,
+                      citations: citations,
+                      takeaways: takeaways ?? const <StatutoryTakeaway>[],
+                    )
+                  : const <GroundingCitationChip>[]),
         );
 
   ChatMessage copyWith({
@@ -221,6 +237,7 @@ class ChatMessage {
     DateTime? createdAt,
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail>? citationDetails,
+    List<GroundingCitationChip>? groundingChips,
   }) {
     final nextSender = sender ?? this.sender;
     final nextContent = content ?? this.content;
@@ -235,6 +252,27 @@ class ChatMessage {
                   )
                 : const <StatutoryTakeaway>[])
             : this.takeaways);
+    final List<GroundingCitationChip> nextGroundingChips;
+    if (groundingChips != null) {
+      nextGroundingChips = groundingChips;
+    } else if (content != null || citations != null || takeaways != null) {
+      if (ChatHistoryService.normalizeSender(nextSender) == 'ASSISTANT') {
+        final extracted = GroundingCitationExtractor.extract(
+          content: nextContent,
+          citations: nextCitations,
+          takeaways: nextTakeaways,
+        );
+        nextGroundingChips = _mergeChatGroundingChips(
+          extracted,
+          this.groundingChips,
+          retainExtras: citations == null,
+        );
+      } else {
+        nextGroundingChips = const <GroundingCitationChip>[];
+      }
+    } else {
+      nextGroundingChips = this.groundingChips;
+    }
     return ChatMessage(
       id: id ?? this.id,
       userId: userId ?? this.userId,
@@ -250,6 +288,7 @@ class ChatMessage {
       createdAt: createdAt ?? this.createdAt,
       takeaways: nextTakeaways,
       citationDetails: citationDetails ?? this.citationDetails,
+      groundingChips: nextGroundingChips,
     );
   }
 
@@ -272,6 +311,9 @@ class ChatMessage {
         'citationDetails': citationDetails
             .map((item) => item.toJson())
             .toList(),
+      if (groundingChips.isNotEmpty)
+        'groundingChips':
+            groundingChips.map((chip) => chip.toJson()).toList(),
     };
   }
 
@@ -356,6 +398,20 @@ class ChatMessage {
                 citations: safeCitations,
               )
             : const <StatutoryTakeaway>[]);
+    final explicitChips = _parseChatChipList(
+      json['groundingChips'] ??
+          json['grounding_chips'] ??
+          json['citation_chips'],
+    );
+    final hydratedChips = explicitChips.isNotEmpty
+        ? explicitChips
+        : (normalizedSender == 'ASSISTANT'
+            ? GroundingCitationExtractor.extract(
+                content: safeContent,
+                citations: safeCitations,
+                takeaways: hydratedTakeaways,
+              )
+            : const <GroundingCitationChip>[]);
 
     return ChatMessage(
       id: safeId,
@@ -378,8 +434,100 @@ class ChatMessage {
       createdAt: ChatHistoryService.parseDateTime(json['createdAt']),
       takeaways: hydratedTakeaways,
       citationDetails: parseStatuteCitationDetails(json['citationDetails']),
+      groundingChips: hydratedChips,
     );
   }
+}
+
+List<GroundingCitationChip> _parseChatChipList(Object? raw) {
+  if (raw is! List || raw.isEmpty) {
+    return const <GroundingCitationChip>[];
+  }
+  final chips = <GroundingCitationChip>[];
+  for (final item in raw) {
+    if (item is Map<String, dynamic>) {
+      final chip = GroundingCitationChip.fromJson(item);
+      if (chip.label.isNotEmpty || (chip.url != null && chip.url!.isNotEmpty)) {
+        chips.add(chip);
+      }
+    } else if (item is Map) {
+      final chip = GroundingCitationChip.fromJson(
+        Map<String, dynamic>.from(item),
+      );
+      if (chip.label.isNotEmpty || (chip.url != null && chip.url!.isNotEmpty)) {
+        chips.add(chip);
+      }
+    }
+  }
+  return chips;
+}
+
+List<GroundingCitationChip> _mergeChatGroundingChips(
+  List<GroundingCitationChip> extracted,
+  List<GroundingCitationChip> existing, {
+  required bool retainExtras,
+}) {
+  if (existing.isEmpty) {
+    return extracted;
+  }
+  final byKey = <String, GroundingCitationChip>{};
+  final byUrl = <String, GroundingCitationChip>{};
+  for (final chip in existing) {
+    final key = GroundingCitationExtractor.normalizeKey(chip.label);
+    if (key.isNotEmpty) {
+      byKey[key] = chip;
+    }
+    if (chip.url != null && chip.url!.isNotEmpty) {
+      byUrl[chip.url!.trim().toLowerCase()] = chip;
+    }
+  }
+  final merged = <GroundingCitationChip>[];
+  final seenKeys = <String>{};
+  for (final chip in extracted) {
+    final key = GroundingCitationExtractor.normalizeKey(chip.label);
+    final urlKey = chip.url?.trim().toLowerCase();
+    final prev = byKey[key] ?? (urlKey != null ? byUrl[urlKey] : null);
+    if (prev != null) {
+      final mergedSources = <String>[
+        ...prev.retrievalSources,
+        for (final s in chip.retrievalSources)
+          if (!prev.retrievalSources.contains(s)) s,
+      ];
+      merged.add(
+        prev.copyWith(
+          label: chip.label.isNotEmpty ? chip.label : prev.label,
+          actName: (prev.actName != null && prev.actName!.isNotEmpty)
+              ? prev.actName
+              : chip.actName,
+          sectionNum: (prev.sectionNum != null && prev.sectionNum!.isNotEmpty)
+              ? prev.sectionNum
+              : chip.sectionNum,
+          decisionNumber:
+              (prev.decisionNumber != null && prev.decisionNumber!.isNotEmpty)
+                  ? prev.decisionNumber
+                  : chip.decisionNumber,
+          retrievalSources: mergedSources,
+        ),
+      );
+    } else {
+      merged.add(chip);
+    }
+    if (key.isNotEmpty) {
+      seenKeys.add(key);
+    }
+  }
+  if (retainExtras) {
+    for (final chip in existing) {
+      final key = GroundingCitationExtractor.normalizeKey(chip.label);
+      if (key.isNotEmpty &&
+          !seenKeys.contains(key) &&
+          merged.length < GroundingCitationExtractor.defaultMaxChips) {
+        merged.add(chip);
+        seenKeys.add(key);
+      }
+    }
+  }
+  return merged;
 }
 
 /// Result returned by [ChatHistoryService.appendTurn] and
@@ -602,6 +750,10 @@ class ChatHistoryService {
   static String _cacheKeyForUser(String safeUid) => 'wakil.chats.v1.$safeUid';
   static String _languageKeyForUser(String safeUid) =>
       'wakil.prefs.language.$safeUid';
+  static String _verifiedCitationsKeyForUser(String safeUid) =>
+      'wakil.citations.verified.$safeUid';
+  static String _verifiedCitationTimesKeyForUser(String safeUid) =>
+      'wakil.citations.verified_times.$safeUid';
 
   static List<ChatThread> _sortThreads(Iterable<ChatThread> threads) {
     final sorted = threads.toList()
@@ -753,12 +905,14 @@ class ChatHistoryService {
   }
 
   /// Loads messages for [threadId] under [userId], ordered chronologically by
-  /// `createdAt` ascending.
+  /// `createdAt` ascending, with locally cached citation provenance and
+  /// verification state hydrated.
   Future<List<ChatMessage>> loadMessages(String userId, String threadId) async {
     final safeUid = sanitizeId(userId);
     final safeChatId = sanitizeId(threadId, fallback: 'chat_default');
     final cache = await _readCache(safeUid);
     final firestore = _liveFirestore;
+    final verifiedTimes = await _loadVerifiedCitationTimes(safeUid);
 
     if (firestore != null) {
       try {
@@ -771,16 +925,29 @@ class ChatHistoryService {
             .get()
             .timeout(_operationTimeout);
 
+        final localById = <String, ChatMessage>{
+          for (final msg in (cache.messagesByThread[safeChatId] ?? const <ChatMessage>[]))
+            msg.id: msg,
+        };
         final remoteMessages = <ChatMessage>[];
         for (final doc in snapshot.docs) {
           final data = doc.data();
-          remoteMessages.add(
-            ChatMessage.fromJson(
-              <String, dynamic>{...data, 'userId': data['userId'] ?? safeUid},
-              idOverride: doc.id,
-              chatIdOverride: safeChatId,
-            ),
+          final parsed = ChatMessage.fromJson(
+            <String, dynamic>{...data, 'userId': data['userId'] ?? safeUid},
+            idOverride: doc.id,
+            chatIdOverride: safeChatId,
           );
+          final local = localById[parsed.id];
+          final merged = (local != null && local.groundingChips.isNotEmpty)
+              ? parsed.copyWith(
+                  groundingChips: _mergeChatGroundingChips(
+                    parsed.groundingChips,
+                    local.groundingChips,
+                    retainExtras: true,
+                  ),
+                )
+              : parsed;
+          remoteMessages.add(_applyVerifiedStateToMessage(merged, verifiedTimes));
         }
 
         final sorted = _sortMessages(remoteMessages);
@@ -800,8 +967,169 @@ class ChatHistoryService {
       }
     }
 
-    final local = cache.messagesByThread[safeChatId] ?? const <ChatMessage>[];
+    final local = (cache.messagesByThread[safeChatId] ?? const <ChatMessage>[])
+        .map((msg) => _applyVerifiedStateToMessage(msg, verifiedTimes))
+        .toList();
     return List<ChatMessage>.unmodifiable(_sortMessages(local));
+  }
+
+  /// Marks [label] as verified locally for [userId], updates matching cached
+  /// message citation chips with a UTC timestamp, and persists to local storage.
+  Future<void> verifyCitationChip(String userId, String label) async {
+    final safeUid = sanitizeId(userId);
+    final clean = label.trim();
+    if (clean.isEmpty) {
+      return;
+    }
+    final now = DateTime.now().toUtc();
+    final targetKey = GroundingCitationExtractor.normalizeKey(clean);
+    final existing = await loadVerifiedCitationLabels(safeUid);
+    if (!existing.any(
+      (item) => GroundingCitationExtractor.normalizeKey(item) == targetKey,
+    )) {
+      await _localStore.write(
+        _verifiedCitationsKeyForUser(safeUid),
+        jsonEncode(<String>[...existing, clean]),
+      );
+    }
+
+    final existingTimes = await _loadVerifiedCitationTimes(safeUid);
+    if (!existingTimes.containsKey(targetKey)) {
+      final nextTimes = <String, String>{
+        for (final entry in existingTimes.entries)
+          entry.key: entry.value.toIso8601String(),
+        targetKey: now.toIso8601String(),
+      };
+      await _localStore.write(
+        _verifiedCitationTimesKeyForUser(safeUid),
+        jsonEncode(nextTimes),
+      );
+    }
+
+    final cache = await _readCache(safeUid);
+    var cacheChanged = false;
+    final updatedMessages = <String, List<ChatMessage>>{};
+    cache.messagesByThread.forEach((chatId, msgs) {
+      final nextList = <ChatMessage>[];
+      for (final msg in msgs) {
+        if (msg.groundingChips.isEmpty) {
+          nextList.add(msg);
+          continue;
+        }
+        var msgChanged = false;
+        final nextChips = msg.groundingChips.map((chip) {
+          if (GroundingCitationExtractor.normalizeKey(chip.label) ==
+              targetKey) {
+            msgChanged = true;
+            return chip.copyWith(
+              verified: true,
+              verifiedAt: chip.verifiedAt ?? now,
+            );
+          }
+          return chip;
+        }).toList();
+        if (msgChanged) {
+          cacheChanged = true;
+          nextList.add(msg.copyWith(groundingChips: nextChips));
+        } else {
+          nextList.add(msg);
+        }
+      }
+      updatedMessages[chatId] = nextList;
+    });
+    if (cacheChanged) {
+      await _writeCache(
+        safeUid,
+        _UserChatCache(
+          threads: cache.threads,
+          messagesByThread: updatedMessages,
+        ),
+      );
+    }
+  }
+
+  /// Returns all citation labels verified locally by [userId].
+  Future<List<String>> loadVerifiedCitationLabels(String userId) async {
+    final safeUid = sanitizeId(userId);
+    final raw = await _localStore.read(_verifiedCitationsKeyForUser(safeUid));
+    if (raw == null || raw.isEmpty) {
+      return const <String>[];
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        return const <String>[];
+      }
+      final seen = <String>{};
+      final labels = <String>[];
+      for (final item in decoded) {
+        final clean = item?.toString().trim() ?? '';
+        if (clean.isEmpty) {
+          continue;
+        }
+        final key = GroundingCitationExtractor.normalizeKey(clean);
+        if (seen.add(key)) {
+          labels.add(clean);
+        }
+      }
+      return List<String>.unmodifiable(labels);
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  Future<Map<String, DateTime>> _loadVerifiedCitationTimes(
+    String safeUid,
+  ) async {
+    final result = <String, DateTime>{};
+    final rawTimes = await _localStore.read(
+      _verifiedCitationTimesKeyForUser(safeUid),
+    );
+    if (rawTimes != null && rawTimes.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawTimes);
+        if (decoded is Map) {
+          decoded.forEach((key, value) {
+            final cleanKey = key?.toString().trim() ?? '';
+            final parsed = DateTime.tryParse(value?.toString() ?? '')?.toUtc();
+            if (cleanKey.isNotEmpty && parsed != null) {
+              result[cleanKey] = parsed;
+            }
+          });
+        }
+      } catch (_) {}
+    }
+    final labels = await loadVerifiedCitationLabels(safeUid);
+    for (final label in labels) {
+      result.putIfAbsent(
+        GroundingCitationExtractor.normalizeKey(label),
+        () => DateTime.now().toUtc(),
+      );
+    }
+    return result;
+  }
+
+  ChatMessage _applyVerifiedStateToMessage(
+    ChatMessage message,
+    Map<String, DateTime> verifiedTimes,
+  ) {
+    if (verifiedTimes.isEmpty || message.groundingChips.isEmpty) {
+      return message;
+    }
+    var changed = false;
+    final nextChips = message.groundingChips.map((chip) {
+      final key = GroundingCitationExtractor.normalizeKey(chip.label);
+      final verifiedAt = verifiedTimes[key];
+      if (verifiedAt != null && (!chip.verified || chip.verifiedAt == null)) {
+        changed = true;
+        return chip.copyWith(
+          verified: true,
+          verifiedAt: chip.verifiedAt ?? verifiedAt,
+        );
+      }
+      return chip;
+    }).toList();
+    return changed ? message.copyWith(groundingChips: nextChips) : message;
   }
 
   /// Persists user feedback (`'up'`, `'down'`, or `null` to clear) on
@@ -1054,18 +1382,25 @@ class ChatHistoryService {
       String language,
       List<StatutoryTakeaway> takeaways,
       List<StatuteCitationDetail> citationDetails,
-    })
-    reply;
+      List<GroundingCitationChip> groundingChips,
+    }) reply;
     if (assistantResponse != null && assistantResponse.trim().isNotEmpty) {
       final cleanAnswer = assistantResponse.trim();
       final cleanCitations = clampCitations(citations);
+      final parsedTakeaways = StatutoryTakeawayParser.parse(
+        cleanAnswer,
+        citations: cleanCitations,
+      );
       reply = (
         answer: cleanAnswer,
         citations: cleanCitations,
         language: normalizedLang,
-        takeaways: StatutoryTakeawayParser.parse(
-          cleanAnswer,
+        takeaways: parsedTakeaways,
+        groundingChips: GroundingCitationExtractor.extract(
+          content: cleanAnswer,
           citations: cleanCitations,
+          takeaways: parsedTakeaways,
+          language: normalizedLang,
         ),
         citationDetails: const <StatuteCitationDetail>[],
       );
@@ -1086,19 +1421,32 @@ class ChatHistoryService {
             clampedContent,
             citations: clampedCitations,
           );
-    final assistantMsgObj = ChatMessage(
-      id: _generateId('msg_a'),
-      userId: safeUid,
-      chatId: safeChatId,
-      sender: 'ASSISTANT',
-      content: clampedContent,
-      citations: clampedCitations,
-      hasCanvasDoc: false,
-      canvasDocId: '',
-      flagged: false,
-      createdAt: assistantCreatedAt,
-      takeaways: hydratedTakeaways,
-      citationDetails: reply.citationDetails,
+    final hydratedChips = reply.groundingChips.isNotEmpty
+        ? reply.groundingChips
+        : GroundingCitationExtractor.extract(
+            content: clampedContent,
+            citations: clampedCitations,
+            takeaways: hydratedTakeaways,
+            language: normalizeLanguageCode(reply.language),
+          );
+    final verifiedTimes = await _loadVerifiedCitationTimes(safeUid);
+    final assistantMsgObj = _applyVerifiedStateToMessage(
+      ChatMessage(
+        id: _generateId('msg_a'),
+        userId: safeUid,
+        chatId: safeChatId,
+        sender: 'ASSISTANT',
+        content: clampedContent,
+        citations: clampedCitations,
+        hasCanvasDoc: false,
+        canvasDocId: '',
+        flagged: false,
+        createdAt: assistantCreatedAt,
+        takeaways: hydratedTakeaways,
+        citationDetails: reply.citationDetails,
+        groundingChips: hydratedChips,
+      ),
+      verifiedTimes,
     );
 
     if (chatDocRef != null) {
@@ -1448,6 +1796,7 @@ class ChatHistoryService {
     String language,
     List<StatutoryTakeaway> takeaways,
       List<StatuteCitationDetail> citationDetails,
+      List<GroundingCitationChip> groundingChips,
     })
   >
   _generateAssistantReply({
@@ -1467,13 +1816,21 @@ class ChatHistoryService {
         if (custom.answer.trim().isNotEmpty) {
           final cleanAnswer = custom.answer.trim();
           final cleanCitations = clampCitations(custom.citations);
+          final resolvedLang = normalizeLanguageCode(custom.language);
+          final parsedTakeaways = StatutoryTakeawayParser.parse(
+            cleanAnswer,
+            citations: cleanCitations,
+          );
           return (
             answer: cleanAnswer,
             citations: cleanCitations,
-            language: normalizeLanguageCode(custom.language),
-            takeaways: StatutoryTakeawayParser.parse(
-              cleanAnswer,
+            language: resolvedLang,
+            takeaways: parsedTakeaways,
+            groundingChips: GroundingCitationExtractor.extract(
+              content: cleanAnswer,
               citations: cleanCitations,
+              takeaways: parsedTakeaways,
+              language: resolvedLang,
             ),
             citationDetails: const <StatuteCitationDetail>[],
           );
@@ -1506,6 +1863,7 @@ class ChatHistoryService {
     String language,
     List<StatutoryTakeaway> takeaways,
       List<StatuteCitationDetail> citationDetails,
+      List<GroundingCitationChip> groundingChips,
     })?
   >
   _callBackendChat({
@@ -1572,16 +1930,37 @@ class ChatHistoryService {
       final citationsRaw = decoded['citations'];
       final extractedCitations = <String>[];
       final seenCitations = <String>{};
+      final citationMapChips = <GroundingCitationChip>[];
       if (citationsRaw is List) {
         for (final entry in citationsRaw) {
           String label = '';
           if (entry is Map<String, dynamic>) {
             label =
                 (entry['citation_label'] as String? ??
+                        entry['citationLabel'] as String? ??
                         entry['act_name'] as String? ??
                         entry['doc_id'] as String? ??
                         '')
                     .trim();
+            final chip = GroundingCitationChip.fromJson(entry);
+            if (chip.label.isNotEmpty ||
+                (chip.url != null && chip.url!.isNotEmpty)) {
+              citationMapChips.add(chip);
+            }
+          } else if (entry is Map) {
+            final mapEntry = Map<String, dynamic>.from(entry);
+            label =
+                (mapEntry['citation_label'] as String? ??
+                        mapEntry['citationLabel'] as String? ??
+                        mapEntry['act_name'] as String? ??
+                        mapEntry['doc_id'] as String? ??
+                        '')
+                    .trim();
+            final chip = GroundingCitationChip.fromJson(mapEntry);
+            if (chip.label.isNotEmpty ||
+                (chip.url != null && chip.url!.isNotEmpty)) {
+              citationMapChips.add(chip);
+            }
           } else if (entry is String) {
             label = entry.trim();
           }
@@ -1616,12 +1995,34 @@ class ChatHistoryService {
         );
       }
 
+      final explicitChips = _parseChatChipList(
+        decoded['citation_chips'] ??
+            decoded['groundingChips'] ??
+            decoded['grounding_chips'],
+      );
+      final chunkChips = _parseChatChipList(decoded['chunks']);
+      final webChips = _parseChatChipList(decoded['web_results']);
+      final mergedExplicit = _combineBackendChips(
+        primary: explicitChips,
+        chunks: chunkChips,
+        citationMaps: citationMapChips,
+        webResults: webChips,
+      );
+      final resolvedChips = GroundingCitationExtractor.extract(
+        content: resolvedAnswer,
+        citations: clampedCitations,
+        takeaways: resolvedTakeaways,
+        explicitChips: mergedExplicit.isEmpty ? null : mergedExplicit,
+        language: responseLang,
+      );
+
       return (
         answer: resolvedAnswer,
         citations: clampedCitations,
         language: responseLang,
         takeaways: resolvedTakeaways,
         citationDetails: parseStatuteCitationDetails(citationsRaw),
+        groundingChips: resolvedChips,
       );
     } catch (error) {
       debugPrint('Wakil ChatHistoryService backend chat fallback: $error');
@@ -1631,12 +2032,74 @@ class ChatHistoryService {
     }
   }
 
+  static List<GroundingCitationChip> _combineBackendChips({
+    required List<GroundingCitationChip> primary,
+    required List<GroundingCitationChip> chunks,
+    required List<GroundingCitationChip> citationMaps,
+    required List<GroundingCitationChip> webResults,
+  }) {
+    if (primary.isEmpty) {
+      return <GroundingCitationChip>[
+        ...citationMaps,
+        ...chunks,
+        ...webResults,
+      ];
+    }
+    final byChunkId = <String, GroundingCitationChip>{};
+    for (final c in <GroundingCitationChip>[...chunks, ...citationMaps]) {
+      if (c.chunkId != null && c.chunkId!.isNotEmpty) {
+        byChunkId[c.chunkId!] = c;
+      }
+    }
+    final enriched = primary.map((chip) {
+      final chunk = (chip.chunkId != null && byChunkId.containsKey(chip.chunkId))
+          ? byChunkId[chip.chunkId!]
+          : null;
+      if (chunk == null) {
+        return chip;
+      }
+      final sources = <String>[
+        ...chip.retrievalSources,
+        for (final s in chunk.retrievalSources)
+          if (!chip.retrievalSources.contains(s)) s,
+      ];
+      return chip.copyWith(
+        actName: (chip.actName != null && chip.actName!.isNotEmpty)
+            ? chip.actName
+            : chunk.actName,
+        sectionNum: (chip.sectionNum != null && chip.sectionNum!.isNotEmpty)
+            ? chip.sectionNum
+            : chunk.sectionNum,
+        decisionNumber:
+            (chip.decisionNumber != null && chip.decisionNumber!.isNotEmpty)
+                ? chip.decisionNumber
+                : chunk.decisionNumber,
+        docId: (chip.docId != null && chip.docId!.isNotEmpty)
+            ? chip.docId
+            : chunk.docId,
+        snippet: (chip.snippet != null && chip.snippet!.isNotEmpty)
+            ? chip.snippet
+            : chunk.snippet,
+        retrievalSources: sources,
+        score: chip.score ?? chunk.score,
+        url: (chip.url != null && chip.url!.isNotEmpty) ? chip.url : chunk.url,
+      );
+    }).toList();
+    return <GroundingCitationChip>[
+      ...enriched,
+      ...chunks,
+      ...citationMaps,
+      ...webResults,
+    ];
+  }
+
   static ({
     String answer,
     List<String> citations,
     String language,
     List<StatutoryTakeaway> takeaways,
     List<StatuteCitationDetail> citationDetails,
+    List<GroundingCitationChip> groundingChips,
   })
   _buildNepalLawFallbackReply({
     required String query,
@@ -1651,18 +2114,29 @@ class ChatHistoryService {
       String language,
       List<StatutoryTakeaway> takeaways,
       List<StatuteCitationDetail> citationDetails,
+      List<GroundingCitationChip> groundingChips,
     })
     buildResult({
       required String answer,
       required List<String> citations,
       required String language,
     }) {
+      final takeaways = StatutoryTakeawayParser.parse(
+        answer,
+        citations: citations,
+      );
       return (
         answer: answer,
         citations: citations,
         language: language,
-        takeaways: StatutoryTakeawayParser.parse(answer, citations: citations),
+        takeaways: takeaways,
         citationDetails: const <StatuteCitationDetail>[],
+        groundingChips: GroundingCitationExtractor.extract(
+          content: answer,
+          citations: citations,
+          takeaways: takeaways,
+          language: language,
+        ),
       );
     }
 
