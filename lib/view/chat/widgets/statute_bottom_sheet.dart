@@ -133,3 +133,122 @@ class StatuteProvenanceHeader extends StatelessWidget {
     );
   }
 }
+
+/// Structured monochrome metadata cards for Act No., Chapter, and Section
+/// (*Dafa*) details (`US-30`).
+class StatuteMetadataGrid extends StatelessWidget {
+  /// Statute reference providing the official metadata fields.
+  final StatuteReference statute;
+
+  /// Creates a [StatuteMetadataGrid].
+  const StatuteMetadataGrid({
+    super.key,
+    required this.statute,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isNkp = statute.kind == CitationKind.nkpPrecedent;
+    final sectionLabel = isNkp
+        ? 'DECISION NO.'
+        : (statute.actName.toLowerCase().contains('constitution')
+            ? 'ARTICLE (धारा)'
+            : 'SECTION (दफा)');
+    final sectionValue = statute.sectionNumber.trim().isNotEmpty
+        ? statute.sectionNumber
+        : '—';
+
+    return Container(
+      key: const Key('statute_metadata_grid'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceCanvas,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.surfaceHighest),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _MetadataCell(
+                  label: isNkp ? 'VOLUME / REF' : 'ACT NO.',
+                  value: statute.actNo.isNotEmpty ? statute.actNo : '—',
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _MetadataCell(
+                  label: sectionLabel,
+                  value: sectionValue,
+                  monospace: true,
+                ),
+              ),
+            ],
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Divider(height: 1, color: AppColors.surfaceHighest),
+          ),
+          _MetadataCell(
+            label: isNkp ? 'MATTER / CLASSIFICATION' : 'CHAPTER / PART',
+            value: statute.chapter.isNotEmpty ? statute.chapter : '—',
+          ),
+          if (statute.sectionTitle.trim().isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              statute.sectionTitle,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textOnVariant,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _MetadataCell extends StatelessWidget {
+  final String label;
+  final String value;
+  final bool monospace;
+
+  const _MetadataCell({
+    required this.label,
+    required this.value,
+    this.monospace = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.6,
+            color: AppColors.textMuted,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            fontFamily: monospace ? 'monospace' : null,
+            color: AppColors.textPrimary,
+          ),
+        ),
+      ],
+    );
+  }
+}
