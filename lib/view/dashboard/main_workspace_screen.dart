@@ -13,6 +13,8 @@ import '../../services/prompt_backend_service.dart';
 import '../../services/prompt_database_service.dart';
 import '../../services/session_service.dart';
 import '../chat/widgets/floating_prompt_bar.dart';
+import '../chat/widgets/grounding_citation_chip.dart';
+import '../chat/widgets/grounding_citation_inspector_sheet.dart';
 import '../chat/widgets/statute_citation_bottom_sheet.dart';
 import '../chat/widgets/statutory_takeaways_card.dart';
 
@@ -69,6 +71,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   int _lastMessageCount = 0;
   int _lastTailContentLength = 0;
   bool _lastIsSending = false;
+  Set<String> _verifiedCitationKeys = <String>{};
+  String? _selectedCitationKey;
 
   static const List<({IconData icon, String enPrompt, String npPrompt})>
   _suggestedTopics = [
@@ -195,12 +199,20 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         _backendService.dispose();
       }
       _pendingBridgeUserMessage = null;
+      _verifiedCitationKeys = <String>{};
+      _selectedCitationKey = null;
       _initBackendService();
       if (_usesExternalPromptBackend) {
         unawaited(_initializeExternalBackendState());
       } else {
         unawaited(_hydrateWorkspace());
       }
+    } else if (oldWidget.userId != widget.userId ||
+        oldWidget.userIdentifier != widget.userIdentifier ||
+        oldWidget.chatHistoryService != widget.chatHistoryService) {
+      _verifiedCitationKeys = <String>{};
+      _selectedCitationKey = null;
+      unawaited(_loadVerifiedCitations());
     }
   }
 
@@ -274,10 +286,31 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       );
   }
 
+  Future<void> _loadVerifiedCitations() async {
+    try {
+      final labels = _usesExternalPromptBackend
+          ? await _backendService.loadVerifiedCitationLabels()
+          : await _chatService.loadVerifiedCitationLabels(_effectiveUserId);
+      if (!mounted || labels.isEmpty) {
+        return;
+      }
+      setState(() {
+        _verifiedCitationKeys = <String>{
+          ..._verifiedCitationKeys,
+          for (final label in labels)
+            GroundingCitationExtractor.normalizeKey(label),
+        };
+      });
+    } catch (error) {
+      debugPrint('Wakil verified citations load warning: $error');
+    }
+  }
+
   Future<void> _initializeExternalBackendState() async {
     await Future.wait<void>(<Future<void>>[
       _loadSavedLanguagePreference(),
       _backendService.restoreDraft(),
+      _loadVerifiedCitations(),
     ]);
     await _refreshRecentSessions();
   }
@@ -300,6 +333,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     final startGeneration = _threadsGeneration;
     await Future.wait<void>(<Future<void>>[
       _loadSavedLanguagePreference(),
+      _loadVerifiedCitations(),
       () async {
         try {
           final loadedThreads = await _chatService.loadThreads(
@@ -437,6 +471,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         citations: result.assistantMessage.citations,
         takeaways: result.assistantMessage.takeaways,
         citationDetails: result.assistantMessage.citationDetails,
+        groundingChips: result.assistantMessage.groundingChips,
       );
     } catch (error) {
       if (mounted) {
@@ -940,8 +975,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         citations: message.citations,
         feedback: message.feedback ?? (message.flagged ? 'down' : null),
         isStreaming: message.isStreaming,
-        explicitTakeaways: message.takeaways,
         citationDetails: message.citationDetails,
+        explicitChips: message.groundingChips,
       );
     }
     final isVoice =
@@ -965,8 +1000,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         citations: message.citations,
         feedback: message.feedback ?? (message.flagged ? 'down' : null),
         isStreaming: message.isStreaming,
-        explicitTakeaways: message.takeaways,
         citationDetails: message.citationDetails,
+        explicitChips: message.groundingChips,
       );
     }
     return _buildUserBubble(
@@ -1093,103 +1128,289 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
-  /// Opens the verbatim statute sheet for a tapped citation chip (`US-32`).
-  void _showStatuteCitationForLabel(
-    String label,
-    List<StatuteCitationDetail> citationDetails,
-  ) {
-    final detail = StatuteCitationDetail.resolveForLabel(
+  Future<void> _handleInspectCitationChip(
+    GroundingCitationChip chip, {
+    String? messageId,
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
+  }) async {
+    final targetLabel = chip.label.trim().isNotEmpty
+        ? chip.label.trim()
+        : chip.displayBadge.trim();
+    final normalizedKey = GroundingCitationExtractor.normalizeKey(targetLabel);
+    final verifiedAt = chip.verifiedAt ?? DateTime.now().toUtc();
+
+    setState(() {
+      _selectedCitationKey = normalizedKey;
+      if (normalizedKey.isNotEmpty) {
+        _verifiedCitationKeys = <String>{
+          ..._verifiedCitationKeys,
+          normalizedKey,
+        };
+      }
+      if (!_usesExternalPromptBackend) {
+        _messages = _messages.map((msg) {
+          if (messageId != null && msg.id != messageId) {
+            return msg;
+          }
+          if (msg.groundingChips.isEmpty) {
+            return msg;
+          }
+          var changed = false;
+          final nextChips = msg.groundingChips.map((item) {
+            if (GroundingCitationExtractor.normalizeKey(item.label) ==
+                normalizedKey) {
+              changed = true;
+              return item.copyWith(
+                verified: true,
+                verifiedAt: item.verifiedAt ?? verifiedAt,
+              );
+            }
+            return item;
+          }).toList();
+          return changed ? msg.copyWith(groundingChips: nextChips) : msg;
+        }).toList(growable: false);
+      }
+    });
+
+    Future<void>? persistFuture;
+    if (targetLabel.isNotEmpty) {
+      persistFuture = _usesExternalPromptBackend
+          ? _backendService.recordCitationVerification(
+              targetLabel,
+              messageId: messageId,
+            )
+          : _chatService.verifyCitationChip(_effectiveUserId, targetLabel);
+      unawaited(
+        persistFuture.catchError((Object error) {
+          debugPrint('Wakil citation verification warning: $error');
+        }),
+      );
+    }
+
+    final inspectedChip = chip.copyWith(
+      verified: true,
+      verifiedAt: verifiedAt,
+    );
+    final resolvedDetail = StatuteCitationDetail.resolveForLabel(
       citationDetails,
-      label,
+      targetLabel,
     );
-    unawaited(
-      showStatuteCitationBottomSheet(context, detail, isNepali: _isNepali),
-    );
+    final hasStatuteBody =
+        resolvedDetail.textNp.trim().isNotEmpty ||
+        resolvedDetail.textEn.trim().isNotEmpty ||
+        resolvedDetail.text.trim().isNotEmpty;
+    final shouldShowStatuteSheet =
+        citationDetails.isNotEmpty &&
+        (hasStatuteBody || resolvedDetail.hasPrecedentNotes);
+
+    try {
+      if (shouldShowStatuteSheet) {
+        await showStatuteCitationBottomSheet(
+          context,
+          resolvedDetail,
+          isNepali: _isNepali,
+        );
+      } else {
+        await showGroundingCitationInspectorSheet(
+          context,
+          chip: inspectedChip,
+          isNepali: _isNepali,
+        );
+      }
+      if (persistFuture != null) {
+        await persistFuture.catchError((_) {});
+      }
+    } finally {
+      if (mounted && _selectedCitationKey == normalizedKey) {
+        setState(() {
+          _selectedCitationKey = null;
+        });
+      }
+    }
   }
 
-  void _handleVerifyOpinion(List<String> citations) {
+  void _handleVerifyOpinion(
+    List<String> citations, {
+    List<GroundingCitationChip> groundingChips =
+        const <GroundingCitationChip>[],
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
+    String? messageId,
+  }) {
+    final effectiveChips = groundingChips.isNotEmpty
+        ? groundingChips
+        : GroundingCitationExtractor.extract(
+            content: '',
+            citations: citations,
+            language: _language,
+          );
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: AppColors.surfacePure,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetContext) {
+        final maxHeight = MediaQuery.sizeOf(sheetContext).height * 0.72;
         return SafeArea(
-          child: Padding(
-            key: const Key('verify_citations_sheet'),
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.verified_outlined,
-                      size: 18,
-                      color: AppColors.primaryBlack,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _tr(
-                          'Statutory Grounding Verification',
-                          'कानुनी स्रोत प्रमाणीकरण',
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: Padding(
+              key: const Key('verify_citations_sheet'),
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.verified_outlined,
+                        size: 18,
+                        color: AppColors.primaryBlack,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _tr(
+                            'Statutory Grounding Verification',
+                            'कानुनी स्रोत प्रमाणीकरण',
+                          ),
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textPrimary,
+                          ),
                         ),
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    effectiveChips.isEmpty
+                        ? _tr(
+                            'This summary uses general Nepalese constitutional and statutory principles. Verify specific sections with an advocate.',
+                            'यो सार नेपालको सामान्य संवैधानिक तथा कानुनी सिद्धान्तमा आधारित छ।',
+                          )
+                        : _tr(
+                            'Grounded against ${effectiveChips.length} Nepalese statutory reference(s). Tap any citation to inspect:',
+                            '${effectiveChips.length} नेपाली कानुनी सन्दर्भहरूसँग प्रमाणित। विवरण हेर्न थिच्नुहोस्:',
+                          ),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  if (effectiveChips.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (var i = 0; i < effectiveChips.length; i++)
+                              Builder(
+                                builder: (_) {
+                                  final chip = effectiveChips[i];
+                                  final keyNorm =
+                                      GroundingCitationExtractor.normalizeKey(
+                                        chip.label,
+                                      );
+                                  final isVerified =
+                                      chip.verified ||
+                                      _verifiedCitationKeys.contains(keyNorm);
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 6),
+                                    child: InkWell(
+                                      key: ValueKey<String>(
+                                        'verify_sheet_citation_$i',
+                                      ),
+                                      borderRadius: BorderRadius.circular(12),
+                                      onTap: () {
+                                        Navigator.of(sheetContext).pop();
+                                        unawaited(
+                                          _handleInspectCitationChip(
+                                            chip,
+                                            messageId: messageId,
+                                            citationDetails: citationDetails,
+                                          ),
+                                        );
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 8,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: GroundingCitationChipWidget
+                                              .backgroundColorFor(
+                                                chip.sourceType,
+                                              ),
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                          border: Border.all(
+                                            color: isVerified
+                                                ? AppColors.primaryBlack
+                                                : AppColors.surfaceHighest,
+                                            width: isVerified ? 1.2 : 1.0,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              GroundingCitationChipWidget
+                                                  .iconFor(chip.sourceType),
+                                              size: 14,
+                                              color: AppColors.textPrimary,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                chip.label,
+                                                style: const TextStyle(
+                                                  fontFamily: 'monospace',
+                                                  fontFamilyFallback:
+                                                      GroundingCitationChipWidget
+                                                          .monospaceFontFallback,
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: AppColors.textPrimary,
+                                                ),
+                                              ),
+                                            ),
+                                            if (isVerified) ...[
+                                              const SizedBox(width: 6),
+                                              const Icon(
+                                                Icons.verified_rounded,
+                                                size: 14,
+                                                color: AppColors.primaryBlack,
+                                              ),
+                                            ],
+                                            const SizedBox(width: 4),
+                                            const Icon(
+                                              Icons.north_east,
+                                              size: 12,
+                                              color: AppColors.textSecondary,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
                         ),
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  citations.isEmpty
-                      ? _tr(
-                          'This summary uses general Nepalese constitutional and statutory principles. Verify specific sections with an advocate.',
-                          'यो सार नेपालको सामान्य संवैधानिक तथा कानुनी सिद्धान्तमा आधारित छ।',
-                        )
-                      : _tr(
-                          'Grounded against ${citations.length} Nepalese statutory reference(s):',
-                          '${citations.length} नेपाली कानुनी सन्दर्भहरूसँग प्रमाणित:',
-                        ),
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-                if (citations.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  for (final cite in citations)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.gavel_outlined,
-                            size: 14,
-                            color: AppColors.textPrimary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              cite,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textPrimary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
                 ],
-              ],
+              ),
             ),
           ),
         );
@@ -1293,6 +1514,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     List<StatutoryTakeaway>? explicitTakeaways,
     List<StatuteCitationDetail> citationDetails =
         const <StatuteCitationDetail>[],
+    List<GroundingCitationChip>? explicitChips,
   }) {
     final parsed = StatutoryTakeawayParser.splitContent(
       content,
@@ -1305,6 +1527,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
     final leadSummary = parsed.leadSummary.trim();
     final takeaways = parsed.takeaways;
+    final groundingChips = GroundingCitationExtractor.extract(
+      content: content,
+      citations: citations,
+      takeaways: takeaways,
+      explicitChips: explicitChips,
+      language: _language,
+    );
     final disclaimerNote = parsed.disclaimerNote?.trim();
     final hasDisclaimer = disclaimerNote != null && disclaimerNote.isNotEmpty;
     final hasFallbackBody =
@@ -1348,8 +1577,15 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 messageId: messageId,
                 takeaways: takeaways,
                 isNepali: _isNepali,
-                onCitationTap: (label) =>
-                    _showStatuteCitationForLabel(label, citationDetails),
+                verifiedCitationKeys: _verifiedCitationKeys,
+                groundingChips: groundingChips,
+                onCitationChipTap: (chip) => unawaited(
+                  _handleInspectCitationChip(
+                    chip,
+                    messageId: messageId,
+                    citationDetails: citationDetails,
+                  ),
+                ),
               ),
             ],
             if (sections.nepaliSummary.isNotEmpty) ...[
@@ -1395,56 +1631,39 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 isNepali: _isNepali,
               ),
             ],
-            if (citations.isNotEmpty) ...[
+            if (groundingChips.isNotEmpty) ...[
               const SizedBox(height: 12),
               Wrap(
+                key: ValueKey<String>('grounding_chips_cluster_$messageId'),
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  for (int i = 0; i < citations.length; i++)
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => _showStatuteCitationForLabel(
-                        citations[i],
-                        citationDetails,
-                      ),
-                      child: Container(
-                      key: ValueKey<String>('us17_citation_${messageId}_$i'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceLow,
-                        borderRadius: BorderRadius.circular(9999),
-                        border: Border.all(
-                            color: AppColors.outlineVariant.withValues(
-                              alpha: 0.7,
-                            ),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.gavel_outlined,
-                            size: 12,
-                            color: AppColors.textPrimary,
-                          ),
-                          const SizedBox(width: 5),
-                          Flexible(
-                            child: Text(
-                              citations[i],
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textOnVariant,
-                              ),
+                  for (int i = 0; i < groundingChips.length; i++)
+                    Builder(
+                      builder: (_) {
+                        final chip = groundingChips[i];
+                        final normalizedKey =
+                            GroundingCitationExtractor.normalizeKey(chip.label);
+                        final isVerified =
+                            chip.verified ||
+                            _verifiedCitationKeys.contains(normalizedKey);
+                        final isSelected =
+                            _selectedCitationKey == normalizedKey;
+                        return GroundingCitationChipWidget(
+                          key: ValueKey<String>('us17_citation_${messageId}_$i'),
+                          chip: chip,
+                          isVerified: isVerified,
+                          isSelected: isSelected,
+                          isNepali: _isNepali,
+                          onTap: () => unawaited(
+                            _handleInspectCitationChip(
+                              chip,
+                              messageId: messageId,
+                              citationDetails: citationDetails,
                             ),
                           ),
-                        ],
-                      ),
-                    ),
+                        );
+                      },
                     ),
                 ],
               ),
@@ -1469,7 +1688,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     buttonKey: ValueKey<String>('action_verify_$messageId'),
                     icon: Icons.verified_outlined,
                     label: _tr('Verify', 'प्रमाणित'),
-                    onTap: () => _handleVerifyOpinion(citations),
+                    onTap: () => _handleVerifyOpinion(
+                      citations,
+                      groundingChips: groundingChips,
+                      citationDetails: citationDetails,
+                      messageId: messageId,
+                    ),
                   ),
                   _buildActionChipButton(
                     buttonKey: ValueKey<String>('action_share_$messageId'),
