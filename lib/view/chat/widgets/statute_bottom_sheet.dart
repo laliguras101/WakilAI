@@ -252,3 +252,70 @@ class _MetadataCell extends StatelessWidget {
     );
   }
 }
+
+/// Segmented tab bar toggling between authentic Nepali statutory text and
+/// authorized English translation inside the Statute Bottom Sheet (`US-31`).
+class StatuteLanguageTabBar extends StatelessWidget {
+  /// Currently selected language tab.
+  final StatuteLanguageTab selectedTab;
+
+  /// Callback invoked when the user switches tabs.
+  final ValueChanged<StatuteLanguageTab> onChanged;
+
+  /// Creates a [StatuteLanguageTabBar].
+  const StatuteLanguageTabBar({
+    super.key,
+    required this.selectedTab,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('statute_language_tab_bar'),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.surfaceHighest),
+      ),
+      child: Row(
+        children: [
+          for (final tab in StatuteLanguageTab.values)
+            Expanded(
+              child: GestureDetector(
+                key: ValueKey<String>('statute_tab_${tab.name}'),
+                onTap: () => onChanged(tab),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selectedTab == tab
+                        ? AppColors.primaryBlack
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Text(
+                    tab.label,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: selectedTab == tab
+                          ? AppColors.surfacePure
+                          : AppColors.textOnVariant,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
