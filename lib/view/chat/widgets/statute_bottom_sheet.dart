@@ -417,3 +417,48 @@ class StatutePrecedentCallout extends StatelessWidget {
     );
   }
 }
+
+/// One-tap "Copy Text" button inside the verbatim statute card (`US-33`).
+class StatuteCopyButton extends StatelessWidget {
+  /// Callback triggered when tapped.
+  final VoidCallback onCopy;
+
+  /// Whether the button should show a transient copied confirmation label.
+  final bool justCopied;
+
+  /// Creates a [StatuteCopyButton].
+  const StatuteCopyButton({
+    super.key,
+    required this.onCopy,
+    this.justCopied = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      key: const Key('statute_copy_text_button'),
+      onPressed: onCopy,
+      icon: Icon(
+        justCopied ? Icons.check_rounded : Icons.copy_rounded,
+        size: 16,
+        color: AppColors.primaryBlack,
+      ),
+      label: Text(
+        justCopied ? 'Copied' : 'Copy Text',
+        style: const TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+          color: AppColors.primaryBlack,
+        ),
+      ),
+      style: OutlinedButton.styleFrom(
+        backgroundColor: AppColors.surfacePure,
+        side: const BorderSide(color: AppColors.outlineVariant),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+    );
+  }
+}
