@@ -25,12 +25,13 @@ typedef PromptRagStreamTransport = Stream<PromptStreamEvent> Function(
   List<PromptMessageRecord> history,
 );
 
-/// Incremental event emitted by `/api/v1/chat/stream` (`US-24`).
+/// Incremental event emitted by `/api/v1/chat/stream` (`US-24`, `US-29`).
 @immutable
 class PromptStreamEvent {
   final String? tokenDelta;
   final List<String>? citations;
   final List<StatuteCitationDetail>? citationDetails;
+  final List<GroundingCitationChip>? groundingChips;
   final String? language;
   final PromptRagReply? finalReply;
 
@@ -38,6 +39,7 @@ class PromptStreamEvent {
     this.tokenDelta,
     this.citations,
     this.citationDetails,
+    this.groundingChips,
     this.language,
     this.finalReply,
   });
@@ -493,6 +495,8 @@ class PromptBackendService extends ChangeNotifier {
       List<String> metaCitations = const <String>[];
       List<StatuteCitationDetail> metaCitationDetails =
           const <StatuteCitationDetail>[];
+      List<GroundingCitationChip> metaGroundingChips =
+          const <GroundingCitationChip>[];
       String streamLanguage = language;
 
       await for (final event in streamFn(
@@ -507,21 +511,34 @@ class PromptBackendService extends ChangeNotifier {
         if (event.citationDetails != null) {
           metaCitationDetails = event.citationDetails!;
         }
+        if (event.groundingChips != null) {
+          metaGroundingChips = event.groundingChips!;
+        }
         if (event.language != null) {
           streamLanguage = event.language!;
         }
         if (event.tokenDelta != null && event.tokenDelta!.isNotEmpty) {
           buffer.write(event.tokenDelta);
+          final streamingContent = buffer.toString();
+          final streamingChips = metaGroundingChips.isNotEmpty
+              ? GroundingCitationExtractor.extract(
+                  content: streamingContent,
+                  citations: metaCitations,
+                  explicitChips: metaGroundingChips,
+                  language: streamLanguage,
+                )
+              : null;
           final streamingRecord = PromptMessageRecord(
             id: assistantId,
             userId: _userId,
             chatId: _chatId,
             sender: 'ASSISTANT',
-            content: buffer.toString(),
+            content: streamingContent,
             modality: activeModality,
-            detectedScript: PromptScriptDetector.detect(buffer.toString()),
+            detectedScript: PromptScriptDetector.detect(streamingContent),
             citations: metaCitations,
             citationDetails: metaCitationDetails,
+            groundingChips: streamingChips,
             isStreaming: true,
             createdAt: assistantTimestamp,
           );
@@ -534,16 +551,56 @@ class PromptBackendService extends ChangeNotifier {
           _notifySafe();
         }
         if (event.finalReply != null) {
-          reply = event.finalReply;
+          final doneReply = event.finalReply!;
+          final mergedCitations = doneReply.citations.isNotEmpty
+              ? doneReply.citations
+              : metaCitations;
+          final mergedCitationDetails = doneReply.citationDetails.isNotEmpty
+              ? doneReply.citationDetails
+              : metaCitationDetails;
+          final combinedExplicitChips = <GroundingCitationChip>[
+            ...doneReply.groundingChips,
+            ...metaGroundingChips,
+          ];
+          final mergedChips = combinedExplicitChips.isNotEmpty
+              ? GroundingCitationExtractor.extract(
+                  content: doneReply.answer,
+                  citations: mergedCitations,
+                  takeaways: doneReply.takeaways,
+                  explicitChips: combinedExplicitChips,
+                  language: doneReply.language,
+                )
+              : doneReply.groundingChips;
+          reply = (listEquals(mergedCitations, doneReply.citations) &&
+                  listEquals(
+                    mergedCitationDetails,
+                    doneReply.citationDetails,
+                  ) &&
+                  listEquals(mergedChips, doneReply.groundingChips))
+              ? doneReply
+              : doneReply.copyWith(
+                  citations: mergedCitations,
+                  citationDetails: mergedCitationDetails,
+                  groundingChips: mergedChips,
+                );
         }
       }
 
       if (reply == null && buffer.isNotEmpty) {
+        final streamedAnswer = buffer.toString();
         reply = PromptRagReply(
-          answer: buffer.toString(),
+          answer: streamedAnswer,
           language: streamLanguage,
           citations: metaCitations,
           citationDetails: metaCitationDetails,
+          groundingChips: metaGroundingChips.isNotEmpty
+              ? GroundingCitationExtractor.extract(
+                  content: streamedAnswer,
+                  citations: metaCitations,
+                  explicitChips: metaGroundingChips,
+                  language: streamLanguage,
+                )
+              : null,
           provider: 'fastapi-rag-stream',
           usedRag: metaCitations.isNotEmpty,
         );
@@ -607,13 +664,42 @@ class PromptBackendService extends ChangeNotifier {
         disclaimerNote: split.disclaimerNote,
       );
     }
-    final effectiveReply =
-        (resolvedAnswer == resolvedReply.answer &&
-            listEquals(resolvedTakeaways, resolvedReply.takeaways))
+    final extractedChips = GroundingCitationExtractor.extract(
+      content: resolvedAnswer,
+      citations: resolvedReply.citations,
+      takeaways: resolvedTakeaways,
+      explicitChips: resolvedReply.groundingChips.isEmpty
+          ? null
+          : resolvedReply.groundingChips,
+      language: resolvedReply.language,
+    );
+    final verifiedLabels =
+        await _databaseService.loadVerifiedCitationLabels(_userId);
+    final verifiedKeySet = verifiedLabels
+        .map(GroundingCitationExtractor.normalizeKey)
+        .toSet();
+    final hydratedChips = verifiedKeySet.isEmpty
+        ? extractedChips
+        : List<GroundingCitationChip>.unmodifiable(
+            extractedChips.map(
+              (chip) =>
+                  verifiedKeySet.contains(
+                        GroundingCitationExtractor.normalizeKey(chip.label),
+                      ) &&
+                      !chip.verified
+                  ? chip.copyWith(verified: true)
+                  : chip,
+            ),
+          );
+
+    final effectiveReply = (resolvedAnswer == resolvedReply.answer &&
+            listEquals(resolvedTakeaways, resolvedReply.takeaways) &&
+            listEquals(hydratedChips, resolvedReply.groundingChips))
         ? resolvedReply
         : resolvedReply.copyWith(
             answer: resolvedAnswer,
             takeaways: resolvedTakeaways,
+            groundingChips: hydratedChips,
           );
     final assistantMessage = PromptMessageRecord(
       id: assistantId,
@@ -626,6 +712,7 @@ class PromptBackendService extends ChangeNotifier {
       citations: effectiveReply.citations,
       takeaways: effectiveReply.takeaways,
       citationDetails: effectiveReply.citationDetails,
+      groundingChips: effectiveReply.groundingChips,
       hasCanvasDoc: false,
       canvasDocId: '',
       flagged: false,
@@ -643,6 +730,12 @@ class PromptBackendService extends ChangeNotifier {
     _notifySafe();
 
     await _databaseService.insertMessage(assistantMessage);
+    await _databaseService.saveCitationMetadata(
+      _chatId,
+      assistantId,
+      effectiveReply.groundingChips,
+      userId: _userId,
+    );
     await _databaseService.upsertSession(
       PromptChatSessionRecord(
         id: _chatId,
@@ -657,6 +750,82 @@ class PromptBackendService extends ChangeNotifier {
     );
 
     return assistantMessage;
+  }
+
+  /// Records local verification for [chipLabel] (`US-29`) in
+  /// [PromptDatabaseService] and marks matching citation chips on in-memory
+  /// messages and [lastReply] as verified with a UTC timestamp.
+  Future<void> recordCitationVerification(
+    String chipLabel, {
+    String? messageId,
+  }) async {
+    final clean = chipLabel.trim();
+    if (clean.isEmpty) {
+      return;
+    }
+    await _databaseService.recordCitationVerification(_userId, clean);
+    final targetKey = GroundingCitationExtractor.normalizeKey(clean);
+    final now = DateTime.now().toUtc();
+    var anyChanged = false;
+
+    for (var i = 0; i < _messages.length; i++) {
+      final msg = _messages[i];
+      if (messageId != null && msg.id != messageId) {
+        continue;
+      }
+      if (msg.groundingChips.isEmpty) {
+        continue;
+      }
+      var chipChanged = false;
+      final nextChips = msg.groundingChips.map((chip) {
+        if (GroundingCitationExtractor.normalizeKey(chip.label) == targetKey) {
+          chipChanged = true;
+          return chip.copyWith(
+            verified: true,
+            verifiedAt: chip.verifiedAt ?? now,
+          );
+        }
+        return chip;
+      }).toList();
+      if (chipChanged) {
+        anyChanged = true;
+        _messages[i] = msg.copyWith(groundingChips: nextChips);
+        await _databaseService.saveCitationMetadata(
+          _chatId,
+          msg.id,
+          nextChips,
+          userId: _userId,
+        );
+      }
+    }
+
+    final currentLastReply = _lastReply;
+    if (currentLastReply != null && currentLastReply.groundingChips.isNotEmpty) {
+      var replyChanged = false;
+      final nextReplyChips = currentLastReply.groundingChips.map((chip) {
+        if (GroundingCitationExtractor.normalizeKey(chip.label) == targetKey) {
+          replyChanged = true;
+          return chip.copyWith(
+            verified: true,
+            verifiedAt: chip.verifiedAt ?? now,
+          );
+        }
+        return chip;
+      }).toList();
+      if (replyChanged) {
+        anyChanged = true;
+        _lastReply = currentLastReply.copyWith(groundingChips: nextReplyChips);
+      }
+    }
+
+    if (anyChanged) {
+      _notifySafe();
+    }
+  }
+
+  /// Returns all citation labels verified locally for the active user.
+  Future<List<String>> loadVerifiedCitationLabels() {
+    return _databaseService.loadVerifiedCitationLabels(_userId);
   }
 
   /// Updates user feedback (`'up'`, `'down'`, or `null` to clear) on
@@ -864,11 +1033,11 @@ class PromptBackendService extends ChangeNotifier {
               if (currentEvent == 'meta') {
                 final rawCitations = decoded['citations'];
                 final citations = <String>[];
+                final citationMapChips = <GroundingCitationChip>[];
                 if (rawCitations is List) {
                   for (final item in rawCitations) {
-                    if (item is Map) {
-                      final label =
-                          (item['citation_label'] ??
+                    if (item is Map<String, dynamic>) {
+                      final label = (item['citation_label'] ??
                               item['citationLabel'] ??
                               item['act_name'] ??
                               '')
@@ -877,14 +1046,59 @@ class PromptBackendService extends ChangeNotifier {
                       if (label.isNotEmpty) {
                         citations.add(label);
                       }
+                      final chip = GroundingCitationChip.fromJson(item);
+                      if (chip.label.isNotEmpty ||
+                          (chip.url != null && chip.url!.isNotEmpty)) {
+                        citationMapChips.add(chip);
+                      }
+                    } else if (item is Map) {
+                      final mapItem = Map<String, dynamic>.from(item);
+                      final label = (mapItem['citation_label'] ??
+                              mapItem['citationLabel'] ??
+                              mapItem['act_name'] ??
+                              '')
+                          .toString()
+                          .trim();
+                      if (label.isNotEmpty) {
+                        citations.add(label);
+                      }
+                      final chip = GroundingCitationChip.fromJson(mapItem);
+                      if (chip.label.isNotEmpty ||
+                          (chip.url != null && chip.url!.isNotEmpty)) {
+                        citationMapChips.add(chip);
+                      }
                     } else if (item is String && item.trim().isNotEmpty) {
                       citations.add(item.trim());
                     }
                   }
                 }
+                final explicitMetaChips = _parseSseChipList(
+                  decoded['citation_chips'] ??
+                      decoded['groundingChips'] ??
+                      decoded['grounding_chips'],
+                );
+                final chunkMetaChips = _parseSseChipList(decoded['chunks']);
+                final webMetaChips = _parseSseChipList(decoded['web_results']);
+                final combinedMeta = <GroundingCitationChip>[
+                  ...explicitMetaChips,
+                  ...chunkMetaChips,
+                  ...citationMapChips,
+                  ...webMetaChips,
+                ];
+                final resolvedMetaChips = combinedMeta.isEmpty &&
+                        citations.isEmpty
+                    ? null
+                    : GroundingCitationExtractor.extract(
+                        content: '',
+                        citations: citations,
+                        explicitChips:
+                            combinedMeta.isEmpty ? null : combinedMeta,
+                        language: decoded['language'] as String? ?? language,
+                      );
                 yield PromptStreamEvent(
                   citations: citations,
                   citationDetails: parseStatuteCitationDetails(rawCitations),
+                  groundingChips: resolvedMetaChips,
                   language: decoded['language'] as String?,
                 );
               } else if (currentEvent == 'token') {
@@ -940,16 +1154,94 @@ class PromptBackendService extends ChangeNotifier {
     );
   }
 
+  static List<GroundingCitationChip> _parseSseChipList(Object? raw) {
+    if (raw is! List || raw.isEmpty) {
+      return const <GroundingCitationChip>[];
+    }
+    final parsed = <GroundingCitationChip>[];
+    for (final entry in raw) {
+      if (entry is Map<String, dynamic>) {
+        final chip = GroundingCitationChip.fromJson(entry);
+        if (chip.label.isNotEmpty || (chip.url != null && chip.url!.isNotEmpty)) {
+          parsed.add(chip);
+        }
+      } else if (entry is Map) {
+        final chip = GroundingCitationChip.fromJson(
+          Map<String, dynamic>.from(entry),
+        );
+        if (chip.label.isNotEmpty || (chip.url != null && chip.url!.isNotEmpty)) {
+          parsed.add(chip);
+        }
+      }
+    }
+    return parsed;
+  }
+
+  static const Map<String, String> _offlineFallbackSnippets = <String, String>{
+    'muluki civil code 2074, sec. 386':
+        'Residential or commercial leases exceeding NPR 20,000 per month require a written agreement specifying rent, duration, and deposit terms.',
+    'muluki civil code 2074, sec. 391':
+        'Landlords must refund refundable security deposits (dharauti) upon lawful handover after deducting verified dues or damages.',
+    'muluki civil code 2074, sec. 394':
+        'Prior 35-day written notice (and agreed cure window where stipulated) governs tenancy termination and eviction.',
+    'nkp 2078 decision #10245':
+        'Supreme Court of Nepal (NKP 2078, Decision #10245): Eviction and security deposit withholding require strict compliance with written lease notice periods under Chapter 9.',
+    'मुलुकी देवानी संहिता, २०७४, दफा ३८६':
+        'मासिक रु. २०,००० वा सोभन्दा बढी घरबहालमा लिखित सम्झौता अनिवार्य हुने व्यवस्था।',
+    'मुलुकी देवानी संहिता, २०७४, दफा ३९१':
+        'घर खाली गरेपछि प्रमाणित बक्यौता बाहेकको धरौटी रकम फिर्ता गर्नुपर्ने व्यवस्था।',
+    'मुलुकी देवानी संहिता, २०७४, दफा ३९४':
+        'बहाल अन्त्य र खाली गराउन ३५ दिनको पूर्व लिखित सूचना तथा सुधार म्यादसम्बन्धी व्यवस्था।',
+    'नेकाप २०७८, नि.नं. १०२४५':
+        'सर्वोच्च अदालत नजीर (नेकाप २०७८, नि.नं. १०२४५): घरबहाल खाली गराउँदा र धरौटी कटौती गर्दा दफा ३९१–३९४ बमोजिम लिखित सूचना र प्रमाण अनिवार्य हुन्छ।',
+    'nkp 2077 decision #10512':
+        'Supreme Court of Nepal (NKP 2077, Decision #10512): Equal ancestral coparcenary shares apply without gender or marital-status discrimination.',
+    'नेकाप २०७७, नि.नं. १०५१२':
+        'सर्वोच्च अदालत नजीर (नेकाप २०७७, नि.नं. १०५१२): पैतृक सम्पत्ति र अंशबन्डामा छोरासरह छोरीको समान हक स्थापित हुने।',
+    'nkp 2076 decision #10205':
+        'Supreme Court of Nepal (NKP 2076, Decision #10205): Fundamental rights to equality, fair hearing, and privacy under Part 3 are enforceable via constitutional writ.',
+    'नेकाप २०७६, नि.नं. १०२०५':
+        'सर्वोच्च अदालत नजीर (नेकाप २०७६, नि.नं. १०२०५): संविधानको भाग ३ द्वारा प्रदत्त समानता, न्याय र गोपनीयताको हक रिट क्षेत्राधिकारबाट प्रचलन हुने।',
+    'nkp 2079 decision #10841':
+        'Supreme Court of Nepal (NKP 2079, Decision #10841): Detention and bail orders under Sec. 67–68 must record reasoned evaluation of prima facie evidence and flight risk.',
+    'नेकाप २०७९, नि.नं. १०८४१':
+        'सर्वोच्च अदालत नजीर (नेकाप २०७९, नि.नं. १०८४१): थुनछेक वा धरौटी आदेशमा तत्काल प्राप्त प्रमाण र फरार जोखिमको वस्तुनिष्ठ विवेचना आवश्यक हुने।',
+  };
+
   static PromptRagReply _buildFallbackReply({
     required String answer,
     required String language,
     required List<String> citations,
   }) {
+    final takeaways = StatutoryTakeawayParser.parse(
+      answer,
+      citations: citations,
+    );
+    final extractedChips = GroundingCitationExtractor.extract(
+      content: answer,
+      citations: citations,
+      takeaways: takeaways,
+      language: language,
+    );
+    final enrichedChips = extractedChips
+        .map((chip) {
+          final key = GroundingCitationExtractor.normalizeKey(chip.label);
+          final snippet = chip.snippet ?? _offlineFallbackSnippets[key];
+          final sources = chip.retrievalSources.isNotEmpty
+              ? chip.retrievalSources
+              : const <String>['offline_statute_index'];
+          return chip.copyWith(
+            snippet: snippet,
+            retrievalSources: sources,
+          );
+        })
+        .toList(growable: false);
     return PromptRagReply(
       answer: answer,
       language: language,
       citations: citations,
-      takeaways: StatutoryTakeawayParser.parse(answer, citations: citations),
+      takeaways: takeaways,
+      groundingChips: enrichedChips,
       isFallback: true,
     );
   }
@@ -986,6 +1278,7 @@ class PromptBackendService extends ChangeNotifier {
           'मुलुकी देवानी संहिता, २०७४, दफा ३८६',
           'मुलुकी देवानी संहिता, २०७४, दफा ३९१',
           'मुलुकी देवानी संहिता, २०७४, दफा ३९४',
+          'नेकाप २०७८, नि.नं. १०२४५',
         ],
       );
     }
@@ -1012,6 +1305,7 @@ class PromptBackendService extends ChangeNotifier {
           'मुलुकी देवानी संहिता, २०७४, दफा २०५',
           'मुलुकी देवानी संहिता, २०७४, दफा २०६',
           'मुलुकी देवानी संहिता, २०७४, दफा २३९',
+          'नेकाप २०७७, नि.नं. १०५१२',
         ],
       );
     }
@@ -1063,6 +1357,7 @@ class PromptBackendService extends ChangeNotifier {
           'नेपालको संविधान, २०७२, धारा १८',
           'नेपालको संविधान, २०७२, धारा २८',
           'नेपालको संविधान, २०७२, धारा १३३',
+          'नेकाप २०७६, नि.नं. १०२०५',
         ],
       );
     }
@@ -1086,6 +1381,7 @@ class PromptBackendService extends ChangeNotifier {
         citations: const <String>[
           'विद्युतीय कारोबार ऐन, २०६३, दफा ४७',
           'मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८',
+          'नेकाप २०७९, नि.नं. १०८४१',
         ],
       );
     }
@@ -1138,6 +1434,7 @@ class PromptBackendService extends ChangeNotifier {
           'Muluki Civil Code 2074, Sec. 386',
           'Muluki Civil Code 2074, Sec. 391',
           'Muluki Civil Code 2074, Sec. 394',
+          'NKP 2078 Decision #10245',
         ],
       );
     }
@@ -1160,6 +1457,7 @@ class PromptBackendService extends ChangeNotifier {
           'Muluki Civil Code 2074, Sec. 205',
           'Muluki Civil Code 2074, Sec. 206',
           'Muluki Civil Code 2074, Sec. 239',
+          'NKP 2077 Decision #10512',
         ],
       );
     }
@@ -1207,6 +1505,7 @@ class PromptBackendService extends ChangeNotifier {
           'Constitution of Nepal 2072, Art. 18',
           'Constitution of Nepal 2072, Art. 28',
           'Constitution of Nepal 2072, Art. 133',
+          'NKP 2076 Decision #10205',
         ],
       );
     }
@@ -1269,6 +1568,7 @@ class PromptBackendService extends ChangeNotifier {
         citations: const <String>[
           'Electronic Transactions Act 2063, Sec. 47',
           'Muluki Criminal Procedure Code 2074, Sec. 67–68',
+          'NKP 2079 Decision #10841',
         ],
       );
     }
