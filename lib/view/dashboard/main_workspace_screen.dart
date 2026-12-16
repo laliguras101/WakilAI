@@ -1117,6 +1117,47 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
+  Future<void> _openStatuteSheet(
+    String rawCitation, {
+    String? messageId,
+  }) async {
+    final statute = await _statuteCacheService.resolve(rawCitation);
+    if (!mounted) {
+      return;
+    }
+    final initialTab =
+        _isNepali ? StatuteLanguageTab.nepali : StatuteLanguageTab.english;
+    await showStatuteBottomSheet(
+      context: context,
+      statute: statute,
+      initialTab: initialTab,
+      isNepali: _isNepali,
+      onInsertToCanvas: (selectedStatute, languageTab) async {
+        final result = await _backendService.insertCitationIntoCanvas(
+          statute: selectedStatute,
+          messageId: messageId,
+          languageTab: languageTab,
+          canvasService: _canvasService,
+        );
+        if (!mounted) {
+          return;
+        }
+        final notice = result.inserted
+            ? _tr(
+                'Inserted "${selectedStatute.citationLabel}" into Drafting Canvas',
+                '"${selectedStatute.citationLabel}" ड्राफ्टिङ क्यानभासमा थपियो',
+              )
+            : _tr(
+                'Citation already present in active Drafting Canvas',
+                'यो उद्धरण पहिले नै ड्राफ्टिङ क्यानभासमा छ',
+              );
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(notice)),
+        );
+      },
+    );
+  }
+
   void _handleVerifyOpinion(List<String> citations) {
     showModalBottomSheet<void>(
       context: context,
