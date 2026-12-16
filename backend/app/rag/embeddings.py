@@ -62,6 +62,25 @@ def _infer_openai_dim(model_name: str, fallback_dim: int) -> int:
     return known.get(model_name, fallback_dim)
 
 
+def _preferred_fastembed_providers() -> list[str]:
+    """Return ONNX execution providers for FastEmbed, preferring CUDA.
+
+    Returns an empty list (FastEmbed default = CPU) when ONNX Runtime is
+    unavailable or only the CPU provider exists, so CPU-only deployments
+    keep their current behaviour.
+    """
+    try:
+        import onnxruntime as _ort
+    except Exception:
+        return []
+    available = set(_ort.get_available_providers())
+    return [
+        provider
+        for provider in ("CUDAExecutionProvider", "CPUExecutionProvider")
+        if provider in available
+    ]
+
+
 class EmbeddingProvider:
     """Unified async dense embedding interface supporting Gemini, FastEmbed, OpenAI-compatible, and hashed TF-IDF."""
 
@@ -150,7 +169,20 @@ class EmbeddingProvider:
         if self._fastembed_instance is None:
             if _FastEmbedTextEmbedding is None:
                 raise RuntimeError("fastembed package is not installed")
-            self._fastembed_instance = _FastEmbedTextEmbedding(model_name=self.model_name)
+            providers = _preferred_fastembed_providers()
+            if providers:
+                try:
+                    self._fastembed_instance = _FastEmbedTextEmbedding(
+                        model_name=self.model_name, providers=providers
+                    )
+                except Exception:
+                    self._fastembed_instance = _FastEmbedTextEmbedding(
+                        model_name=self.model_name
+                    )
+            else:
+                self._fastembed_instance = _FastEmbedTextEmbedding(
+                    model_name=self.model_name
+                )
         return self._fastembed_instance
 
     def _embed_gemini_batch_sync(self, texts: list[str], task_type: str) -> list[list[float]]:
