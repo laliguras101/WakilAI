@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import '../models/statute_citation.dart';
 import '../models/statutory_takeaway.dart';
 import 'firebase_bootstrap.dart';
 import 'session_service.dart';
@@ -13,7 +14,8 @@ import 'session_service.dart';
 /// Optional responder callback for generating assistant replies in tests or
 /// custom pipelines without hitting an external HTTP endpoint.
 typedef ChatQueryResponder =
-    Future<({String answer, List<String> citations, String language})> Function({
+    Future<({String answer, List<String> citations, String language})>
+    Function({
       required String query,
       required List<ChatMessage> history,
       required String language,
@@ -127,10 +129,7 @@ class ChatThread {
     return update;
   }
 
-  factory ChatThread.fromJson(
-    Map<String, dynamic> json, {
-    String? idOverride,
-  }) {
+  factory ChatThread.fromJson(Map<String, dynamic> json, {String? idOverride}) {
     final rawId = (idOverride ?? json['id'] as String? ?? '').trim();
     final safeId = ChatHistoryService.sanitizeId(
       rawId,
@@ -163,9 +162,17 @@ class ChatMessage {
   final String sender;
   final String content;
   final List<String> citations;
+
+  /// Transient structured citation details (verbatim text + linked NKP
+  /// precedent notes, `US-32`). Only persisted to the local cache via
+  /// [toJson]; never part of the 9-field Firestore create payload.
+  final List<StatuteCitationDetail> citationDetails;
+
   final bool hasCanvasDoc;
   final String canvasDocId;
   final bool flagged;
+  final String? feedback;
+  final bool isStreaming;
   final DateTime createdAt;
 
   /// Immutable list of numbered statutory takeaways parsed from [content] (or
@@ -182,15 +189,19 @@ class ChatMessage {
     required this.hasCanvasDoc,
     required this.canvasDocId,
     required this.flagged,
+    this.feedback,
+    this.isStreaming = false,
     required this.createdAt,
     List<StatutoryTakeaway>? takeaways,
-  }) : takeaways = List<StatutoryTakeaway>.unmodifiable(
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
+  }) : citationDetails = List<StatuteCitationDetail>.unmodifiable(
+         citationDetails,
+       ),
+       takeaways = List<StatutoryTakeaway>.unmodifiable(
           takeaways ??
               (ChatHistoryService.normalizeSender(sender) == 'ASSISTANT'
-                  ? StatutoryTakeawayParser.parse(
-                      content,
-                      citations: citations,
-                    )
+                 ? StatutoryTakeawayParser.parse(content, citations: citations)
                   : const <StatutoryTakeaway>[]),
         );
 
@@ -204,13 +215,18 @@ class ChatMessage {
     bool? hasCanvasDoc,
     String? canvasDocId,
     bool? flagged,
+    String? feedback,
+    bool clearFeedback = false,
+    bool? isStreaming,
     DateTime? createdAt,
     List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail>? citationDetails,
   }) {
     final nextSender = sender ?? this.sender;
     final nextContent = content ?? this.content;
     final nextCitations = citations ?? this.citations;
-    final nextTakeaways = takeaways ??
+    final nextTakeaways =
+        takeaways ??
         ((content != null || citations != null)
             ? (ChatHistoryService.normalizeSender(nextSender) == 'ASSISTANT'
                 ? StatutoryTakeawayParser.parse(
@@ -229,8 +245,11 @@ class ChatMessage {
       hasCanvasDoc: hasCanvasDoc ?? this.hasCanvasDoc,
       canvasDocId: canvasDocId ?? this.canvasDocId,
       flagged: flagged ?? this.flagged,
+      feedback: clearFeedback ? null : (feedback ?? this.feedback),
+      isStreaming: isStreaming ?? this.isStreaming,
       createdAt: createdAt ?? this.createdAt,
       takeaways: nextTakeaways,
+      citationDetails: citationDetails ?? this.citationDetails,
     );
   }
 
@@ -245,9 +264,14 @@ class ChatMessage {
       'hasCanvasDoc': hasCanvasDoc,
       'canvasDocId': canvasDocId,
       'flagged': flagged,
+      if (feedback != null) 'feedback': feedback,
       'createdAt': createdAt.toUtc().toIso8601String(),
       if (takeaways.isNotEmpty)
         'takeaways': takeaways.map((item) => item.toJson()).toList(),
+      if (citationDetails.isNotEmpty)
+        'citationDetails': citationDetails
+            .map((item) => item.toJson())
+            .toList(),
     };
   }
 
@@ -350,8 +374,10 @@ class ChatMessage {
         json['canvasDocId'] as String? ?? '',
       ),
       flagged: json['flagged'] as bool? ?? false,
+      feedback: json['feedback'] as String?,
       createdAt: ChatHistoryService.parseDateTime(json['createdAt']),
       takeaways: hydratedTakeaways,
+      citationDetails: parseStatuteCitationDetails(json['citationDetails']),
     );
   }
 }
@@ -375,10 +401,7 @@ class _UserChatCache {
   final List<ChatThread> threads;
   final Map<String, List<ChatMessage>> messagesByThread;
 
-  _UserChatCache({
-    required this.threads,
-    required this.messagesByThread,
-  });
+  _UserChatCache({required this.threads, required this.messagesByThread});
 }
 
 /// Manages Sprint 3 chat threads, messages, and language preferences (`US-16`,
@@ -781,6 +804,64 @@ class ChatHistoryService {
     return List<ChatMessage>.unmodifiable(_sortMessages(local));
   }
 
+  /// Persists user feedback (`'up'`, `'down'`, or `null` to clear) on
+  /// [messageId] and mirrors `flagged` (`feedback == 'down'`) to Firestore.
+  Future<void> setMessageFeedback(
+    String userId,
+    String threadId,
+    String messageId,
+    String? feedback,
+  ) async {
+    final safeUid = sanitizeId(userId);
+    final safeChatId = sanitizeId(threadId, fallback: 'chat_default');
+    final safeMsgId = sanitizeId(messageId, fallback: 'msg_default');
+    final normalizedFeedback = (feedback == 'up' || feedback == 'down')
+        ? feedback
+        : null;
+    final flagged = normalizedFeedback == 'down';
+
+    final cache = await _readCache(safeUid);
+    final existingList = List<ChatMessage>.from(
+      cache.messagesByThread[safeChatId] ?? const <ChatMessage>[],
+    );
+    for (var i = 0; i < existingList.length; i++) {
+      if (existingList[i].id == safeMsgId) {
+        existingList[i] = existingList[i].copyWith(
+          flagged: flagged,
+          feedback: normalizedFeedback,
+          clearFeedback: normalizedFeedback == null,
+        );
+        break;
+      }
+    }
+    final nextMessages = Map<String, List<ChatMessage>>.from(
+      cache.messagesByThread,
+    )..[safeChatId] = existingList;
+    await _writeCache(
+      safeUid,
+      _UserChatCache(threads: cache.threads, messagesByThread: nextMessages),
+    );
+
+    final firestore = _liveFirestore;
+    if (firestore != null) {
+      try {
+        await firestore
+            .collection('users')
+            .doc(safeUid)
+            .collection('chats')
+            .doc(safeChatId)
+            .collection('messages')
+            .doc(safeMsgId)
+            .update(<String, dynamic>{'flagged': flagged})
+            .timeout(_operationTimeout);
+      } catch (error) {
+        debugPrint(
+          'Wakil ChatHistoryService setMessageFeedback fallback: $error',
+        );
+      }
+    }
+  }
+
   /// Creates a new chat thread for [userId].
   Future<ChatThread> createThread(
     String userId, {
@@ -972,7 +1053,9 @@ class ChatHistoryService {
       List<String> citations,
       String language,
       List<StatutoryTakeaway> takeaways,
-    }) reply;
+      List<StatuteCitationDetail> citationDetails,
+    })
+    reply;
     if (assistantResponse != null && assistantResponse.trim().isNotEmpty) {
       final cleanAnswer = assistantResponse.trim();
       final cleanCitations = clampCitations(citations);
@@ -984,6 +1067,7 @@ class ChatHistoryService {
           cleanAnswer,
           citations: cleanCitations,
         ),
+        citationDetails: const <StatuteCitationDetail>[],
       );
     } else {
       reply = await _generateAssistantReply(
@@ -1014,6 +1098,7 @@ class ChatHistoryService {
       flagged: false,
       createdAt: assistantCreatedAt,
       takeaways: hydratedTakeaways,
+      citationDetails: reply.citationDetails,
     );
 
     if (chatDocRef != null) {
@@ -1076,10 +1161,7 @@ class ChatHistoryService {
 
     await _writeCache(
       safeUid,
-      _UserChatCache(
-        threads: updatedThreads,
-        messagesByThread: nextMessages,
-      ),
+      _UserChatCache(threads: updatedThreads, messagesByThread: nextMessages),
     );
 
     return ChatTurnResult(
@@ -1359,12 +1441,15 @@ class ChatHistoryService {
     return normalized;
   }
 
-  Future<({
+  Future<
+    ({
     String answer,
     List<String> citations,
     String language,
     List<StatutoryTakeaway> takeaways,
-  })>
+      List<StatuteCitationDetail> citationDetails,
+    })
+  >
   _generateAssistantReply({
     required String query,
     required List<ChatMessage> history,
@@ -1390,6 +1475,7 @@ class ChatHistoryService {
               cleanAnswer,
               citations: cleanCitations,
             ),
+            citationDetails: const <StatuteCitationDetail>[],
           );
         }
       } catch (error) {
@@ -1413,12 +1499,15 @@ class ChatHistoryService {
     return _buildNepalLawFallbackReply(query: query, language: normalizedLang);
   }
 
-  Future<({
+  Future<
+    ({
     String answer,
     List<String> citations,
     String language,
     List<StatutoryTakeaway> takeaways,
-  })?>
+      List<StatuteCitationDetail> citationDetails,
+    })?
+  >
   _callBackendChat({
     required String baseUrl,
     required String query,
@@ -1511,8 +1600,9 @@ class ChatHistoryService {
         answer,
         citations: clampedCitations,
       );
-      final resolvedTakeaways =
-          jsonTakeaways.isNotEmpty ? jsonTakeaways : inlineTakeaways;
+      final resolvedTakeaways = jsonTakeaways.isNotEmpty
+          ? jsonTakeaways
+          : inlineTakeaways;
       var resolvedAnswer = answer;
       if (jsonTakeaways.isNotEmpty && inlineTakeaways.isEmpty) {
         final split = StatutoryTakeawayParser.splitContent(
@@ -1531,6 +1621,7 @@ class ChatHistoryService {
         citations: clampedCitations,
         language: responseLang,
         takeaways: resolvedTakeaways,
+        citationDetails: parseStatuteCitationDetails(citationsRaw),
       );
     } catch (error) {
       debugPrint('Wakil ChatHistoryService backend chat fallback: $error');
@@ -1545,6 +1636,7 @@ class ChatHistoryService {
     List<String> citations,
     String language,
     List<StatutoryTakeaway> takeaways,
+    List<StatuteCitationDetail> citationDetails,
   })
   _buildNepalLawFallbackReply({
     required String query,
@@ -1558,7 +1650,9 @@ class ChatHistoryService {
       List<String> citations,
       String language,
       List<StatutoryTakeaway> takeaways,
-    }) buildResult({
+      List<StatuteCitationDetail> citationDetails,
+    })
+    buildResult({
       required String answer,
       required List<String> citations,
       required String language,
@@ -1567,10 +1661,8 @@ class ChatHistoryService {
         answer: answer,
         citations: citations,
         language: language,
-        takeaways: StatutoryTakeawayParser.parse(
-          answer,
-          citations: citations,
-        ),
+        takeaways: StatutoryTakeawayParser.parse(answer, citations: citations),
+        citationDetails: const <StatuteCitationDetail>[],
       );
     }
 
