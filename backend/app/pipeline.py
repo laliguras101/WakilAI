@@ -46,6 +46,7 @@ from app.schemas import (
     WebSearchResponse,
     WebSearchResult,
 )
+from app.precedent_notes import attach_precedent_notes, is_precedent_chunk
 from app.search.web_search import LiveWebSearchService, should_run_web_search
 
 _DUMMY_BEARER_TOKENS: frozenset[str] = frozenset(
@@ -386,6 +387,51 @@ class WakilRAGPipeline:
     # Grounded Chat & OpenAI Drop-In Gateway
     # ------------------------------------------------------------------
 
+    async def _with_precedent_notes(
+        self, citations: list[RetrievedChunk]
+    ) -> list[RetrievedChunk]:
+        """Attach linked NKP precedent notes (`US-32`), best-effort.
+
+        First links precedents already present in the retrieved set, then
+        runs a bounded NKP-only lexical search for sections still missing
+        a note.  Any retrieval failure degrades to the notes already found.
+        """
+        if not citations:
+            return citations
+        attached = attach_precedent_notes(citations)
+        targets: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for chunk in attached:
+            if chunk.precedent_notes or is_precedent_chunk(chunk):
+                continue
+            key = ((chunk.act_name or "").strip(), (chunk.section_num or "").strip())
+            if key[1] and key not in seen:
+                seen.add(key)
+                targets.append(key)
+        supplementary: list[RetrievedChunk] = []
+        for act_name, section_num in targets[:2]:
+            try:
+                res = await _maybe_await(
+                    self.retriever.search(
+                        query=f"NKP Supreme Court precedent {act_name} section {section_num}",
+                        top_k=3,
+                        filters=SearchFilter(category=CategoryEnum.NKP),
+                        use_dense=False,
+                        use_bm25=True,
+                    )
+                )
+                response = (
+                    res
+                    if isinstance(res, RAGSearchResponse)
+                    else RAGSearchResponse.model_validate(res)
+                )
+                supplementary.extend(response.results)
+            except Exception:
+                continue
+        if supplementary:
+            attached = attach_precedent_notes(citations, supplementary)
+        return attached
+
     async def _prepare_chat_context(
         self,
         *,
@@ -413,7 +459,7 @@ class WakilRAGPipeline:
                     use_bm25=True,
                 )
             )
-            citations = list(rag_resp.results)
+            citations = await self._with_precedent_notes(list(rag_resp.results))
 
         web_results: list[WebSearchResult] = []
         used_web_search = False

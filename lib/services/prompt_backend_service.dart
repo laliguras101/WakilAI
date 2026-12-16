@@ -30,12 +30,14 @@ typedef PromptRagStreamTransport = Stream<PromptStreamEvent> Function(
 class PromptStreamEvent {
   final String? tokenDelta;
   final List<String>? citations;
+  final List<StatuteCitationDetail>? citationDetails;
   final String? language;
   final PromptRagReply? finalReply;
 
   const PromptStreamEvent({
     this.tokenDelta,
     this.citations,
+    this.citationDetails,
     this.language,
     this.finalReply,
   });
@@ -98,10 +100,12 @@ class PromptBackendService extends ChangeNotifier {
     String? initialChatId,
     String initialLanguage = 'EN',
   })  : _userId = userId.trim().isEmpty ? 'local_citizen_user' : userId.trim(),
-        _databaseService = databaseService ??
+       _databaseService =
+           databaseService ??
             PromptDatabaseService(
-              defaultUserId:
-                  userId.trim().isEmpty ? 'local_citizen_user' : userId.trim(),
+             defaultUserId: userId.trim().isEmpty
+                 ? 'local_citizen_user'
+                 : userId.trim(),
             ),
         _customTransport = transport,
         _customStreamTransport = streamTransport,
@@ -258,8 +262,9 @@ class PromptBackendService extends ChangeNotifier {
   /// [PromptDatabaseService].
   Future<void> restoreDraft() async {
     final savedDraft = await _databaseService.loadDraft(userId: _userId);
-    final savedHistory =
-        await _databaseService.loadPromptHistory(userId: _userId);
+    final savedHistory = await _databaseService.loadPromptHistory(
+      userId: _userId,
+    );
     _promptHistory = savedHistory;
     if (savedDraft != null && savedDraft.isNotEmpty) {
       _draft = savedDraft;
@@ -271,7 +276,8 @@ class PromptBackendService extends ChangeNotifier {
   /// Updates the active [draft], recalculates [detectedScript], notifies
   /// listeners immediately, and persists to [PromptDatabaseService].
   Future<void> updateDraft(String text) async {
-    if (_draft == text && _detectedScript == PromptScriptDetector.detect(text)) {
+    if (_draft == text &&
+        _detectedScript == PromptScriptDetector.detect(text)) {
       return;
     }
     _draft = text;
@@ -327,8 +333,7 @@ class PromptBackendService extends ChangeNotifier {
     final samples = resolvedLang == 'NP'
         ? _nepaliDictationSamples
         : _englishDictationSamples;
-    final cleanTranscript =
-        (transcript != null && transcript.trim().isNotEmpty)
+    final cleanTranscript = (transcript != null && transcript.trim().isNotEmpty)
             ? transcript.trim()
             : samples[sampleIndex.abs() % samples.length];
 
@@ -425,8 +430,9 @@ class PromptBackendService extends ChangeNotifier {
     final activeModality = _isLiveVoiceActive
         ? PromptInputModality.liveVoice
         : (_isDictating ? PromptInputModality.voiceDictation : _modality);
-    final sender =
-        activeModality == PromptInputModality.liveVoice ? 'VOICE' : 'USER';
+    final sender = activeModality == PromptInputModality.liveVoice
+        ? 'VOICE'
+        : 'USER';
     final language = resolvedPref == 'NP' ? 'NP' : script.apiLanguage;
     final priorHistory = List<PromptMessageRecord>.unmodifiable(_messages);
 
@@ -442,8 +448,9 @@ class PromptBackendService extends ChangeNotifier {
       createdAt: now,
     );
 
-    final existingCreatedAt =
-        _messages.isNotEmpty ? _messages.first.createdAt : now;
+    final existingCreatedAt = _messages.isNotEmpty
+        ? _messages.first.createdAt
+        : now;
     final sessionTitle = _messages.isNotEmpty
         ? _deriveSessionTitle(_messages.first.content)
         : _deriveSessionTitle(rawText);
@@ -461,8 +468,7 @@ class PromptBackendService extends ChangeNotifier {
 
     await _databaseService.clearDraft(userId: _userId);
     await _databaseService.addPromptToHistory(rawText, userId: _userId);
-    _promptHistory =
-        await _databaseService.loadPromptHistory(userId: _userId);
+    _promptHistory = await _databaseService.loadPromptHistory(userId: _userId);
     await _databaseService.insertMessage(userMessage);
     await _databaseService.upsertSession(
       PromptChatSessionRecord(
@@ -485,6 +491,8 @@ class PromptBackendService extends ChangeNotifier {
     Future<void> handleStream(PromptRagStreamTransport streamFn) async {
       final buffer = StringBuffer();
       List<String> metaCitations = const <String>[];
+      List<StatuteCitationDetail> metaCitationDetails =
+          const <StatuteCitationDetail>[];
       String streamLanguage = language;
 
       await for (final event in streamFn(
@@ -495,6 +503,9 @@ class PromptBackendService extends ChangeNotifier {
       )) {
         if (event.citations != null) {
           metaCitations = event.citations!;
+        }
+        if (event.citationDetails != null) {
+          metaCitationDetails = event.citationDetails!;
         }
         if (event.language != null) {
           streamLanguage = event.language!;
@@ -510,6 +521,7 @@ class PromptBackendService extends ChangeNotifier {
             modality: activeModality,
             detectedScript: PromptScriptDetector.detect(buffer.toString()),
             citations: metaCitations,
+            citationDetails: metaCitationDetails,
             isStreaming: true,
             createdAt: assistantTimestamp,
           );
@@ -531,6 +543,7 @@ class PromptBackendService extends ChangeNotifier {
           answer: buffer.toString(),
           language: streamLanguage,
           citations: metaCitations,
+          citationDetails: metaCitationDetails,
           provider: 'fastapi-rag-stream',
           usedRag: metaCitations.isNotEmpty,
         );
@@ -594,7 +607,8 @@ class PromptBackendService extends ChangeNotifier {
         disclaimerNote: split.disclaimerNote,
       );
     }
-    final effectiveReply = (resolvedAnswer == resolvedReply.answer &&
+    final effectiveReply =
+        (resolvedAnswer == resolvedReply.answer &&
             listEquals(resolvedTakeaways, resolvedReply.takeaways))
         ? resolvedReply
         : resolvedReply.copyWith(
@@ -611,6 +625,7 @@ class PromptBackendService extends ChangeNotifier {
       detectedScript: PromptScriptDetector.detect(effectiveReply.answer),
       citations: effectiveReply.citations,
       takeaways: effectiveReply.takeaways,
+      citationDetails: effectiveReply.citationDetails,
       hasCanvasDoc: false,
       canvasDocId: '',
       flagged: false,
@@ -647,7 +662,9 @@ class PromptBackendService extends ChangeNotifier {
   /// Updates user feedback (`'up'`, `'down'`, or `null` to clear) on
   /// [messageId] and persists it via [PromptDatabaseService] (`US-26`).
   Future<void> setMessageFeedback(String messageId, String? feedback) async {
-    final normalized = (feedback == 'up' || feedback == 'down') ? feedback : null;
+    final normalized = (feedback == 'up' || feedback == 'down')
+        ? feedback
+        : null;
     final flagged = normalized == 'down';
     for (var i = 0; i < _messages.length; i++) {
       if (_messages[i].id == messageId) {
@@ -779,8 +796,10 @@ class PromptBackendService extends ChangeNotifier {
       request.add(utf8.encode(jsonEncode(payload)));
 
       final response = await request.close().timeout(requestTimeout);
-      final body =
-          await response.transform(utf8.decoder).join().timeout(requestTimeout);
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(requestTimeout);
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw HttpException(
@@ -848,7 +867,8 @@ class PromptBackendService extends ChangeNotifier {
                 if (rawCitations is List) {
                   for (final item in rawCitations) {
                     if (item is Map) {
-                      final label = (item['citation_label'] ??
+                      final label =
+                          (item['citation_label'] ??
                               item['citationLabel'] ??
                               item['act_name'] ??
                               '')
@@ -864,6 +884,7 @@ class PromptBackendService extends ChangeNotifier {
                 }
                 yield PromptStreamEvent(
                   citations: citations,
+                  citationDetails: parseStatuteCitationDetails(rawCitations),
                   language: decoded['language'] as String?,
                 );
               } else if (currentEvent == 'token') {
@@ -928,10 +949,7 @@ class PromptBackendService extends ChangeNotifier {
       answer: answer,
       language: language,
       citations: citations,
-      takeaways: StatutoryTakeawayParser.parse(
-        answer,
-        citations: citations,
-      ),
+      takeaways: StatutoryTakeawayParser.parse(answer, citations: citations),
       isFallback: true,
     );
   }
