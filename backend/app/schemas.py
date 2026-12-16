@@ -167,6 +167,56 @@ class SearchFilter(BaseModel):
     )
 
 
+class SupremeCourtPrecedentNote(BaseModel):
+    """Supreme Court (NKP) precedent interpreting a statutory section (`US-32`)."""
+
+    decision_number: str = Field(
+        ...,
+        min_length=1,
+        description="NKP decision identifier, e.g. `NKP 2078 Decision #10245`.",
+    )
+    bench_type: str = Field(
+        default="",
+        description="Deciding bench (`Full Bench`, `Division Bench`, `Single Bench`, ...).",
+    )
+    summary_en: str = Field(
+        default="",
+        description="English summary of how the precedent interprets the linked section.",
+    )
+    summary_np: str = Field(
+        default="",
+        description="Nepali summary of the precedent holding, when available.",
+    )
+    citation_label: str = Field(
+        default="",
+        description="Citation label of the NKP source chunk, when available.",
+    )
+    linked_act_name: str = Field(
+        default="",
+        description="Act name of the statutory section this precedent interprets.",
+    )
+    linked_section_num: str = Field(
+        default="",
+        description="Normalized section number (*Dafa*) this precedent interprets.",
+    )
+
+    @field_validator(
+        "decision_number",
+        "bench_type",
+        "summary_en",
+        "summary_np",
+        "citation_label",
+        "linked_act_name",
+        "linked_section_num",
+        mode="before",
+    )
+    @classmethod
+    def _strip_note_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+
 class RetrievedChunk(BaseModel):
     """A statutory chunk returned by hybrid Qdrant + BM25 retrieval."""
 
@@ -203,6 +253,11 @@ class RetrievedChunk(BaseModel):
     metadata: dict[str, Any] = Field(
         default_factory=dict,
         description="Additional payload metadata.",
+    )
+    precedent_notes: list[SupremeCourtPrecedentNote] = Field(
+        default_factory=list,
+        description="Linked NKP Supreme Court precedent notes interpreting this "
+        "section (`US-32`); empty when no precedent demonstrably links to it.",
     )
 
 
