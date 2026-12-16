@@ -1443,47 +1443,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             ],
             if (citations.isNotEmpty) ...[
               const SizedBox(height: 12),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (int i = 0; i < citations.length; i++)
-                    Container(
-                      key: ValueKey<String>('us17_citation_${messageId}_$i'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceLow,
-                        borderRadius: BorderRadius.circular(9999),
-                        border: Border.all(
-                          color: AppColors.outlineVariant.withValues(alpha: 0.7),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.gavel_outlined,
-                            size: 12,
-                            color: AppColors.textPrimary,
-                          ),
-                          const SizedBox(width: 5),
-                          Flexible(
-                            child: Text(
-                              citations[i],
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textOnVariant,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
+              GroundingCitationChips(
+                messageId: messageId,
+                citations: citations,
+                onTapCitation: (rawCitation) => _openStatuteSheet(
+                  rawCitation,
+                  messageId: messageId,
+                ),
               ),
             ],
             if (!isStreaming) ...[
