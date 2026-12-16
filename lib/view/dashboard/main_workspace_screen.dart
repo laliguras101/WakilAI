@@ -6,12 +6,16 @@ import 'package:flutter/services.dart';
 
 import '../../constants/app_colors.dart';
 import '../../models/prompt_models.dart';
+import '../../services/canvas_database_service.dart';
 import '../../services/chat_history_service.dart';
 import '../../services/dictation_service.dart';
 import '../../services/prompt_backend_service.dart';
 import '../../services/prompt_database_service.dart';
 import '../../services/session_service.dart';
+import '../../services/statute_cache_service.dart';
 import '../chat/widgets/floating_prompt_bar.dart';
+import '../chat/widgets/grounding_citation_chips.dart';
+import '../chat/widgets/statute_bottom_sheet.dart';
 import '../chat/widgets/statutory_takeaways_card.dart';
 
 /// US-14, US-16, US-17, US-19, US-20, US-21: Citizen / Legal Advocate Main
@@ -22,6 +26,8 @@ class MainWorkspaceScreen extends StatefulWidget {
   final ChatHistoryService? chatHistoryService;
   final PromptBackendService? promptBackendService;
   final DictationService? dictationService;
+  final StatuteCacheService? statuteCacheService;
+  final CanvasDatabaseService? canvasDatabaseService;
   final String? userId;
   final String initialLanguage;
   final ValueChanged<String>? onLanguageChanged;
@@ -33,6 +39,8 @@ class MainWorkspaceScreen extends StatefulWidget {
     this.chatHistoryService,
     this.promptBackendService,
     this.dictationService,
+    this.statuteCacheService,
+    this.canvasDatabaseService,
     this.userId,
     this.initialLanguage = 'EN',
     this.onLanguageChanged,
@@ -49,6 +57,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   final ScrollController _chatScrollController = ScrollController();
 
   late final ChatHistoryService _chatService;
+  late final StatuteCacheService _statuteCacheService;
+  late final CanvasDatabaseService _canvasService;
   late PromptBackendService _backendService;
   late bool _ownsBackendService;
   late DictationService _dictationService;
@@ -106,6 +116,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     super.initState();
     _chatService =
         widget.chatHistoryService ?? ChatHistoryService.localFallback();
+    _statuteCacheService =
+        widget.statuteCacheService ?? StatuteCacheService();
+    _canvasService = widget.canvasDatabaseService ??
+        CanvasDatabaseService(defaultUserId: _effectiveUserId);
     _language = ChatHistoryService.normalizeLanguageCode(
       widget.initialLanguage,
     );
