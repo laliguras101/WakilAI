@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
+import 'package:flutter/services.dart';
 
 import '../../constants/app_colors.dart';
 import '../../models/prompt_models.dart';
@@ -12,6 +12,7 @@ import '../../services/prompt_backend_service.dart';
 import '../../services/prompt_database_service.dart';
 import '../../services/session_service.dart';
 import '../chat/widgets/floating_prompt_bar.dart';
+import '../chat/widgets/statute_citation_bottom_sheet.dart';
 import '../chat/widgets/statutory_takeaways_card.dart';
 
 /// US-14, US-16, US-17, US-19, US-20, US-21: Citizen / Legal Advocate Main
@@ -144,8 +145,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   void _attachBackend(PromptBackendService service) {
     _lastMessageCount = service.messages.length;
-    _lastTailContentLength =
-        service.messages.isEmpty ? 0 : service.messages.last.content.length;
+    _lastTailContentLength = service.messages.isEmpty
+        ? 0
+        : service.messages.last.content.length;
     _lastIsSending = service.isSending;
     if (service.draft.isNotEmpty && _queryController.text.isEmpty) {
       _queryController.value = TextEditingValue(
@@ -433,6 +435,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         language: result.thread.language,
         citations: result.assistantMessage.citations,
         takeaways: result.assistantMessage.takeaways,
+        citationDetails: result.assistantMessage.citationDetails,
       );
     } catch (error) {
       if (mounted) {
@@ -506,10 +509,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     } catch (error) {
       debugPrint('Wakil select thread warning: $error');
       _showFeedbackSnackBar(
-        _tr(
-          'Unable to load this conversation.',
-          'यो कुराकानी लोड गर्न सकिएन।',
-        ),
+        _tr('Unable to load this conversation.', 'यो कुराकानी लोड गर्न सकिएन।'),
         isError: true,
       );
     }
@@ -522,10 +522,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     } catch (error) {
       debugPrint('Wakil load session warning: $error');
       _showFeedbackSnackBar(
-        _tr(
-          'Unable to load this conversation.',
-          'यो कुराकानी लोड गर्न सकिएन।',
-        ),
+        _tr('Unable to load this conversation.', 'यो कुराकानी लोड गर्न सकिएन।'),
         isError: true,
       );
     }
@@ -568,10 +565,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         } catch (error) {
           debugPrint('Wakil delete thread warning: $error');
           _showFeedbackSnackBar(
-            _tr(
-              'Could not delete conversation.',
-              'कुराकानी मेटाउन सकिएन।',
-            ),
+            _tr('Could not delete conversation.', 'कुराकानी मेटाउन सकिएन।'),
             isError: true,
           );
         }
@@ -589,10 +583,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           'Enter conversation title',
           'कुराकानीको शीर्षक लेख्नुहोस्',
         ),
-        emptyErrorText: _tr(
-          'Please enter a title',
-          'कृपया शीर्षक लेख्नुहोस्',
-        ),
+        emptyErrorText: _tr('Please enter a title', 'कृपया शीर्षक लेख्नुहोस्'),
         cancelText: _tr('Cancel', 'रद्द गर्नुहोस्'),
         saveText: _tr('Save', 'सुरक्षित गर्नुहोस्'),
       ),
@@ -610,10 +601,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     } catch (error) {
       debugPrint('Wakil rename thread warning: $error');
       _showFeedbackSnackBar(
-        _tr(
-          'Could not rename conversation.',
-          'कुराकानीको नाम बदल्न सकिएन।',
-        ),
+        _tr('Could not rename conversation.', 'कुराकानीको नाम बदल्न सकिएन।'),
         isError: true,
       );
     }
@@ -769,75 +757,103 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Widget _buildActiveConversationView() {
-    final activeTitle =
-        _activeThread?.title ??
-        _tr('New Legal Inquiry', 'नयाँ कानुनी जिज्ञासा');
+    final String activeTitle;
+    if (_activeThread != null && _activeThread!.title.trim().isNotEmpty) {
+      activeTitle = _activeThread!.title;
+    } else if (_usesExternalPromptBackend &&
+        _backendService.messages.isNotEmpty) {
+      final firstPrompt = _backendService.messages.first.content.trim();
+      activeTitle = firstPrompt.length > 42
+          ? '${firstPrompt.substring(0, 42)}...'
+          : firstPrompt;
+    } else {
+      activeTitle = _tr('New Legal Inquiry', 'नयाँ कानुनी जिज्ञासा');
+    }
+
     final isSending = _backendService.isSending;
+    final hasStreamingAssistant = _backendService.messages.any(
+      (msg) => msg.sender == 'ASSISTANT' && msg.isStreaming,
+    );
 
     final List<Widget> threadItems = _usesExternalPromptBackend
         ? [
             for (final msg in _backendService.messages)
               _buildPromptMessageBubble(msg),
-            if (isSending) _buildAssistantLoadingBubble(),
+            if (isSending && !hasStreamingAssistant)
+              _buildAssistantLoadingBubble(),
           ]
         : [
             for (final msg in _messages) _buildChatMessageBubble(msg),
             if (_pendingBridgeUserMessage != null)
               _buildPromptMessageBubble(_pendingBridgeUserMessage!),
-            if (isSending) _buildAssistantLoadingBubble(),
+            if (isSending && !hasStreamingAssistant)
+              _buildAssistantLoadingBubble(),
           ];
 
     return Column(
       children: [
-        if (!_usesExternalPromptBackend)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-            decoration: const BoxDecoration(
-              color: AppColors.surfaceCanvas,
-              border: Border(
-                bottom: BorderSide(color: AppColors.surfaceHighest),
-              ),
-            ),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.forum_outlined,
-                      size: 16,
-                      color: AppColors.textSecondary,
+        Container(
+          key: const Key('sticky_thread_header'),
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          decoration: const BoxDecoration(
+            color: AppColors.surfaceCanvas,
+            border: Border(bottom: BorderSide(color: AppColors.surfaceHighest)),
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.forum_outlined,
+                    size: 16,
+                    color: AppColors.textSecondary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      activeTitle,
+                      key: const Key('active_thread_title'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary,
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        activeTitle,
-                        key: const Key('active_thread_title'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
+                  ),
+                  const SizedBox(width: 8),
+                  InkWell(
+                    key: const Key('sticky_new_chat_button'),
+                    borderRadius: BorderRadius.circular(9999),
+                    onTap: () => _startNewLegalInquiry(closeDrawer: false),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.primaryBlack,
+                        borderRadius: BorderRadius.circular(9999),
+                      ),
+                      child: const Text(
+                        '+ NEW',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.4,
+                          color: AppColors.surfacePure,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      _tr('Main Legal Workspace', 'मुख्य कानुनी कार्यक्षेत्र'),
-                      key: const Key('main_workspace_title'),
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
+        ),
         _buildSessionContextBanner(),
         Expanded(
           child: Center(
@@ -921,7 +937,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         messageId: message.id,
         content: message.content,
         citations: message.citations,
+        feedback: message.feedback ?? (message.flagged ? 'down' : null),
+        isStreaming: message.isStreaming,
         explicitTakeaways: message.takeaways,
+        citationDetails: message.citationDetails,
       );
     }
     final isVoice =
@@ -943,7 +962,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         messageId: message.id,
         content: message.content,
         citations: message.citations,
+        feedback: message.feedback ?? (message.flagged ? 'down' : null),
+        isStreaming: message.isStreaming,
         explicitTakeaways: message.takeaways,
+        citationDetails: message.citationDetails,
       );
     }
     return _buildUserBubble(
@@ -1020,6 +1042,196 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
+  Future<void> _handleCopyOpinion(
+    String content,
+    List<String> citations,
+  ) async {
+    final buffer = StringBuffer(content.trim());
+    if (citations.isNotEmpty) {
+      buffer.writeln('\n\nCitations: ${citations.join(' • ')}');
+    }
+    await Clipboard.setData(ClipboardData(text: buffer.toString()));
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _tr(
+            'Legal opinion copied to clipboard',
+            'कानुनी राय क्लिपबोर्डमा कपी गरियो',
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleShareOpinion(
+    String content,
+    List<String> citations,
+  ) async {
+    final buffer = StringBuffer()
+      ..writeln('WakilAI — Legal Assessment (Nepal)')
+      ..writeln(content.trim());
+    if (citations.isNotEmpty) {
+      buffer.writeln('\nStatutory Sources: ${citations.join(' | ')}');
+    }
+    await Clipboard.setData(ClipboardData(text: buffer.toString()));
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _tr(
+            'Legal opinion copied and ready to share',
+            'कानुनी राय सेयर गर्नका लागि कपी गरियो',
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Opens the verbatim statute sheet for a tapped citation chip (`US-32`).
+  void _showStatuteCitationForLabel(
+    String label,
+    List<StatuteCitationDetail> citationDetails,
+  ) {
+    final detail = StatuteCitationDetail.resolveForLabel(
+      citationDetails,
+      label,
+    );
+    unawaited(
+      showStatuteCitationBottomSheet(context, detail, isNepali: _isNepali),
+    );
+  }
+
+  void _handleVerifyOpinion(List<String> citations) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surfacePure,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            key: const Key('verify_citations_sheet'),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.verified_outlined,
+                      size: 18,
+                      color: AppColors.primaryBlack,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _tr(
+                          'Statutory Grounding Verification',
+                          'कानुनी स्रोत प्रमाणीकरण',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  citations.isEmpty
+                      ? _tr(
+                          'This summary uses general Nepalese constitutional and statutory principles. Verify specific sections with an advocate.',
+                          'यो सार नेपालको सामान्य संवैधानिक तथा कानुनी सिद्धान्तमा आधारित छ।',
+                        )
+                      : _tr(
+                          'Grounded against ${citations.length} Nepalese statutory reference(s):',
+                          '${citations.length} नेपाली कानुनी सन्दर्भहरूसँग प्रमाणित:',
+                        ),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                if (citations.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  for (final cite in citations)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.gavel_outlined,
+                            size: 14,
+                            color: AppColors.textPrimary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              cite,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _handleFeedback(
+    String messageId,
+    String targetFeedback,
+    String? currentFeedback,
+  ) async {
+    final nextFeedback = currentFeedback == targetFeedback
+        ? null
+        : targetFeedback;
+    if (_usesExternalPromptBackend) {
+      await _backendService.setMessageFeedback(messageId, nextFeedback);
+      return;
+    }
+    final threadId = _activeThread?.id;
+    setState(() {
+      _messages = _messages
+          .map(
+            (m) => m.id == messageId
+                ? m.copyWith(
+                    flagged: nextFeedback == 'down',
+                    feedback: nextFeedback,
+                    clearFeedback: nextFeedback == null,
+                  )
+                : m,
+          )
+          .toList(growable: false);
+    });
+    if (threadId != null) {
+      await _chatService.setMessageFeedback(
+        _effectiveUserId,
+        threadId,
+        messageId,
+        nextFeedback,
+      );
+    }
+  }
+
   Widget _buildAssistantBubbleHeader({required String tagLabel}) {
     return Row(
       children: [
@@ -1075,12 +1287,20 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     required String messageId,
     required String content,
     required List<String> citations,
+    String? feedback,
+    bool isStreaming = false,
     List<StatutoryTakeaway>? explicitTakeaways,
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
   }) {
     final parsed = StatutoryTakeawayParser.splitContent(
       content,
       citations: citations,
       explicitTakeaways: explicitTakeaways,
+    );
+    final sections = LegalAssessmentSections.parse(
+      content,
+      citations: citations,
     );
     final leadSummary = parsed.leadSummary.trim();
     final takeaways = parsed.takeaways;
@@ -1096,89 +1316,259 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       key: bubbleKey,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.surfaceLow,
+        color: AppColors.surfacePure,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: AppColors.surfaceHighest),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildAssistantBubbleHeader(
-            tagLabel: _tr('Nepali Law V2.4', 'नेपाली कानुन'),
-          ),
-          if (leadSummary.isNotEmpty || hasFallbackBody) ...[
-            const SizedBox(height: 10),
-            buildFormattedLegalText(
-              leadSummary.isNotEmpty ? leadSummary : content.trim(),
+      child: KeyedSubtree(
+        key: ValueKey<String>('legal_assessment_card_$messageId'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildAssistantBubbleHeader(
+              tagLabel: isStreaming
+                  ? _tr('Streaming...', 'प्रसारण हुँदै...')
+                  : _tr('Nepali Law V2.4', 'नेपाली कानुन'),
+            ),
+            if (leadSummary.isNotEmpty || hasFallbackBody) ...[
+              const SizedBox(height: 10),
+              buildFormattedLegalText(
+                leadSummary.isNotEmpty ? leadSummary : content.trim(),
+                style: const TextStyle(
+                  fontSize: 14,
+                  height: 1.5,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+            ],
+            if (takeaways.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              StatutoryTakeawaysSection(
+                messageId: messageId,
+                takeaways: takeaways,
+                isNepali: _isNepali,
+                onCitationTap: (label) =>
+                    _showStatuteCitationForLabel(label, citationDetails),
+              ),
+            ],
+            if (sections.nepaliSummary.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Container(
+                key: ValueKey<String>('nepali_legal_summary_box_$messageId'),
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceCanvas,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.surfaceHighest),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'नेपाली कानुनी सार',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      sections.nepaliSummary,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        height: 1.45,
+                        color: AppColors.textOnVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (hasDisclaimer) ...[
+              const SizedBox(height: 10),
+              StatutoryDisclaimerCallout(
+                messageId: messageId,
+                note: disclaimerNote,
+                isNepali: _isNepali,
+              ),
+            ],
+            if (citations.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (int i = 0; i < citations.length; i++)
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _showStatuteCitationForLabel(
+                        citations[i],
+                        citationDetails,
+                      ),
+                      child: Container(
+                      key: ValueKey<String>('us17_citation_${messageId}_$i'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceLow,
+                        borderRadius: BorderRadius.circular(9999),
+                        border: Border.all(
+                            color: AppColors.outlineVariant.withValues(
+                              alpha: 0.7,
+                            ),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.gavel_outlined,
+                            size: 12,
+                            color: AppColors.textPrimary,
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              citations[i],
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textOnVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ),
+                ],
+              ),
+            ],
+            if (!isStreaming) ...[
+              const SizedBox(height: 12),
+              const Divider(height: 1, color: AppColors.surfaceHighest),
+              const SizedBox(height: 8),
+              Wrap(
+                key: ValueKey<String>('assistant_action_bar_$messageId'),
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _buildActionChipButton(
+                    buttonKey: ValueKey<String>('action_copy_$messageId'),
+                    icon: Icons.copy_outlined,
+                    label: _tr('Copy', 'कपी'),
+                    onTap: () => _handleCopyOpinion(content, citations),
+                  ),
+                  _buildActionChipButton(
+                    buttonKey: ValueKey<String>('action_verify_$messageId'),
+                    icon: Icons.verified_outlined,
+                    label: _tr('Verify', 'प्रमाणित'),
+                    onTap: () => _handleVerifyOpinion(citations),
+                  ),
+                  _buildActionChipButton(
+                    buttonKey: ValueKey<String>('action_share_$messageId'),
+                    icon: Icons.share_outlined,
+                    label: _tr('Share', 'सेयर'),
+                    onTap: () => _handleShareOpinion(content, citations),
+                  ),
+                  _buildActionIconButton(
+                    buttonKey: ValueKey<String>('action_thumbs_up_$messageId'),
+                    icon: feedback == 'up'
+                        ? Icons.thumb_up
+                        : Icons.thumb_up_outlined,
+                    active: feedback == 'up',
+                    tooltip: _tr('Helpful', 'उपयोगी'),
+                    onTap: () => _handleFeedback(messageId, 'up', feedback),
+                  ),
+                  _buildActionIconButton(
+                    buttonKey: ValueKey<String>(
+                      'action_thumbs_down_$messageId',
+                    ),
+                    icon: feedback == 'down'
+                        ? Icons.thumb_down
+                        : Icons.thumb_down_outlined,
+                    active: feedback == 'down',
+                    tooltip: _tr('Flag error', 'त्रुटि रिपोर्ट'),
+                    onTap: () => _handleFeedback(messageId, 'down', feedback),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActionChipButton({
+    required Key buttonKey,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      key: buttonKey,
+      borderRadius: BorderRadius.circular(9999),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceLow,
+          borderRadius: BorderRadius.circular(9999),
+          border: Border.all(color: AppColors.surfaceHighest),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: AppColors.textPrimary),
+            const SizedBox(width: 5),
+            Text(
+              label,
               style: const TextStyle(
-                fontSize: 14,
-                height: 1.5,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
                 color: AppColors.textPrimary,
               ),
             ),
           ],
-          if (takeaways.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            StatutoryTakeawaysSection(
-              messageId: messageId,
-              takeaways: takeaways,
-              isNepali: _isNepali,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActionIconButton({
+    required Key buttonKey,
+    required IconData icon,
+    required bool active,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        key: buttonKey,
+        borderRadius: BorderRadius.circular(9999),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(7),
+          decoration: BoxDecoration(
+            color: active ? AppColors.primaryBlack : AppColors.surfaceLow,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: active ? AppColors.primaryBlack : AppColors.surfaceHighest,
             ),
-          ],
-          if (hasDisclaimer) ...[
-            const SizedBox(height: 10),
-            StatutoryDisclaimerCallout(
-              messageId: messageId,
-              note: disclaimerNote,
-              isNepali: _isNepali,
-            ),
-          ],
-          if (citations.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (int i = 0; i < citations.length; i++)
-                  Container(
-                    key: ValueKey<String>('us17_citation_${messageId}_$i'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfacePure,
-                      borderRadius: BorderRadius.circular(9999),
-                      border: Border.all(
-                        color: AppColors.outlineVariant.withValues(alpha: 0.7),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.gavel_outlined,
-                          size: 12,
-                          color: AppColors.textPrimary,
-                        ),
-                        const SizedBox(width: 5),
-                        Flexible(
-                          child: Text(
-                            citations[i],
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textOnVariant,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ],
+          ),
+          child: Icon(
+            icon,
+            size: 13,
+            color: active ? AppColors.surfacePure : AppColors.textPrimary,
+          ),
+        ),
       ),
     );
   }
@@ -1749,8 +2139,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         .toList();
     final String initials;
     if (letterTokens.length >= 2) {
-      initials =
-          '${letterTokens[0][0]}${letterTokens[1][0]}'.toUpperCase();
+      initials = '${letterTokens[0][0]}${letterTokens[1][0]}'.toUpperCase();
     } else if (letterTokens.isNotEmpty) {
       final single = letterTokens.first;
       initials = (single.length >= 2 ? single.substring(0, 2) : single)
@@ -1903,9 +2292,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
-              color: selected
-                  ? AppColors.surfacePure
-                  : AppColors.textOnVariant,
+              color: selected ? AppColors.surfacePure : AppColors.textOnVariant,
             ),
           ),
         ),
