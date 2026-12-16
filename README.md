@@ -196,6 +196,25 @@ Wakil is designed to run cleanly without crashing when `google-services.json` or
 | **US-13** | **Global Session Revocation** | `PasswordRecoveryScreen` provides `'Global Session Revocation'` (`Key('global_session_revocation_switch')`, default `true`). On reset, `SessionService.revokeAllSessions` increments `revocationEpoch`, clears persisted session records and remembered identifiers, rotates `deviceId`, signs out Firebase Auth, and triggers any configured `RemoteSessionRevocationHook`. |
 | **US-14** | **Role-Based Workspace Routing** | `RoleRoutingService` and `WakilApp` deterministically route identifiers containing `'admin'` or ending with `'@wakil.gov.np'` (or Firestore `managed_users` records with `accountStatus == 'ADMIN'`) to `AdminWorkspaceScreen` (`Key('admin_workspace_screen')`, `'Admin Console Workspace'`), and all other users to `MainWorkspaceScreen` (`Key('citizen_workspace_screen')`, `'Main Legal Workspace'`). |
 | **US-18** | **Speech-to-Text Voice Dictation** | `DictationService` (`MethodChannelSpeechEngine` + `FallbackSpeechEngine`), `FloatingPromptBar`, and `MainWorkspaceScreen` support Nepali (`ne-NP`) and English (`en-US`) dictation from the prompt bar Mic button (`Key('us17_mic_button')`), persist `preferredLanguage` (`EN`/`NP`) in `SystemConfig`, log `VOICE` messages to Firestore `ChatSession`/`ChatMessage`, and expose `/api/v1/dictation/normalize` in FastAPI. |
+| **US-21** | **Bilingual Localization (`EN / ने`)** | Drawer footer pill toggle (`EN \| ने`) switches UI labels across `MainWorkspaceScreen` and `FloatingPromptBar` immediately, syncs `preferredLanguage` across Firestore `/users/{uid}/settings/preferences` and local secure storage, resets cleanly on sign-out, and propagates language selection to FastAPI RAG requests. |
+| **US-25** | **Numbered Statutory Takeaways (`01`–`03`)** | `StatutoryTakeaway`, `StatutoryTakeawayParser`, Python RAG `extract_statutory_takeaways`, and Figma `29:238` `StatutoryTakeawaysSection` render scannable `01`, `02`, `03` statutory mandate sub-cards with highlight tags and citations while preserving strict 9-field Firestore `ChatMessage` rules. |
+
+---
+
+## Proceeding Sprint Plan — Sprint 5 (`US-29` – `US-35`)
+
+> **Sprint Goal:** Inline Citation Chips & Verbatim Statute Bottom Sheet (`12` SP, `62h`, Scrum Master: Rishav Bhattarai / `@laliguras101`)
+> Full technical plan & layer breakdown: [docs/sprint5_plan.md](docs/sprint5_plan.md)
+
+| Story | Summary | SP | Owner | Testing |
+|---|---|---|---|---|
+| **US-29** | Grounding Chips – Tappable Inline Citation Badges | 2 | Prasiddha Gautam | Rishav Bhattarai |
+| **US-30** | Statute Sheet – Verbatim Statute Bottom Sheet | 2 | Rishav Bhattarai | Prashna Bharati |
+| **US-31** | Bilingual Law – Authentic Text & Translation Tabs | 2 | Prashna Bharati | Bhugol Gautam |
+| **US-32** | Precedent Note – Supreme Court Precedent Callout | 2 | Bhugol Gautam | Prasiddha Gautam |
+| **US-33** | Statute Sheet – One-Tap Statute Copy Button | 1 | Prasiddha Gautam | Rishav Bhattarai |
+| **US-34** | Canvas Bridge – Insert Citation to Drafting Canvas | 2 | Rishav Bhattarai | Prashna Bharati |
+| **US-35** | Statute Sheet – Scrim, Close Button & Drag Dismissal | 1 | Prashna Bharati | Bhugol Gautam |
 
 ---
 
