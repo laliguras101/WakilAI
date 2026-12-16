@@ -1218,25 +1218,44 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   for (final cite in citations)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.gavel_outlined,
-                            size: 14,
-                            color: AppColors.textPrimary,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () {
+                          Navigator.of(sheetContext).pop();
+                          unawaited(_openStatuteSheet(cite));
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 6,
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              cite,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.gavel_outlined,
+                                size: 14,
                                 color: AppColors.textPrimary,
                               ),
-                            ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  cite,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    fontFamily: 'monospace',
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              const Icon(
+                                Icons.chevron_right_rounded,
+                                size: 16,
+                                color: AppColors.textMuted,
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
                     ),
                 ],
