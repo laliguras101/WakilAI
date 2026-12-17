@@ -63,7 +63,7 @@
         },
         "citations": {
           "type": "array",
-          "description": "Bounded list (max 10) of statutory or Supreme Court NKP precedent citation IDs/labels referenced in the message. For US-29 grounding chips, GroundingCitationChip provenance, snippets, and verification timestamps are extracted from content + citations and cached locally in SecureKeyValueStore / PromptDatabaseService while keeping the exact 9-field Firestore ChatMessage schema unchanged."
+          "description": "Bounded list (max 10) of statutory or Supreme Court NKP precedent citation IDs/labels referenced in the message. For US-29 grounding chips, GroundingCitationChip provenance, snippets, and verification timestamps are extracted from content + citations and cached locally in SecureKeyValueStore / PromptDatabaseService while keeping the exact 9-field Firestore ChatMessage schema unchanged. For US-33 statutory copy audit history, StatuteCopyRecord entries are persisted locally in SecureKeyValueStore under wakil.prompt.statute_copies.<userId>."
         },
         "hasCanvasDoc": {
           "type": "boolean",
