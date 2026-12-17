@@ -5,8 +5,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/prompt_models.dart';
+import '../models/statute_citation.dart';
 import 'firebase_bootstrap.dart';
 import 'session_service.dart';
+
+export '../models/statute_citation.dart' show StatuteCopyRecord;
 
 /// Offline-first persistence layer for `US-17` floating prompt drafts, prompt
 /// history, chat sessions, and conversation turns.
@@ -20,6 +23,9 @@ class PromptDatabaseService {
   /// Default maximum number of saved prompt history queries per user.
   static const int defaultMaxHistoryEntries = 25;
 
+  /// Default maximum number of locally retained statutory copy audit records.
+  static const int defaultMaxStatuteCopyEntries = 100;
+
   /// Default timeout applied to optional Firestore network sync calls.
   static const Duration defaultFirestoreTimeout = Duration(seconds: 3);
 
@@ -31,6 +37,7 @@ class PromptDatabaseService {
   static const String _verifiedCitationsPrefix = 'wakil.citations.verified';
   static const String _verifiedCitationTimesPrefix =
       'wakil.citations.verified_times';
+  static const String _statuteCopiesPrefix = 'wakil.prompt.statute_copies';
 
   final SecureKeyValueStore _store;
   final FirebaseFirestore? Function() _firestoreProvider;
@@ -63,6 +70,31 @@ class PromptDatabaseService {
     return trimmed.isEmpty ? _defaultUserId : trimmed;
   }
 
+  /// Sanitizes [raw] into a storage-safe user identifier matching
+  /// `ChatHistoryService.sanitizeId` (`[a-zA-Z0-9_-]`, 1..128 chars).
+  static String sanitizeUserId(
+    String? raw, {
+    String fallback = 'local_citizen_user',
+  }) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isEmpty) {
+      return fallback;
+    }
+    final replaced = trimmed.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
+    if (replaced.isEmpty) {
+      return fallback;
+    }
+    return replaced.length > 128 ? replaced.substring(0, 128) : replaced;
+  }
+
+  String _safeUserId(String? userId) {
+    final resolved = _resolveUserId(userId);
+    return sanitizeUserId(
+      resolved,
+      fallback: sanitizeUserId(_defaultUserId),
+    );
+  }
+
   String _draftKey(String userId) => '$_draftPrefix.$userId';
 
   String _historyKey(String userId) => '$_historyPrefix.$userId';
@@ -83,6 +115,8 @@ class PromptDatabaseService {
 
   String _verifiedCitationTimesKey(String userId) =>
       '$_verifiedCitationTimesPrefix.$userId';
+
+  String _statuteCopiesKey(String safeUid) => '$_statuteCopiesPrefix.$safeUid';
 
   FirebaseFirestore? _safeFirestore() {
     try {
@@ -644,6 +678,137 @@ class PromptDatabaseService {
     } catch (_) {
       return const <String>[];
     }
+  }
+
+  /// Resolves a non-empty display citation label from [detail].
+  static String resolveStatuteCopyLabel(StatuteCitationDetail detail) {
+    final label = detail.citationLabel.trim();
+    if (label.isNotEmpty) {
+      return label;
+    }
+    final act = detail.actName.trim();
+    final sec = detail.sectionNum.trim();
+    if (act.isNotEmpty && sec.isNotEmpty) {
+      return '$act, Sec. $sec';
+    }
+    return act;
+  }
+
+  /// Persists a [StatuteCopyRecord] audit entry locally in [SecureKeyValueStore]
+  /// (`wakil.prompt.statute_copies.<safeUid>`), never modifying Firestore's
+  /// 9-field `ChatMessage` contract.
+  Future<void> saveStatuteCopyRecord(
+    StatuteCopyRecord record, {
+    String? userId,
+  }) async {
+    if (record.copiedText.trim().isEmpty) {
+      return;
+    }
+    final requestedUid =
+        (userId ?? '').trim().isNotEmpty ? userId : record.userId;
+    final uid = _safeUserId(requestedUid);
+    final resolvedId = record.id.trim().isNotEmpty
+        ? record.id.trim()
+        : 'copy_${record.copiedAt.microsecondsSinceEpoch}';
+    final normalized = record.copyWith(id: resolvedId, userId: uid);
+
+    final existing = await _readLocalStatuteCopies(uid);
+    final merged = <StatuteCopyRecord>[
+      normalized,
+      for (final item in existing)
+        if (item.id != normalized.id) item,
+    ];
+    final sorted = _sortStatuteCopiesDescending(merged);
+    final capped = sorted.length > defaultMaxStatuteCopyEntries
+        ? sorted.sublist(0, defaultMaxStatuteCopyEntries)
+        : sorted;
+    await _store.write(
+      _statuteCopiesKey(uid),
+      jsonEncode(capped.map((entry) => entry.toJson()).toList()),
+    );
+  }
+
+  /// Loads recent locally persisted [StatuteCopyRecord] entries for [userId],
+  /// ordered newest first and capped at [limit].
+  Future<List<StatuteCopyRecord>> loadRecentStatuteCopies({
+    String? userId,
+    int limit = 20,
+  }) async {
+    if (limit <= 0) {
+      return const <StatuteCopyRecord>[];
+    }
+    final uid = _safeUserId(userId);
+    final records = await _readLocalStatuteCopies(uid);
+    if (records.length <= limit) {
+      return List<StatuteCopyRecord>.unmodifiable(records);
+    }
+    return List<StatuteCopyRecord>.unmodifiable(records.sublist(0, limit));
+  }
+
+  /// Returns `true` if [citationLabel] (optionally filtered by [language]) has
+  /// been copied locally by [userId].
+  Future<bool> hasCopiedStatute(
+    String citationLabel, {
+    String? userId,
+    String? language,
+  }) async {
+    final cleanLabel = citationLabel.trim();
+    if (cleanLabel.isEmpty) {
+      return false;
+    }
+    final targetKey = GroundingCitationExtractor.normalizeKey(cleanLabel);
+    final normalizedLang = (language != null && language.trim().isNotEmpty)
+        ? StatuteCopyRecord.normalizeLanguage(language)
+        : null;
+    final uid = _safeUserId(userId);
+    final records = await _readLocalStatuteCopies(uid);
+    return records.any((record) {
+      if (normalizedLang != null && record.language != normalizedLang) {
+        return false;
+      }
+      return GroundingCitationExtractor.normalizeKey(record.citationLabel) ==
+          targetKey;
+    });
+  }
+
+  Future<List<StatuteCopyRecord>> _readLocalStatuteCopies(String uid) async {
+    final raw = await _store.read(_statuteCopiesKey(uid));
+    if (raw == null || raw.isEmpty) {
+      return const <StatuteCopyRecord>[];
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        return const <StatuteCopyRecord>[];
+      }
+      final parsed = <StatuteCopyRecord>[];
+      for (final item in decoded) {
+        if (item is Map) {
+          final record = StatuteCopyRecord.fromJson(item);
+          if (record.copiedText.trim().isNotEmpty ||
+              record.citationLabel.trim().isNotEmpty) {
+            parsed.add(record);
+          }
+        }
+      }
+      return _sortStatuteCopiesDescending(parsed);
+    } catch (_) {
+      return const <StatuteCopyRecord>[];
+    }
+  }
+
+  static List<StatuteCopyRecord> _sortStatuteCopiesDescending(
+    List<StatuteCopyRecord> records,
+  ) {
+    final indexed = <({int index, StatuteCopyRecord record})>[
+      for (var i = 0; i < records.length; i++)
+        (index: i, record: records[i]),
+    ];
+    indexed.sort((a, b) {
+      final cmp = b.record.copiedAt.compareTo(a.record.copiedAt);
+      return cmp != 0 ? cmp : a.index.compareTo(b.index);
+    });
+    return indexed.map((entry) => entry.record).toList();
   }
 
   Future<Map<String, DateTime>> _loadVerifiedCitationTimes(String uid) async {

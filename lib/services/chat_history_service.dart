@@ -10,6 +10,7 @@ import '../models/grounding_citation.dart';
 import '../models/statute_citation.dart';
 import '../models/statutory_takeaway.dart';
 import 'firebase_bootstrap.dart';
+import 'prompt_database_service.dart';
 import 'session_service.dart';
 
 /// Optional responder callback for generating assistant replies in tests or
@@ -1076,6 +1077,79 @@ class ChatHistoryService {
     } catch (_) {
       return const <String>[];
     }
+  }
+
+  PromptDatabaseService _statuteCopyDb(String safeUid) {
+    return PromptDatabaseService(
+      store: _localStore,
+      firestoreProvider: () => null,
+      defaultUserId: safeUid,
+    );
+  }
+
+  /// Formats and persists a statutory copy audit entry (`US-33`) in local
+  /// [SecureKeyValueStore] (`wakil.prompt.statute_copies.<safeUid>`).
+  ///
+  /// Returns `null` when [detail] has no copyable text for the requested
+  /// [isNepali] tab. Never alters the 9-field Firestore `ChatMessage` schema.
+  Future<StatuteCopyRecord?> recordStatuteCopy({
+    required String userId,
+    required StatuteCitationDetail detail,
+    required bool isNepali,
+    String messageId = '',
+    bool includeAttribution = true,
+  }) async {
+    final copiedText = detail.formatVerbatimCopyPayload(
+      isNepali: isNepali,
+      includeAttribution: includeAttribution,
+    );
+    if (copiedText.trim().isEmpty) {
+      return null;
+    }
+    final safeUid = sanitizeId(userId);
+    final record = StatuteCopyRecord(
+      id: _generateId('copy'),
+      userId: safeUid,
+      messageId: messageId.trim(),
+      citationLabel: PromptDatabaseService.resolveStatuteCopyLabel(detail),
+      actName: detail.actName.trim(),
+      sectionNum: detail.sectionNum.trim(),
+      language: isNepali ? 'NP' : 'EN',
+      copiedText: copiedText,
+      copiedAt: DateTime.now().toUtc(),
+    );
+    await _statuteCopyDb(safeUid).saveStatuteCopyRecord(
+      record,
+      userId: safeUid,
+    );
+    return record;
+  }
+
+  /// Loads recent locally persisted [StatuteCopyRecord] entries for [userId].
+  Future<List<StatuteCopyRecord>> loadRecentStatuteCopies(
+    String userId, {
+    int limit = 20,
+  }) {
+    final safeUid = sanitizeId(userId);
+    return _statuteCopyDb(safeUid).loadRecentStatuteCopies(
+      userId: safeUid,
+      limit: limit,
+    );
+  }
+
+  /// Returns whether [citationLabel] (optionally filtered by [language]) has
+  /// been copied locally by [userId].
+  Future<bool> hasCopiedStatute(
+    String userId,
+    String citationLabel, {
+    String? language,
+  }) {
+    final safeUid = sanitizeId(userId);
+    return _statuteCopyDb(safeUid).hasCopiedStatute(
+      citationLabel,
+      userId: safeUid,
+      language: language,
+    );
   }
 
   Future<Map<String, DateTime>> _loadVerifiedCitationTimes(
