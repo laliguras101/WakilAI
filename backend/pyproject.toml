@@ -35,6 +35,13 @@ dependencies = [
 dev = [
     "pytest>=8.3.0",
 ]
+# GPU OCR recovery for corrupted Nepali PDFs (scripts/ocr_corpus.py).
+# Install the CUDA torch build separately, e.g.:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu126
+ocr = [
+    "easyocr>=1.7.2",
+    "pymupdf>=1.24.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
