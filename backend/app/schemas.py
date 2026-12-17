@@ -739,3 +739,117 @@ class DictationNormalizeResponse(BaseModel):
         default_factory=list,
         description="Bilingual Nepglish/Devanagari legal search tokens.",
     )
+
+
+class StatuteCopyRequest(BaseModel):
+    """Request payload for verbatim statutory copy formatting and lookup (`US-33`)."""
+
+    citation_label: str = Field(
+        default="",
+        description="Canonical legal citation label, e.g. `Muluki Civil Code 2074, Sec. 391`.",
+    )
+    act_name: str = Field(
+        default="",
+        description="Normalized statute or act name.",
+    )
+    section_num: Optional[str] = Field(
+        default=None,
+        description="Normalized ASCII section/article/dafa number (e.g. `391`).",
+    )
+    language: Literal["EN", "NP"] = Field(
+        default="EN",
+        description="Requested copy language tab (`EN` or `NP`).",
+    )
+    text_np: Optional[str] = Field(
+        default=None,
+        description="Authentic Nepali Devanagari statutory text, if supplied by caller.",
+    )
+    text_en: Optional[str] = Field(
+        default=None,
+        description="Authorized English statutory translation, if supplied by caller.",
+    )
+    text: Optional[str] = Field(
+        default=None,
+        description="Single-language raw chunk text fallback.",
+    )
+    include_attribution: bool = Field(
+        default=True,
+        description="Whether to append canonical `\\n— <citation_label>` attribution.",
+    )
+
+    @field_validator("citation_label", "act_name", mode="before")
+    @classmethod
+    def _strip_statute_copy_label(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value.strip()
+        return str(value).strip()
+
+    @field_validator("section_num", mode="before")
+    @classmethod
+    def _normalize_statute_copy_section(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+        if isinstance(value, str):
+            stripped = value.strip().translate(_DEVANAGARI_DIGITS_MAP)
+            return stripped or None
+        return value
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def _normalize_statute_copy_language(cls, value: Any) -> Any:
+        if value is None:
+            return "EN"
+        if isinstance(value, str):
+            upper = value.strip().upper()
+            if upper in {"NE", "NP", "NEPALI"}:
+                return "NP"
+            if upper in {"EN", "ENGLISH"}:
+                return "EN"
+            return upper
+        return value
+
+
+class StatuteCopyResponse(BaseModel):
+    """Formatted verbatim statutory text and canonical attribution for one-tap copy (`US-33`)."""
+
+    citation_label: str = Field(
+        default="",
+        description="Resolved statutory citation label.",
+    )
+    language: Literal["EN", "NP"] = Field(
+        ...,
+        description="Selected copy language (`EN` or `NP`).",
+    )
+    verbatim_text: str = Field(
+        default="",
+        description="Exact verbatim statutory text without fabrication (empty when unavailable).",
+    )
+    attribution: str = Field(
+        default="",
+        description="Canonical attribution label appended when `include_attribution` is true and text exists.",
+    )
+    formatted_copy_text: str = Field(
+        default="",
+        description="Final clipboard payload (`<verbatim_text>\\n— <attribution>` or `<verbatim_text>`, empty when unavailable).",
+    )
+    act_name: str = Field(default="", description="Statute or act name.")
+    section_num: Optional[str] = Field(
+        default=None,
+        description="Normalized ASCII section/article number when available.",
+    )
+    section_title: Optional[str] = Field(
+        default=None,
+        description="Statutory section heading when available.",
+    )
+    has_nepali_text: bool = Field(
+        default=False,
+        description="True when authentic Nepali Devanagari statutory text is available.",
+    )
+    has_english_text: bool = Field(
+        default=False,
+        description="True when authorized English statutory text is available.",
+    )

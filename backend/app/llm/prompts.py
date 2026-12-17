@@ -13,6 +13,8 @@ from app.schemas import (
     CitationChipMeta,
     OpenAIChatMessage,
     RetrievedChunk,
+    StatuteCopyRequest,
+    StatuteCopyResponse,
     StatutoryTakeaway,
     WebSearchResult,
 )
@@ -1643,3 +1645,169 @@ def extract_grounding_citation_chips(
             )
 
     return chips
+
+
+# ---------------------------------------------------------------------------
+# US-33: Verbatim Statutory Copy Formatting
+# ---------------------------------------------------------------------------
+
+_ASCII_ALPHA_RE = re.compile(r"[A-Za-z]")
+
+
+def _normalize_copy_language(value: str | None) -> Literal["EN", "NP"]:
+    upper = (value or "EN").strip().upper()
+    if upper in {"NE", "NP", "NEPALI"}:
+        return "NP"
+    return "EN"
+
+
+def _resolve_statute_attribution(
+    *,
+    citation_label: str,
+    act_name: str,
+    section_num: str | None,
+) -> str:
+    clean_label = citation_label.strip()
+    if clean_label:
+        return clean_label
+    clean_act = act_name.strip()
+    clean_sec = _to_ascii_digits((section_num or "").strip())
+    if clean_act and clean_sec:
+        return f"{clean_act}, Sec. {clean_sec}"
+    return clean_act
+
+
+def format_verbatim_statute_copy(
+    request_or_label: Union[StatuteCopyRequest, RetrievedChunk, str] = "",
+    *,
+    citation_label: str | None = None,
+    act_name: str | None = None,
+    section_num: str | None = None,
+    section_title: str | None = None,
+    language: Literal["EN", "NP", "NE"] | None = None,
+    text_np: str | None = None,
+    text_en: str | None = None,
+    text: str | None = None,
+    include_attribution: bool | None = None,
+) -> StatuteCopyResponse:
+    """Format exact verbatim Nepali/English statutory text and canonical attribution (`US-33`).
+
+    Selects ``text_np`` (or fallback ``text``) when ``language == 'NP'`` and
+    ``text_en`` (or fallback ``text``) when ``language == 'EN'``, falling back
+    to the alternate supplied language only when the requested language and
+    raw text are absent.  Never fabricates statutory text when no text is
+    available.
+    """
+    resolved_label = citation_label or ""
+    resolved_act = act_name or ""
+    resolved_sec = section_num
+    resolved_title = section_title
+    resolved_lang_raw = language
+    resolved_np = text_np
+    resolved_en = text_en
+    resolved_raw = text
+    resolved_include_attr = include_attribution
+
+    if isinstance(request_or_label, StatuteCopyRequest):
+        req = request_or_label
+        if citation_label is None:
+            resolved_label = req.citation_label
+        if act_name is None:
+            resolved_act = req.act_name
+        if section_num is None:
+            resolved_sec = req.section_num
+        if language is None:
+            resolved_lang_raw = req.language
+        if text_np is None:
+            resolved_np = req.text_np
+        if text_en is None:
+            resolved_en = req.text_en
+        if text is None:
+            resolved_raw = req.text
+        if include_attribution is None:
+            resolved_include_attr = req.include_attribution
+    elif isinstance(request_or_label, RetrievedChunk):
+        chunk = request_or_label
+        meta = chunk.metadata if isinstance(chunk.metadata, Mapping) else {}
+        if citation_label is None:
+            resolved_label = chunk.citation_label or ""
+        if act_name is None:
+            resolved_act = chunk.act_name or ""
+        if section_num is None:
+            resolved_sec = chunk.section_num
+        if section_title is None:
+            resolved_title = chunk.section_title
+        chunk_lang = (chunk.language or "").strip().upper()
+        if language is None:
+            resolved_lang_raw = "NP" if chunk_lang in {"NE", "NP"} else "EN"
+        if resolved_np is None:
+            meta_np = meta.get("text_np") or meta.get("text_ne")
+            if isinstance(meta_np, str) and meta_np.strip():
+                resolved_np = meta_np
+            elif chunk_lang in {"NE", "NP"} and _DEVANAGARI_RE.search(chunk.text or ""):
+                resolved_np = chunk.text
+        if resolved_en is None:
+            meta_en = meta.get("text_en")
+            if isinstance(meta_en, str) and meta_en.strip():
+                resolved_en = meta_en
+            elif chunk_lang == "EN" and _ASCII_ALPHA_RE.search(chunk.text or ""):
+                resolved_en = chunk.text
+        if resolved_raw is None:
+            resolved_raw = chunk.text
+    elif isinstance(request_or_label, str) and citation_label is None:
+        resolved_label = request_or_label
+
+    resolved_lang = _normalize_copy_language(resolved_lang_raw)
+    resolved_include = True if resolved_include_attr is None else bool(resolved_include_attr)
+    resolved_act_clean = (resolved_act or "").strip()
+    resolved_sec_clean = (
+        _to_ascii_digits(resolved_sec.strip()) or None
+        if isinstance(resolved_sec, str) and resolved_sec.strip()
+        else None
+    )
+    resolved_title_clean = (
+        resolved_title.strip() or None
+        if isinstance(resolved_title, str) and resolved_title.strip()
+        else None
+    )
+
+    clean_np = (resolved_np or "").strip()
+    clean_en = (resolved_en or "").strip()
+    clean_raw = (resolved_raw or "").strip()
+
+    has_nepali_text = bool(clean_np) or bool(_DEVANAGARI_RE.search(clean_raw))
+    has_english_text = bool(clean_en) or bool(_ASCII_ALPHA_RE.search(clean_raw))
+
+    if resolved_lang == "NP":
+        verbatim_text = clean_np or clean_raw or clean_en
+    else:
+        verbatim_text = clean_en or clean_raw or clean_np
+
+    resolved_citation = _resolve_statute_attribution(
+        citation_label=resolved_label,
+        act_name=resolved_act_clean,
+        section_num=resolved_sec_clean,
+    )
+
+    if not verbatim_text:
+        attribution = ""
+        formatted_copy_text = ""
+    elif resolved_include and resolved_citation:
+        attribution = resolved_citation
+        formatted_copy_text = f"{verbatim_text}\n— {attribution}"
+    else:
+        attribution = ""
+        formatted_copy_text = verbatim_text
+
+    return StatuteCopyResponse(
+        citation_label=resolved_citation,
+        language=resolved_lang,
+        verbatim_text=verbatim_text,
+        attribution=attribution,
+        formatted_copy_text=formatted_copy_text,
+        act_name=resolved_act_clean,
+        section_num=resolved_sec_clean,
+        section_title=resolved_title_clean,
+        has_nepali_text=has_nepali_text,
+        has_english_text=has_english_text,
+    )
