@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -13,10 +14,21 @@ from typing import Any, AsyncIterator, Literal, Mapping, Optional, Sequence
 from app.config import Settings, get_settings
 from app.ingestion.pipeline import IngestionPipeline
 from app.llm.prompts import (
+    _ASCII_ALPHA_RE,
+    _DEVANAGARI_RE,
+    _act_names_compatible,
+    _extract_chip_act_name,
+    _extract_chip_decision_num,
+    _extract_chip_section_num,
+    _extract_chunk_decision_num,
+    _classify_chip_source_type,
+    _normalize_sec_id,
+    _to_ascii_digits,
     build_context_citation_chips,
     build_rag_messages,
     extract_grounding_citation_chips,
     extract_statutory_takeaways,
+    format_verbatim_statute_copy,
 )
 from app.llm.providers import (
     LLMConfigurationError,
@@ -46,6 +58,8 @@ from app.schemas import (
     RAGSearchResponse,
     RetrievedChunk,
     SearchFilter,
+    StatuteCopyRequest,
+    StatuteCopyResponse,
     WebSearchMode,
     WebSearchRequest,
     WebSearchResponse,
@@ -108,6 +122,165 @@ def _parse_web_mode_header(value: Optional[str]) -> Optional[WebSearchMode]:
         if mode.value == norm:
             return mode
     return None
+
+
+def _normalize_copy_section(raw: Optional[str]) -> Optional[str]:
+    """Normalize a section, article, or *Dafa* identifier into ASCII digits/suffix."""
+    if not raw:
+        return None
+    extracted = _extract_chip_section_num(raw)
+    if extracted:
+        return extracted
+    return _normalize_sec_id(raw)
+
+
+def _chunk_language_flags(chunk: RetrievedChunk) -> tuple[bool, bool, str, str]:
+    """Return `(has_np, has_en, meta_np, meta_en)` for a retrieved chunk."""
+    meta = chunk.metadata if isinstance(chunk.metadata, Mapping) else {}
+    meta_np = str(meta.get("text_np") or meta.get("text_ne") or "").strip()
+    meta_en = str(meta.get("text_en") or "").strip()
+    chunk_lang = (chunk.language or "").strip().upper()
+    chunk_text = chunk.text or ""
+    has_np = (
+        bool(meta_np)
+        or chunk_lang in {"NE", "NP", "BILINGUAL"}
+        or bool(_DEVANAGARI_RE.search(chunk_text))
+    )
+    has_en = (
+        bool(meta_en)
+        or chunk_lang in {"EN", "BILINGUAL"}
+        or bool(_ASCII_ALPHA_RE.search(chunk_text))
+    )
+    return has_np, has_en, meta_np, meta_en
+
+
+def _rank_statute_copy_candidates(
+    candidates: Sequence[RetrievedChunk],
+    *,
+    target_label: str,
+    target_act: str,
+    target_sec: Optional[str],
+    target_dn: Optional[str],
+    requested_language: Literal["EN", "NP"],
+) -> list[tuple[tuple[int, int, int, int, float], RetrievedChunk]]:
+    """Verify and rank candidate chunks against requested statute identifiers without fabrication."""
+    norm_target_label = _to_ascii_digits(re.sub(r"\s+", " ", target_label).strip().lower())
+    ranked: list[tuple[tuple[int, int, int, int, float], RetrievedChunk]] = []
+
+    for chunk in candidates:
+        chunk_label_norm = _to_ascii_digits(
+            re.sub(r"\s+", " ", (chunk.citation_label or "")).strip().lower()
+        )
+        exact_label = int(
+            bool(norm_target_label and chunk_label_norm and chunk_label_norm == norm_target_label)
+        )
+        chunk_sec = _normalize_copy_section(chunk.section_num)
+        chunk_dn = _extract_chunk_decision_num(chunk)
+
+        if target_dn:
+            if not exact_label and chunk_dn != target_dn:
+                continue
+            act_overlap = 1
+        elif target_sec:
+            if chunk_sec:
+                if chunk_sec != target_sec:
+                    continue
+            else:
+                inferred_sec = _extract_chip_section_num(
+                    f"{chunk.citation_label} {chunk.section_title or ''} {chunk.text[:240]}"
+                )
+                if not exact_label and inferred_sec != target_sec:
+                    continue
+
+            if target_act and not exact_label:
+                compatible, act_overlap = _act_names_compatible(target_act, chunk)
+                if not compatible or act_overlap == 0:
+                    continue
+            else:
+                act_overlap = 5 if exact_label else 1
+        else:
+            if not exact_label:
+                if not target_act:
+                    continue
+                compatible, act_overlap = _act_names_compatible(target_act, chunk)
+                if not compatible or act_overlap == 0:
+                    continue
+            else:
+                act_overlap = 5
+
+        has_np, has_en, meta_np, meta_en = _chunk_language_flags(chunk)
+        chunk_lang = (chunk.language or "").strip().upper()
+        if requested_language == "NP":
+            has_req_lang = int(has_np)
+            pure_req_lang = int(bool(meta_np) or chunk_lang in {"NE", "NP"})
+        else:
+            has_req_lang = int(has_en)
+            pure_req_lang = int(bool(meta_en) or chunk_lang == "EN")
+
+        score_key = (has_req_lang, pure_req_lang, exact_label, act_overlap, float(chunk.score))
+        ranked.append((score_key, chunk))
+
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return ranked
+
+
+def _build_statute_lookup_query(
+    *,
+    target_label: str,
+    target_act: str,
+    target_sec: Optional[str],
+) -> str:
+    """Build a concise bilingual lookup query for hybrid/BM25 statute retrieval."""
+    parts: list[str] = []
+    if target_label:
+        parts.append(target_label)
+    if target_act and target_act.lower() not in target_label.lower():
+        parts.append(target_act)
+    if target_sec:
+        if target_sec not in target_label:
+            parts.append(f"Section {target_sec}")
+        parts.append(f"दफा {target_sec}")
+    return " ".join(part for part in parts if part).strip()
+
+
+def _merge_statute_chunk_texts(
+    ranked: Sequence[tuple[tuple[int, int, int, int, float], RetrievedChunk]],
+) -> tuple[RetrievedChunk, Optional[str], Optional[str]]:
+    """Select the primary chunk and collect any paired NP/EN text for the same section."""
+    primary = ranked[0][1]
+    primary_sec = _normalize_copy_section(primary.section_num)
+    resolved_np: Optional[str] = None
+    resolved_en: Optional[str] = None
+
+    for _, candidate in ranked:
+        cand_sec = _normalize_copy_section(candidate.section_num)
+        if primary_sec and cand_sec and cand_sec != primary_sec:
+            continue
+        if (
+            not primary_sec
+            and candidate.doc_id != primary.doc_id
+            and candidate.chunk_id != primary.chunk_id
+        ):
+            continue
+        _, _, meta_np, meta_en = _chunk_language_flags(candidate)
+        cand_lang = (candidate.language or "").strip().upper()
+        cand_text = (candidate.text or "").strip()
+        if resolved_np is None:
+            if meta_np:
+                resolved_np = meta_np
+            elif cand_lang in {"NE", "NP"} and cand_text:
+                resolved_np = cand_text
+            elif cand_text and _DEVANAGARI_RE.search(cand_text) and not _ASCII_ALPHA_RE.search(cand_text):
+                resolved_np = cand_text
+        if resolved_en is None:
+            if meta_en:
+                resolved_en = meta_en
+            elif cand_lang == "EN" and cand_text:
+                resolved_en = cand_text
+            elif cand_text and _ASCII_ALPHA_RE.search(cand_text) and not _DEVANAGARI_RE.search(cand_text):
+                resolved_en = cand_text
+
+    return primary, resolved_np, resolved_en
 
 
 @dataclass(slots=True)
@@ -387,6 +560,110 @@ class WakilRAGPipeline:
         if isinstance(res, WebSearchResponse):
             return res
         return WebSearchResponse.model_validate(res)
+
+    async def _lookup_statute_candidates(
+        self,
+        *,
+        query: str,
+        filters: Optional[SearchFilter],
+    ) -> list[RetrievedChunk]:
+        """Run hybrid retrieval with BM25-only fallback for statute copy lookup."""
+        for use_dense in (True, False):
+            try:
+                resp = await self.rag_search(
+                    RAGSearchRequest(
+                        query=query,
+                        top_k=8,
+                        filters=filters,
+                        use_dense=use_dense,
+                        use_bm25=True,
+                    )
+                )
+                return list(resp.results)
+            except Exception:
+                continue
+        return []
+
+    async def format_statute_copy(self, req: StatuteCopyRequest) -> StatuteCopyResponse:
+        """Format verbatim statutory copy, falling back to targeted RAG/BM25 lookup when text is absent."""
+        has_supplied_text = any(
+            isinstance(val, str) and bool(val.strip())
+            for val in (req.text_np, req.text_en, req.text)
+        )
+        if has_supplied_text:
+            return format_verbatim_statute_copy(req)
+
+        target_label = req.citation_label.strip()
+        target_act = req.act_name.strip()
+        target_sec = _normalize_copy_section(req.section_num)
+        if not target_sec and target_label:
+            target_sec = _extract_chip_section_num(target_label)
+        if not target_act and target_label:
+            source_type = _classify_chip_source_type(target_label)
+            target_act = _extract_chip_act_name(target_label, source_type)
+        target_dn = _extract_chip_decision_num(target_label) if target_label else None
+
+        if not target_label and not target_act and not target_sec:
+            return format_verbatim_statute_copy(req)
+
+        lookup_query = _build_statute_lookup_query(
+            target_label=target_label,
+            target_act=target_act,
+            target_sec=target_sec,
+        )
+
+        candidates: list[RetrievedChunk] = []
+        ranked: list[tuple[tuple[int, int, int, int, float], RetrievedChunk]] = []
+        if target_sec:
+            candidates = await self._lookup_statute_candidates(
+                query=lookup_query,
+                filters=SearchFilter(section_num=target_sec),
+            )
+            ranked = _rank_statute_copy_candidates(
+                candidates,
+                target_label=target_label,
+                target_act=target_act,
+                target_sec=target_sec,
+                target_dn=target_dn,
+                requested_language=req.language,
+            )
+
+        needs_unfiltered = (
+            not ranked
+            or (req.language == "NP" and not any(_chunk_language_flags(c)[0] for _, c in ranked))
+            or (req.language == "EN" and not any(_chunk_language_flags(c)[1] for _, c in ranked))
+        )
+        if needs_unfiltered:
+            unfiltered = await self._lookup_statute_candidates(
+                query=lookup_query,
+                filters=None,
+            )
+            if unfiltered:
+                seen_ids = {c.chunk_id for c in candidates}
+                candidates = list(candidates) + [c for c in unfiltered if c.chunk_id not in seen_ids]
+                ranked = _rank_statute_copy_candidates(
+                    candidates,
+                    target_label=target_label,
+                    target_act=target_act,
+                    target_sec=target_sec,
+                    target_dn=target_dn,
+                    requested_language=req.language,
+                )
+
+        if not ranked:
+            return format_verbatim_statute_copy(req)
+
+        primary, resolved_np, resolved_en = _merge_statute_chunk_texts(ranked)
+        return format_verbatim_statute_copy(
+            req,
+            citation_label=target_label or primary.citation_label or "",
+            act_name=req.act_name or primary.act_name or "",
+            section_num=req.section_num or primary.section_num,
+            section_title=primary.section_title,
+            text_np=resolved_np,
+            text_en=resolved_en,
+            text=primary.text,
+        )
 
     # ------------------------------------------------------------------
     # Grounded Chat & OpenAI Drop-In Gateway
