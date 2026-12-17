@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../models/prompt_models.dart';
+import '../models/statute_citation.dart';
 import 'prompt_database_service.dart';
 
 /// Injectable transport hook for dispatching legal queries to FastAPI
@@ -55,6 +56,7 @@ class PromptBackendService extends ChangeNotifier {
   final PromptDatabaseService _databaseService;
   final PromptRagTransport? _customTransport;
   final PromptRagStreamTransport? _customStreamTransport;
+  final HttpClient Function()? _customHttpClientFactory;
   final String _userId;
   final String _baseUrl;
 
@@ -96,6 +98,7 @@ class PromptBackendService extends ChangeNotifier {
     PromptDatabaseService? databaseService,
     PromptRagTransport? transport,
     PromptRagStreamTransport? streamTransport,
+    HttpClient Function()? httpClientFactory,
     String userId = 'local_citizen_user',
     String? baseUrl,
     this.requestTimeout = defaultRequestTimeout,
@@ -111,6 +114,7 @@ class PromptBackendService extends ChangeNotifier {
             ),
         _customTransport = transport,
         _customStreamTransport = streamTransport,
+        _customHttpClientFactory = httpClientFactory,
         _baseUrl = (baseUrl ?? defaultBackendBaseUrl()).replaceAll(
           RegExp(r'/+$'),
           '',
@@ -826,6 +830,188 @@ class PromptBackendService extends ChangeNotifier {
   /// Returns all citation labels verified locally for the active user.
   Future<List<String>> loadVerifiedCitationLabels() {
     return _databaseService.loadVerifiedCitationLabels(_userId);
+  }
+
+  /// Formats and persists a statutory copy audit entry (`US-33`) to
+  /// [PromptDatabaseService].
+  ///
+  /// Uses [StatuteCitationDetail.formatVerbatimCopyPayload] directly when the
+  /// detail already holds text for [isNepali]. If the text body is absent,
+  /// optionally queries FastAPI `POST /api/v1/rag/statute-copy` and degrades
+  /// cleanly to [StatuteCitationDetail.formatVerbatimCopyPayload] (`''` -> `null`).
+  Future<StatuteCopyRecord?> recordStatuteCopy(
+    StatuteCitationDetail detail, {
+    required bool isNepali,
+    String messageId = '',
+    bool includeAttribution = true,
+  }) async {
+    var effectiveDetail = detail;
+    var copiedText = effectiveDetail.formatVerbatimCopyPayload(
+      isNepali: isNepali,
+      includeAttribution: includeAttribution,
+    );
+
+    if (copiedText.trim().isEmpty &&
+        (effectiveDetail.citationLabel.trim().isNotEmpty ||
+            effectiveDetail.actName.trim().isNotEmpty)) {
+      final remote = await _fetchRemoteStatuteCopy(
+        effectiveDetail,
+        isNepali: isNepali,
+        includeAttribution: includeAttribution,
+      );
+      if (remote != null) {
+        effectiveDetail = remote.detail;
+        copiedText = remote.formattedText;
+      } else {
+        copiedText = effectiveDetail.formatVerbatimCopyPayload(
+          isNepali: isNepali,
+          includeAttribution: includeAttribution,
+        );
+      }
+    }
+
+    if (copiedText.trim().isEmpty) {
+      return null;
+    }
+
+    final safeUid = PromptDatabaseService.sanitizeUserId(_userId);
+    final record = StatuteCopyRecord(
+      id: _nextId('copy'),
+      userId: safeUid,
+      messageId: messageId.trim(),
+      citationLabel: PromptDatabaseService.resolveStatuteCopyLabel(
+        effectiveDetail,
+      ),
+      actName: effectiveDetail.actName.trim(),
+      sectionNum: effectiveDetail.sectionNum.trim(),
+      language: isNepali ? 'NP' : 'EN',
+      copiedText: copiedText,
+      copiedAt: DateTime.now().toUtc(),
+    );
+
+    await _databaseService.saveStatuteCopyRecord(record, userId: safeUid);
+    _notifySafe();
+    return record;
+  }
+
+  /// Loads recent locally persisted [StatuteCopyRecord] entries for the active
+  /// user from [PromptDatabaseService].
+  Future<List<StatuteCopyRecord>> loadRecentStatuteCopies({int limit = 20}) {
+    return _databaseService.loadRecentStatuteCopies(
+      userId: _userId,
+      limit: limit,
+    );
+  }
+
+  /// Returns whether [citationLabel] (optionally filtered by [language]) has
+  /// been copied locally by the active user.
+  Future<bool> hasCopiedStatute(String citationLabel, {String? language}) {
+    return _databaseService.hasCopiedStatute(
+      citationLabel,
+      userId: _userId,
+      language: language,
+    );
+  }
+
+  Future<({StatuteCitationDetail detail, String formattedText})?>
+  _fetchRemoteStatuteCopy(
+    StatuteCitationDetail detail, {
+    required bool isNepali,
+    required bool includeAttribution,
+  }) async {
+    if (_baseUrl.isEmpty) {
+      return null;
+    }
+    final uri = Uri.tryParse('$_baseUrl/api/v1/rag/statute-copy');
+    if (uri == null || !uri.hasScheme) {
+      return null;
+    }
+    final client =
+        (_customHttpClientFactory != null
+                ? _customHttpClientFactory()
+                : HttpClient())
+          ..connectionTimeout = requestTimeout;
+    try {
+      final request = await client.postUrl(uri).timeout(requestTimeout);
+      request.headers.contentType = ContentType.json;
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      final payload = <String, dynamic>{
+        'citation_label': detail.citationLabel.trim(),
+        'act_name': detail.actName.trim(),
+        if (detail.sectionNum.trim().isNotEmpty)
+          'section_num': detail.sectionNum.trim(),
+        'language': isNepali ? 'NP' : 'EN',
+        if (detail.textNp.trim().isNotEmpty) 'text_np': detail.textNp.trim(),
+        if (detail.textEn.trim().isNotEmpty) 'text_en': detail.textEn.trim(),
+        if (detail.text.trim().isNotEmpty) 'text': detail.text.trim(),
+        'include_attribution': includeAttribution,
+      };
+      request.add(utf8.encode(jsonEncode(payload)));
+
+      final response = await request.close().timeout(requestTimeout);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return null;
+      }
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(requestTimeout);
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) {
+        return null;
+      }
+      final map = Map<String, dynamic>.from(decoded);
+      final verbatim = (map['verbatim_text'] ?? '').toString().trim();
+      final formatted = (map['formatted_copy_text'] ?? '').toString().trim();
+      final remoteLabel = (map['citation_label'] ?? '').toString().trim();
+      final remoteAct = (map['act_name'] ?? '').toString().trim();
+      final remoteSection = (map['section_num'] ?? '').toString().trim();
+      final remoteTitle = (map['section_title'] ?? '').toString().trim();
+
+      final resolvedLabel = remoteLabel.isNotEmpty
+          ? remoteLabel
+          : detail.citationLabel.trim();
+      final resolvedAct = remoteAct.isNotEmpty
+          ? remoteAct
+          : detail.actName.trim();
+      final resolvedSection = remoteSection.isNotEmpty
+          ? normalizeCitationSection(remoteSection)
+          : detail.sectionNum.trim();
+      final resolvedTitle = remoteTitle.isNotEmpty
+          ? remoteTitle
+          : detail.sectionTitle;
+
+      final enrichedDetail = StatuteCitationDetail(
+        citationLabel: resolvedLabel,
+        actName: resolvedAct,
+        sectionNum: resolvedSection,
+        sectionTitle: resolvedTitle,
+        chapter: detail.chapter,
+        category: detail.category,
+        text: detail.text.trim().isNotEmpty ? detail.text : verbatim,
+        textNp: isNepali && verbatim.isNotEmpty ? verbatim : detail.textNp,
+        textEn: !isNepali && verbatim.isNotEmpty ? verbatim : detail.textEn,
+        precedentNotes: detail.precedentNotes,
+      );
+
+      final finalFormatted = formatted.isNotEmpty
+          ? formatted
+          : enrichedDetail.formatVerbatimCopyPayload(
+              isNepali: isNepali,
+              includeAttribution: includeAttribution,
+            );
+      if (finalFormatted.trim().isEmpty) {
+        return null;
+      }
+      return (detail: enrichedDetail, formattedText: finalFormatted);
+    } catch (error) {
+      debugPrint(
+        'Wakil PromptBackendService /api/v1/rag/statute-copy fallback: $error',
+      );
+      return null;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   /// Updates user feedback (`'up'`, `'down'`, or `null` to clear) on
