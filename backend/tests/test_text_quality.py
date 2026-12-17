@@ -40,6 +40,31 @@ def test_repair_removes_control_characters() -> None:
     assert repair_devanagari_text("ऐन\u00ad२०४८\ufeff") == "ऐन२०४८"
 
 
+def test_repair_never_collapses_digits_or_amounts() -> None:
+    for amount in ("रु. १०००।–", "रु. २०००।–", "रु. ५०००।-", "सन् २००० मा", "Section 111 of the Act"):
+        assert repair_devanagari_text(amount) == amount
+
+
+def test_repair_does_not_glue_separate_words() -> None:
+    # `ि` starts a new word: never merged, so the matra swap stays word-local.
+    assert repair_devanagari_text("नपे ालको िनयम") == "नेपालको नियम"
+    assert repair_devanagari_text("नेपालको नियम") == "नेपालको नियम"
+
+
+def test_repair_is_a_fixed_point_on_awkward_inputs() -> None:
+    for sample in ("ििछे", "ििि", "नपे ालको", "हनु ेछ", "अअअअ", "कानुननन"):
+        once = repair_devanagari_text(sample)
+        assert repair_devanagari_text(once) == once, sample
+
+
+def test_score_penalizes_private_use_and_latin_legacy_garbage() -> None:
+    assert score_text_quality("\ue001\ue002\ue003") < 1.0
+    assert score_text_quality(CLEAN_NE) >= 0.99
+    # one bad Devanagari word in a mostly-English chunk must not zero it out
+    mixed = "Section 391 िनयम of the Muluki Civil Code applies to tenants"
+    assert 0.5 < score_text_quality(mixed) <= 1.0
+
+
 def test_repair_leaves_valid_text_unchanged() -> None:
     assert repair_devanagari_text(CLEAN_NE) == CLEAN_NE
     english = "Section 391. Increase in house rent: written notice required."
