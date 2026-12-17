@@ -14,6 +14,7 @@ from app.ingestion.text_quality import repair_devanagari_text, score_text_qualit
 from app.schemas import CategoryEnum
 
 _NAMESPACE_WAKIL_CHUNK = uuid.UUID("6d8a2a4c-2a95-4f8f-9d54-9a91b86d1001")
+_HEADING_ONLY_MAX_CHARS = 40
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 
 # Regexes for bilingual Nepal statutory Markdown blocks (e.g. law_commission_md)
@@ -425,6 +426,39 @@ def _merge_tiny_blocks(blocks: list[_SectionBlock], min_chars: int = 160, max_ch
     return merged
 
 
+def _prune_redundant_chunks(chunks: list[StatutoryChunk]) -> list[StatutoryChunk]:
+    """Drop exact duplicate chunk text and heading-only fragments.
+
+    A heading-only chunk (under 40 chars, e.g. just `7. इजाजतपत्र ... :`) is
+    dropped when another chunk of the same section carries the body; a short
+    section that exists only once is always kept.
+    """
+    seen: set[str] = set()
+    deduped: list[StatutoryChunk] = []
+    for chunk in chunks:
+        key = chunk.text.strip()
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(chunk)
+
+    longest_by_section: dict[str, int] = {}
+    for chunk in deduped:
+        if chunk.section_num:
+            longest_by_section[chunk.section_num] = max(
+                longest_by_section.get(chunk.section_num, 0), len(chunk.text)
+            )
+    return [
+        chunk
+        for chunk in deduped
+        if not (
+            chunk.section_num
+            and len(chunk.text) < _HEADING_ONLY_MAX_CHARS
+            and longest_by_section.get(chunk.section_num, 0) >= _HEADING_ONLY_MAX_CHARS
+        )
+    ]
+
+
 def chunk_document(
     doc: ExtractedDocument,
     *,
@@ -497,4 +531,4 @@ def chunk_document(
             )
             chunk_idx += 1
 
-    return chunks
+    return _prune_redundant_chunks(chunks)
