@@ -45,6 +45,37 @@ def test_short_section_without_sibling_is_kept() -> None:
     assert heading in pruned
 
 
+def test_multi_page_block_chunks_get_estimated_pages() -> None:
+    from app.ingestion.chunker import chunk_document
+    from app.ingestion.extractors import ExtractedDocument, ExtractedPage
+
+    pages = [
+        ExtractedPage(page_number=i, text=(
+            f"पृष्ठ {i} को पाठ। " * 60
+        ).strip())
+        for i in range(1, 4)
+    ]
+    doc = ExtractedDocument(
+        text="\n".join(p.text for p in pages),
+        pages=pages,
+        page_count=3,
+        format="pdf",
+        language="NE",
+    )
+    chunks = chunk_document(
+        doc,
+        doc_id="doc-pages",
+        act_name="कुनै ऐन",
+        category="CODES",
+        language="NE",
+        max_chars=500,
+        chunk_overlap=80,
+    )
+    assert len(chunks) >= 3
+    assert chunks[0].page_start == 1
+    assert chunks[-1].page_start >= 2, [c.page_start for c in chunks]
+
+
 def test_chunks_without_section_number_are_only_deduplicated() -> None:
     tiny = _chunk("छोटो पाठ", section=None, idx=0)
     pruned = _prune_redundant_chunks([tiny])
