@@ -72,6 +72,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   int _lastTailContentLength = 0;
   bool _lastIsSending = false;
   Set<String> _verifiedCitationKeys = <String>{};
+  Set<String> _copiedStatuteKeys = <String>{};
   String? _selectedCitationKey;
 
   static const List<({IconData icon, String enPrompt, String npPrompt})>
@@ -200,6 +201,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       }
       _pendingBridgeUserMessage = null;
       _verifiedCitationKeys = <String>{};
+      _copiedStatuteKeys = <String>{};
       _selectedCitationKey = null;
       _initBackendService();
       if (_usesExternalPromptBackend) {
@@ -211,8 +213,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         oldWidget.userIdentifier != widget.userIdentifier ||
         oldWidget.chatHistoryService != widget.chatHistoryService) {
       _verifiedCitationKeys = <String>{};
+      _copiedStatuteKeys = <String>{};
       _selectedCitationKey = null;
       unawaited(_loadVerifiedCitations());
+      unawaited(_loadCopiedStatutes());
     }
   }
 
@@ -306,11 +310,43 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     }
   }
 
+  Future<void> _loadCopiedStatutes() async {
+    try {
+      final records = _usesExternalPromptBackend
+          ? await _backendService.loadRecentStatuteCopies(
+              limit: PromptDatabaseService.defaultMaxStatuteCopyEntries,
+            )
+          : await _chatService.loadRecentStatuteCopies(
+              _effectiveUserId,
+              limit: PromptDatabaseService.defaultMaxStatuteCopyEntries,
+            );
+      if (!mounted || records.isEmpty) {
+        return;
+      }
+      final keys = <String>{
+        for (final record in records)
+          if (GroundingCitationExtractor.normalizeKey(
+            record.citationLabel,
+          ).isNotEmpty)
+            GroundingCitationExtractor.normalizeKey(record.citationLabel),
+      };
+      if (keys.isEmpty) {
+        return;
+      }
+      setState(() {
+        _copiedStatuteKeys = <String>{..._copiedStatuteKeys, ...keys};
+      });
+    } catch (error) {
+      debugPrint('Wakil copied statutes load warning: $error');
+    }
+  }
+
   Future<void> _initializeExternalBackendState() async {
     await Future.wait<void>(<Future<void>>[
       _loadSavedLanguagePreference(),
       _backendService.restoreDraft(),
       _loadVerifiedCitations(),
+      _loadCopiedStatutes(),
     ]);
     await _refreshRecentSessions();
   }
@@ -334,6 +370,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     await Future.wait<void>(<Future<void>>[
       _loadSavedLanguagePreference(),
       _loadVerifiedCitations(),
+      _loadCopiedStatutes(),
       () async {
         try {
           final loadedThreads = await _chatService.loadThreads(
@@ -1206,10 +1243,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
     try {
       if (shouldShowStatuteSheet) {
-        await showStatuteCitationBottomSheet(
-          context,
-          resolvedDetail,
-          isNepali: _isNepali,
+        await _showStatuteCitationForLabel(
+          targetLabel,
+          citationDetails,
+          messageId: messageId,
         );
       } else {
         await showGroundingCitationInspectorSheet(
@@ -1227,6 +1264,61 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           _selectedCitationKey = null;
         });
       }
+    }
+  }
+
+  Future<void> _showStatuteCitationForLabel(
+    String label,
+    List<StatuteCitationDetail> citationDetails, {
+    String? messageId,
+  }) async {
+    final detail = StatuteCitationDetail.resolveForLabel(
+      citationDetails,
+      label,
+    );
+    final resolvedLabel = PromptDatabaseService.resolveStatuteCopyLabel(detail);
+    final copyKey = GroundingCitationExtractor.normalizeKey(
+      resolvedLabel.isNotEmpty ? resolvedLabel : label,
+    );
+    final initiallyCopied =
+        copyKey.isNotEmpty && _copiedStatuteKeys.contains(copyKey);
+    final pendingCopyWrites = <Future<void>>[];
+
+    await showStatuteCitationBottomSheet(
+      context,
+      detail,
+      isNepali: _isNepali,
+      initiallyCopied: initiallyCopied,
+      onCopyRecorded: (payload, copiedNepali) {
+        if (copyKey.isNotEmpty && mounted) {
+          setState(() {
+            _copiedStatuteKeys = <String>{..._copiedStatuteKeys, copyKey};
+          });
+        }
+        final persistFuture = _usesExternalPromptBackend
+            ? _backendService.recordStatuteCopy(
+                detail,
+                isNepali: copiedNepali,
+                messageId: messageId ?? '',
+              )
+            : _chatService.recordStatuteCopy(
+                userId: _effectiveUserId,
+                detail: detail,
+                isNepali: copiedNepali,
+                messageId: messageId ?? '',
+              );
+        final guarded = persistFuture
+            .then((_) {})
+            .catchError((Object error) {
+              debugPrint('Wakil statute copy persist warning: $error');
+            });
+        pendingCopyWrites.add(guarded);
+        unawaited(guarded);
+      },
+    );
+
+    if (pendingCopyWrites.isNotEmpty) {
+      await Future.wait<void>(pendingCopyWrites);
     }
   }
 
