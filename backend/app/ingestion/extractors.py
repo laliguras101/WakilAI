@@ -62,7 +62,9 @@ class ExtractedDocument:
 class PreetiConverter:
     """Converts legacy Preeti/Kantipur/Himali ASCII-mapped Nepali PDF text to Unicode Devanagari."""
 
-    _GLYPH_RUN_RE = re.compile(r"([^\s])\1{2,}")
+    # Multi-drawn glyphs repeat 3-4x. Collapse runs of 4+ except digits and
+    # URL/punctuation characters, so `www`, `1000`, `3.5`, `a-b` survive.
+    _GLYPH_RUN_RE = re.compile(r"([^0-9\s./:\-_])\1{3,}")
 
     PREETI_FONTS: frozenset[str] = frozenset(
         {
