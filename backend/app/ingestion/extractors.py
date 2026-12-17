@@ -62,6 +62,8 @@ class ExtractedDocument:
 class PreetiConverter:
     """Converts legacy Preeti/Kantipur/Himali ASCII-mapped Nepali PDF text to Unicode Devanagari."""
 
+    _GLYPH_RUN_RE = re.compile(r"([^\s])\1{2,}")
+
     PREETI_FONTS: frozenset[str] = frozenset(
         {
             "preeti",
@@ -264,9 +266,15 @@ class PreetiConverter:
 
     @classmethod
     def convert(cls, text: str) -> str:
-        """Convert Preeti-encoded ASCII text into normalized Unicode Devanagari."""
+        """Convert Preeti-encoded ASCII text into normalized Unicode Devanagari.
+
+        Some legacy PDFs draw every glyph several times, so the text layer
+        repeats characters (``ccccggggffff``); collapsing runs first keeps
+        the conversion from quadrupling matras (``अअअअनननन``).
+        """
         if not text:
             return text
+        text = cls._GLYPH_RUN_RE.sub(r"\1", text)
 
         out: list[str] = []
         i = 0
