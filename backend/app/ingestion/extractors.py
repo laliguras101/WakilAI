@@ -385,6 +385,23 @@ def clean_extracted_text(text: str, *, is_markdown: bool = False) -> str:
     return cleaned.strip()
 
 
+def _prefer_better_page_text(primary: str, secondary: str) -> str:
+    """Return `secondary` only when its text quality beats `primary`.
+
+    pdfplumber and pypdf decode legacy Devanagari fonts very differently; the
+    per-page winner keeps matra ordering from whichever reader got it right.
+    """
+    if not secondary.strip():
+        return primary
+    if not primary.strip():
+        return secondary
+    from app.ingestion.text_quality import score_text_quality
+
+    primary_score = score_text_quality(primary)
+    secondary_score = score_text_quality(secondary)
+    return secondary if secondary_score > primary_score + 0.01 else primary
+
+
 def _extract_pdf_page_with_pdfplumber(page: pdfplumber.page.Page) -> tuple[str, bool]:
     """Extract a single `pdfplumber` page in one pass, converting Preeti-font runs cleanly."""
     chars = page.chars
@@ -513,23 +530,25 @@ def extract_pdf_bytes(
                 except Exception:
                     text = ""
 
-                if not text.strip():
-                    if pypdf_reader is None:
-                        try:
-                            pypdf_reader = pypdf.PdfReader(io.BytesIO(content))
-                        except Exception:
-                            pypdf_reader = None
-                    if pypdf_reader is not None and idx < len(pypdf_reader.pages):
-                        try:
-                            fallback_text = pypdf_reader.pages[idx].extract_text() or ""
-                            if fallback_text.strip():
-                                if PreetiConverter.is_preeti_text(fallback_text):
-                                    fallback_text = PreetiConverter.convert(fallback_text)
-                                    is_preeti = True
-                                text = fallback_text
-                                extractor_used = "pypdf"
-                        except Exception:
-                            pass
+                if pypdf_reader is None:
+                    try:
+                        pypdf_reader = pypdf.PdfReader(io.BytesIO(content))
+                    except Exception:
+                        pypdf_reader = None
+                if pypdf_reader is not None and idx < len(pypdf_reader.pages):
+                    try:
+                        second_text = pypdf_reader.pages[idx].extract_text() or ""
+                        second_preeti = False
+                        if PreetiConverter.is_preeti_text(second_text):
+                            second_text = PreetiConverter.convert(second_text)
+                            second_preeti = True
+                        chosen = _prefer_better_page_text(text, second_text)
+                        if chosen is second_text and second_text.strip():
+                            text = second_text
+                            is_preeti = is_preeti or second_preeti
+                            extractor_used = "pypdf"
+                    except Exception:
+                        pass
 
                 cleaned_page = clean_extracted_text(text)
                 pages.append(
