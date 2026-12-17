@@ -10,6 +10,7 @@ from typing import Any, Optional
 from pydantic import BaseModel, Field
 
 from app.ingestion.extractors import ExtractedDocument, clean_extracted_text, detect_text_language
+from app.ingestion.text_quality import repair_devanagari_text, score_text_quality
 from app.schemas import CategoryEnum
 
 _NAMESPACE_WAKIL_CHUNK = uuid.UUID("6d8a2a4c-2a95-4f8f-9d54-9a91b86d1001")
@@ -448,7 +449,7 @@ def chunk_document(
     for blk in blocks:
         sub_texts = _split_long_text(blk.text, max_chars=max_chars, overlap=chunk_overlap)
         for sub_text in sub_texts:
-            stripped = sub_text.strip()
+            stripped = repair_devanagari_text(sub_text.strip())
             if len(stripped) < 15:
                 continue
 
@@ -467,6 +468,7 @@ def chunk_document(
                 )
             )
             meta = dict(blk.extra_meta)
+            meta.setdefault("text_quality", score_text_quality(stripped))
             if blk.part:
                 meta.setdefault("part", blk.part)
             if blk.chapter:

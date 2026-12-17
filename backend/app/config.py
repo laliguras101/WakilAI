@@ -87,6 +87,13 @@ class Settings(BaseSettings):
     # Ingestion & Search Tuning
     chunk_size: int = Field(default=1200, ge=200, le=8000)
     chunk_overlap: int = Field(default=200, ge=0, le=2000)
+    min_text_quality: float = Field(
+        default=0.25,
+        ge=0.0,
+        le=1.0,
+        description="Drop extracted chunks scoring below this 0..1 Devanagari quality "
+        "threshold (0 keeps everything; legacy-font garbage is typically < 0.2).",
+    )
     default_top_k: int = Field(default=6, ge=1, le=50)
     web_search_timeout: float = Field(default=15.0, ge=1.0, le=120.0)
     llm_timeout: float = Field(default=60.0, ge=5.0, le=300.0)
