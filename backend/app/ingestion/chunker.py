@@ -482,7 +482,26 @@ def chunk_document(
 
     for blk in blocks:
         sub_texts = _split_long_text(blk.text, max_chars=max_chars, overlap=chunk_overlap)
+        page_span = (
+            (blk.page_end or blk.page_start) - blk.page_start + 1
+            if blk.page_start is not None
+            else 1
+        )
+        search_from = 0
         for sub_text in sub_texts:
+            # Estimate the page of this window inside a multi-page block so
+            # page_start doesn't stay pinned to the block's first page.
+            offset = blk.text.find(sub_text, search_from)
+            if offset < 0:
+                offset = search_from
+            search_from = offset + max(len(sub_text) - chunk_overlap, 1)
+            if blk.page_start is None or page_span <= 1:
+                window_page = blk.page_start
+            else:
+                window_page = min(
+                    blk.page_start + int(offset / max(len(blk.text), 1) * page_span),
+                    blk.page_start + page_span - 1,
+                )
             stripped = repair_devanagari_text(sub_text.strip())
             if len(stripped) < 15:
                 continue
@@ -521,7 +540,7 @@ def chunk_document(
                     section_num=blk.section_num,
                     section_title=blk.section_title,
                     citation_label=citation,
-                    page_start=blk.page_start,
+                    page_start=window_page,
                     page_end=blk.page_end,
                     chunk_index=chunk_idx,
                     source_path=doc.source_path,
