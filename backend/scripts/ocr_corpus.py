@@ -48,7 +48,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path, help="PDF file or directory.")
     parser.add_argument("--out", required=True, type=Path, help="JSONL output (resumable).")
-    parser.add_argument("--min-quality", type=float, default=0.5, help="OCR pages scoring below this (0..1).")
+    parser.add_argument(
+        "--min-quality",
+        type=float,
+        default=0.95,
+        help="OCR pages scoring below this (0..1). The score is 1 - bad_word_ratio, "
+        "so 0.95 still recovers pages with ~5%% corrupted words; 1.0 OCRs everything.",
+    )
     parser.add_argument("--max-docs", type=int, default=0, help="Limit documents (0 = all).")
     parser.add_argument("--max-pages", type=int, default=0, help="Limit pages per document (0 = all).")
     parser.add_argument("--dpi", type=int, default=200)
