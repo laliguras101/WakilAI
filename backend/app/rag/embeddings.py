@@ -244,12 +244,14 @@ class EmbeddingProvider:
                 await asyncio.sleep(delay)
         raise RuntimeError("Unreachable Gemini embedding retry exit")
 
-    def _embed_fastembed_sync(self, texts: list[str], is_query: bool) -> list[list[float]]:
+    def _embed_fastembed_sync(
+        self, texts: list[str], is_query: bool, batch_size: int = 64
+    ) -> list[list[float]]:
         model = self._get_fastembed_model()
         if is_query and hasattr(model, "query_embed"):
             raw_vectors = list(model.query_embed(texts))
         else:
-            raw_vectors = list(model.embed(texts, batch_size=64))
+            raw_vectors = list(model.embed(texts, batch_size=max(int(batch_size), 1)))
         vectors = [_l2_normalize(vec.tolist() if hasattr(vec, "tolist") else vec) for vec in raw_vectors]
         if vectors and len(vectors[0]) != self.dimension:
             self.dimension = len(vectors[0])
@@ -348,7 +350,9 @@ class EmbeddingProvider:
             if self.provider_name == "gemini":
                 vecs = await self._embed_gemini_with_retry(batch, "RETRIEVAL_DOCUMENT")
             elif self.provider_name == "fastembed":
-                vecs = await asyncio.to_thread(self._embed_fastembed_sync, batch, False)
+                vecs = await asyncio.to_thread(
+                    self._embed_fastembed_sync, batch, False, effective_batch_size
+                )
             elif self.provider_name == "openai_compatible":
                 vecs = await self._embed_openai_batch(batch)
             else:
@@ -364,7 +368,7 @@ class EmbeddingProvider:
             vecs = await self._embed_gemini_with_retry([sanitized], "RETRIEVAL_QUERY")
             return vecs[0]
         if self.provider_name == "fastembed":
-            vecs = await asyncio.to_thread(self._embed_fastembed_sync, [sanitized], True)
+            vecs = await asyncio.to_thread(self._embed_fastembed_sync, [sanitized], True, 1)
             return vecs[0]
         if self.provider_name == "openai_compatible":
             vecs = await self._embed_openai_batch([sanitized])
