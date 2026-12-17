@@ -65,9 +65,9 @@ def _infer_openai_dim(model_name: str, fallback_dim: int) -> int:
 def _preferred_fastembed_providers() -> list[str]:
     """Return ONNX execution providers for FastEmbed, preferring CUDA.
 
-    Returns an empty list (FastEmbed default = CPU) when ONNX Runtime is
-    unavailable or only the CPU provider exists, so CPU-only deployments
-    keep their current behaviour.
+    Returns ``[]`` only when ONNX Runtime itself is unavailable (FastEmbed
+    then uses its default).  On CPU-only machines the CPU provider is
+    returned explicitly; callers use this to keep CPU batches small.
     """
     try:
         import onnxruntime as _ort
@@ -176,8 +176,12 @@ class EmbeddingProvider:
                         model_name=self.model_name, providers=providers
                     )
                 except Exception:
+                    # CUDA EP can be listed yet fail to load (missing cuDNN/
+                    # cuBLAS DLLs); retry explicitly on CPU instead of letting
+                    # FastEmbed's AUTO device pick CUDA again.
                     self._fastembed_instance = _FastEmbedTextEmbedding(
-                        model_name=self.model_name
+                        model_name=self.model_name,
+                        providers=["CPUExecutionProvider"],
                     )
             else:
                 self._fastembed_instance = _FastEmbedTextEmbedding(
@@ -341,7 +345,13 @@ class EmbeddingProvider:
         if not texts:
             return []
 
-        effective_batch_size = min(batch_size, 50) if self.provider_name == "gemini" else batch_size
+        if self.provider_name == "gemini":
+            effective_batch_size = min(batch_size, 50)
+        elif self.provider_name == "fastembed" and "CUDAExecutionProvider" not in _preferred_fastembed_providers():
+            # Large ONNX batches spike host memory without a GPU to absorb them.
+            effective_batch_size = min(batch_size, 64)
+        else:
+            effective_batch_size = batch_size
         sanitized = [t if (t and t.strip()) else " " for t in texts]
         results: list[list[float]] = []
 
