@@ -37,14 +37,17 @@ class StatuteProvenanceHeader extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Center(
-          child: Container(
-            key: const Key('statute_sheet_drag_handle'),
-            width: 36,
-            height: 4,
-            margin: const EdgeInsets.only(bottom: 14),
-            decoration: BoxDecoration(
-              color: AppColors.outlineVariant,
-              borderRadius: BorderRadius.circular(9999),
+          child: Semantics(
+            label: isNepali ? 'तल तानेर बन्द गर्नुहोस्' : 'Drag down to dismiss',
+            child: Container(
+              key: const Key('statute_sheet_drag_handle'),
+              width: 36,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 14),
+              decoration: BoxDecoration(
+                color: AppColors.outlineVariant,
+                borderRadius: BorderRadius.circular(9999),
+              ),
             ),
           ),
         ),
