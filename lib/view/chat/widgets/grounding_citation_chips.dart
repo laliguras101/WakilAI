@@ -61,42 +61,51 @@ class _CitationChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isNkp = StatuteCitationParser.isNkpCitation(label);
-    return Material(
-      color: AppColors.surfaceLow,
-      borderRadius: BorderRadius.circular(9999),
-      child: InkWell(
-        key: chipKey,
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(9999),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
+    return Semantics(
+      button: onTap != null,
+      label: isNkp
+          ? 'View Supreme Court precedent $label'
+          : 'View verbatim statute $label',
+      child: Tooltip(
+        message: 'Tap to inspect verbatim source',
+        child: Material(
+          color: AppColors.surfaceLow,
+          borderRadius: BorderRadius.circular(9999),
+          child: InkWell(
+            key: chipKey,
+            onTap: onTap,
             borderRadius: BorderRadius.circular(9999),
-            border: Border.all(
-              color: AppColors.outlineVariant.withValues(alpha: 0.7),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                isNkp ? Icons.balance_outlined : Icons.gavel_outlined,
-                size: 12,
-                color: AppColors.textPrimary,
-              ),
-              const SizedBox(width: 5),
-              Flexible(
-                child: Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 10.5,
-                    fontFamily: 'monospace',
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textOnVariant,
-                  ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(9999),
+                border: Border.all(
+                  color: AppColors.outlineVariant.withValues(alpha: 0.7),
                 ),
               ),
-            ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    isNkp ? Icons.balance_outlined : Icons.gavel_outlined,
+                    size: 12,
+                    color: AppColors.textPrimary,
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      label,
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textOnVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
