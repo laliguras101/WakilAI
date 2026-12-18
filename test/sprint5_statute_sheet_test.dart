@@ -83,4 +83,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('verbatim_statute_bottom_sheet')), findsNothing);
   });
+
+  testWidgets('US-35: dismisses cleanly via backdrop scrim tap', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(buildHost());
+    await tester.tap(find.text('Open Sheet'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('verbatim_statute_bottom_sheet')), findsOneWidget);
+    await tester.tapAt(const Offset(16, 16));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('verbatim_statute_bottom_sheet')), findsNothing);
+  });
 }
