@@ -75,5 +75,16 @@ void main() {
         isFalse,
       );
     });
+
+    test('resolves Constitution Art. 18 and Labour Act Sec. 10 provisions', () {
+      final art18 = NepalStatuteCatalog.lookup('Constitution of Nepal 2072, Art. 18');
+      expect(art18.isVerified, isTrue);
+      expect(art18.sectionNumber, '18');
+      expect(art18.precedentNote?.benchType, 'Constitutional Bench');
+
+      final labour10 = NepalStatuteCatalog.lookup('Labour Act 2074, Sec. 10');
+      expect(labour10.isVerified, isTrue);
+      expect(labour10.actNameNepali, contains('श्रम ऐन'));
+    });
   });
 }
