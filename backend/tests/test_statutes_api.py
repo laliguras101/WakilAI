@@ -119,7 +119,7 @@ def test_insert_citation_to_canvas_english_nepali_and_dedupe() -> None:
 def test_main_app_registers_statute_and_canvas_routes() -> None:
     from app.api.main import app as main_app
 
-    paths = {route.path for route in main_app.routes}
+    paths = set(main_app.openapi()["paths"].keys())
     assert "/api/v1/statutes" in paths
     assert "/api/v1/statutes/lookup" in paths
     assert "/api/v1/canvas/insert-citation" in paths
