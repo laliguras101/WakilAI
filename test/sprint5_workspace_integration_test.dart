@@ -36,6 +36,11 @@ void main() {
       final assistantMsg = await backend.submitPrompt('Security deposit law?');
       expect(assistantMsg, isNotNull);
 
+      tester.view.physicalSize = const Size(1080, 1920);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       await tester.pumpWidget(
         MaterialApp(
           home: MainWorkspaceScreen(
@@ -49,6 +54,8 @@ void main() {
       await tester.pumpAndSettle();
 
       final chipFinder = find.text('Muluki Dewani 2074, Sec. 391');
+      await tester.ensureVisible(chipFinder);
+      await tester.pumpAndSettle();
       expect(chipFinder, findsOneWidget);
 
       await tester.tap(chipFinder);
