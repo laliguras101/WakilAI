@@ -103,6 +103,21 @@ void main() {
       );
       expect(nepali.inserted, isTrue);
       expect(nepali.document.disputeText, contains('दफा ३९१'));
+
+      final nkp = NepalStatuteCatalog.lookup('NKP 2078 Decision #10245');
+      final withPrecedent = await canvasDb.insertCitationQuote(
+        nkp,
+        languageTab: StatuteLanguageTab.english,
+      );
+      expect(withPrecedent.inserted, isTrue);
+      expect(
+        withPrecedent.document.disputeText,
+        contains('Supreme Court of Nepal (NKP)'),
+      );
+      expect(
+        withPrecedent.document.disputeText,
+        contains('Muluki Dewani 2074, Sec. 391'),
+      );
     });
 
     test('links originating chat message to active Canvas document', () async {
