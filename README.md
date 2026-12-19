@@ -244,3 +244,12 @@ If the Firestore emulator is already running on `127.0.0.1:8085`:
 ```bash
 node --test firestore.test.js
 ```
+
+
+## Sprint 5 Deliverables (Rishav Bhattarai — `US-30`, `US-34`, QA `US-29`/`US-33`)
+
+- **Interactive Grounding Citation Chips (`US-29`)**: Monospace tappable inline citation badges (`lib/view/chat/widgets/grounding_citation_chips.dart`) with statute/NKP icons and accessibility semantics.
+- **Verbatim Statute Bottom Sheet (`US-30`, `US-31`, `US-32`, `US-33`, `US-35`)**: Modal sheet (`lib/view/chat/widgets/statute_bottom_sheet.dart`) displaying official Nepal Law Commission provenance, Act No./Chapter/*Dafa* metadata, bilingual Nepali/English tabs, conditional Supreme Court NKP precedent callout, one-tap Copy Text with clipboard toast, and Close/scrim/drag dismissal.
+- **Canvas Bridge (`US-34`)**: `DraftingCanvasDocument`, `CanvasCitationFormatter`, `CanvasDatabaseService` (`/users/{userId}/documents/{docId}`), and `PromptBackendService.insertCitationIntoCanvas` linking chat messages (`hasCanvasDoc`, `canvasDocId`) to active Drafting Canvas drafts.
+- **Offline-First & FastAPI Provenance**: `NepalStatuteCatalog`, `StatuteCacheService`, and FastAPI routes `GET /api/v1/statutes`, `GET /api/v1/statutes/lookup`, and `POST /api/v1/canvas/insert-citation`.
+- **Verification**: Sprint 5 Flutter unit/widget/integration tests (`test/sprint5_*.dart`) and backend pytest suite (`backend/tests/test_statutes_api.py`).
