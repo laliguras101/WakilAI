@@ -23,6 +23,9 @@ Future<void> main() async {
     firebaseOptions = null;
   }
   await FirebaseBootstrap.initializeSafely(options: firebaseOptions);
+  // Find a reachable backend in the background; services resolve the active
+  // URL dynamically so chat works on emulator, USB (adb reverse), or Wi-Fi.
+  unawaited(BackendDiscovery.discover());
   runApp(const WakilApp());
 }
 

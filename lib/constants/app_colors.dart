@@ -2,9 +2,8 @@ import 'package:flutter/material.dart';
 
 /// Wakil Legal Intelligence color palette.
 ///
-/// A refined light monochrome foundation layered with calm, legal-tech accent
-/// tokens (royal ink-blue, emerald, amber) used for gradients, focus states,
-/// badges, and motion highlights.
+/// A refined light monochrome foundation: pure white surfaces, neutral grays,
+/// and black ink for focus states, badges, and motion highlights.
 class AppColors {
   AppColors._();
 
@@ -21,20 +20,20 @@ class AppColors {
   static const Color ink = Color(0xFF111318);
   static const Color inkSoft = Color(0xFF1D2129);
 
-  // Brand accents
-  static const Color accent = Color(0xFF1F5EFF);
-  static const Color accentDeep = Color(0xFF163FBF);
-  static const Color accentSoft = Color(0xFFE9F0FF);
-  static const Color accentGlow = Color(0xFF7EA4FF);
+  // Monochrome accents (black ink + neutral grays)
+  static const Color accent = Color(0xFF0B0C0E);
+  static const Color accentDeep = Color(0xFF000000);
+  static const Color accentSoft = Color(0xFFF0F0F2);
+  static const Color accentGlow = Color(0xFFB8B8C0);
 
-  static const Color emerald = Color(0xFF0E9F6E);
-  static const Color emeraldSoft = Color(0xFFE4F7EF);
+  static const Color emerald = Color(0xFF1F1F23);
+  static const Color emeraldSoft = Color(0xFFEFEFF1);
 
-  static const Color amber = Color(0xFFD99A1E);
-  static const Color amberSoft = Color(0xFFFCF3DF);
+  static const Color amber = Color(0xFF4A4A50);
+  static const Color amberSoft = Color(0xFFF1F1F3);
 
-  static const Color violet = Color(0xFF6D5EF5);
-  static const Color violetSoft = Color(0xFFEEEBFF);
+  static const Color violet = Color(0xFF3A3A40);
+  static const Color violetSoft = Color(0xFFEDEDF0);
 
   // Typography & Ink Hierarchy
   static const Color textPrimary = Color(0xFF14161A);
@@ -73,21 +72,21 @@ class AppColors {
   static const LinearGradient accentGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: <Color>[Color(0xFF3B78FF), Color(0xFF163FBF)],
+    colors: <Color>[Color(0xFF2A2A2E), Color(0xFF000000)],
   );
 
   static const LinearGradient emeraldGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: <Color>[Color(0xFF19C08A), Color(0xFF0B7A57)],
+    colors: <Color>[Color(0xFF3A3A3E), Color(0xFF101012)],
   );
 
   static const LinearGradient auroraGradient = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
     colors: <Color>[
-      Color(0xFFF4F7FF),
-      Color(0xFFFBFCFE),
+      Color(0xFFF4F4F6),
+      Color(0xFFFBFBFC),
       Color(0xFFFFFFFF),
     ],
   );

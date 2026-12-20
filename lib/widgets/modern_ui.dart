@@ -33,17 +33,17 @@ class AuroraBackground extends StatelessWidget {
         Positioned(
           top: -140,
           right: -110,
-          child: _Bloom(color: primaryTint.withValues(alpha: 0.20), size: 340),
+          child: _Bloom(color: primaryTint.withValues(alpha: 0.05), size: 340),
         ),
         Positioned(
           top: 120,
           left: -150,
-          child: _Bloom(color: AppColors.violet.withValues(alpha: 0.12), size: 320),
+          child: _Bloom(color: AppColors.violet.withValues(alpha: 0.04), size: 320),
         ),
         Positioned(
           bottom: -180,
           right: -60,
-          child: _Bloom(color: AppColors.emerald.withValues(alpha: 0.10), size: 360),
+          child: _Bloom(color: AppColors.emerald.withValues(alpha: 0.03), size: 360),
         ),
         if (showGrid)
           Positioned.fill(

@@ -59,12 +59,12 @@ void main() {
       expect(AppColors.textMuted.toARGB32(), 0xFF7C8291);
       expect(AppColors.outlineVariant.toARGB32(), 0xFFD3D8E0);
 
-      // Brand accents
-      expect(AppColors.accent.toARGB32(), 0xFF1F5EFF);
-      expect(AppColors.accentDeep.toARGB32(), 0xFF163FBF);
-      expect(AppColors.emerald.toARGB32(), 0xFF0E9F6E);
-      expect(AppColors.amber.toARGB32(), 0xFFD99A1E);
-      expect(AppColors.violet.toARGB32(), 0xFF6D5EF5);
+      // Brand accents (monochrome ink + neutral grays)
+      expect(AppColors.accent.toARGB32(), 0xFF0B0C0E);
+      expect(AppColors.accentDeep.toARGB32(), 0xFF000000);
+      expect(AppColors.emerald.toARGB32(), 0xFF1F1F23);
+      expect(AppColors.amber.toARGB32(), 0xFF4A4A50);
+      expect(AppColors.violet.toARGB32(), 0xFF3A3A40);
 
       // Error hierarchy
       expect(AppColors.crimsonError.toARGB32(), 0xFFBA1A1A);
