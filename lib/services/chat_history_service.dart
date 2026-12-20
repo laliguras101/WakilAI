@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/statute_citation.dart';
 import '../models/statutory_takeaway.dart';
+import 'backend_discovery.dart';
 import 'firebase_bootstrap.dart';
 import 'prompt_backend_service.dart';
 import 'session_service.dart';
@@ -437,6 +438,17 @@ class ChatHistoryService {
   final bool _forceLocalFallback;
   final Duration _operationTimeout;
 
+  /// Generous timeout for grounded `/api/v1/chat` replies, since the backend
+  /// waits on retrieval plus the LLM (often 10–60 s). Kept separate from the
+  /// short [_operationTimeout] used for optional Firestore sync.
+  final Duration _backendRequestTimeout;
+
+  /// Short timeout for establishing the TCP/HTTP connection to the backend.
+  final Duration _backendConnectTimeout;
+
+  static const Duration defaultBackendRequestTimeout = Duration(seconds: 120);
+  static const Duration defaultBackendConnectTimeout = Duration(seconds: 8);
+
   final Map<String, _UserChatCache> _memoryCache = <String, _UserChatCache>{};
   final Map<String, String> _languageCache = <String, String>{};
 
@@ -448,6 +460,8 @@ class ChatHistoryService {
     this._httpClientFactory,
     this._forceLocalFallback = false,
     this._operationTimeout = const Duration(seconds: 3),
+    this._backendRequestTimeout = defaultBackendRequestTimeout,
+    this._backendConnectTimeout = defaultBackendConnectTimeout,
   }) : _explicitBackendBaseUrl = backendBaseUrl,
        _localStore = localStore ?? ResilientSecureStorage();
 
@@ -471,6 +485,7 @@ class ChatHistoryService {
     ChatQueryResponder? queryResponder,
     String? backendBaseUrl,
     Duration operationTimeout = const Duration(seconds: 3),
+    Duration backendRequestTimeout = defaultBackendRequestTimeout,
   }) {
     return ChatHistoryService(
       localStore: localStore ?? InMemoryKeyValueStore(),
@@ -478,6 +493,7 @@ class ChatHistoryService {
       backendBaseUrl: backendBaseUrl,
       forceLocalFallback: true,
       operationTimeout: operationTimeout,
+      backendRequestTimeout: backendRequestTimeout,
     );
   }
 
@@ -1518,12 +1534,31 @@ class ChatHistoryService {
 
     final baseUrl = _backendBaseUrl?.trim();
     if (!_forceLocalFallback && baseUrl != null && baseUrl.isNotEmpty) {
-      final remote = await _callBackendChat(
+      var remote = await _callBackendChat(
         baseUrl: baseUrl,
         query: query,
         history: history,
         language: normalizedLang,
       );
+      if (remote == null &&
+          _explicitBackendBaseUrl?.trim().isNotEmpty != true) {
+        // The cached URL may be stale (backend restarted elsewhere, DHCP
+        // changed the dev machine's address, or discovery ran before the
+        // backend was up). Re-discover once and retry against the fresh URL.
+        final refreshed = await BackendDiscovery.refresh();
+        if (refreshed != null && refreshed != baseUrl) {
+          debugPrint(
+            'Wakil ChatHistoryService retrying backend at $refreshed '
+            '(was $baseUrl)',
+          );
+          remote = await _callBackendChat(
+            baseUrl: refreshed,
+            query: query,
+            history: history,
+            language: normalizedLang,
+          );
+        }
+      }
       if (remote != null) {
         return remote;
       }
@@ -1561,9 +1596,11 @@ class ChatHistoryService {
 
     final client =
         (_httpClientFactory != null ? _httpClientFactory() : HttpClient())
-          ..connectionTimeout = _operationTimeout;
+          ..connectionTimeout = _backendConnectTimeout;
     try {
-      final request = await client.postUrl(uri).timeout(_operationTimeout);
+      final request = await client
+          .postUrl(uri)
+          .timeout(_backendConnectTimeout);
       request.headers.contentType = ContentType.json;
       final historyPayload = history
           .map(
@@ -1581,18 +1618,24 @@ class ChatHistoryService {
         'use_rag': true,
         'web_search': 'auto',
       });
-      request.encoding = utf8;
+      // `request.headers.contentType` is already set above; assigning
+      // `request.encoding` here throws "IOSink encoding is not mutable" and
+      // would make every chat turn fail before reaching the backend.
       request.add(utf8.encode(payloadJson));
 
-      final response = await request.close().timeout(_operationTimeout);
+      final response = await request.close().timeout(_backendRequestTimeout);
       if (response.statusCode != HttpStatus.ok) {
+        debugPrint(
+          'Wakil ChatHistoryService backend chat HTTP ${response.statusCode} '
+          'from $uri',
+        );
         return null;
       }
 
       final rawBody = await response
           .transform(utf8.decoder)
           .join()
-          .timeout(_operationTimeout);
+          .timeout(_backendRequestTimeout);
       final decoded = jsonDecode(rawBody);
       if (decoded is! Map<String, dynamic>) {
         return null;
@@ -1661,7 +1704,9 @@ class ChatHistoryService {
         citationDetails: parseStatuteCitationDetails(citationsRaw),
       );
     } catch (error) {
-      debugPrint('Wakil ChatHistoryService backend chat request failed: $error');
+      debugPrint(
+        'Wakil ChatHistoryService backend chat request failed ($uri): $error',
+      );
       return null;
     } finally {
       client.close(force: true);
