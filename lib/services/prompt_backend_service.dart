@@ -48,8 +48,12 @@ class PromptStreamEvent {
 /// dictation, live voice sessions, FastAPI RAG dispatch, and
 /// [PromptDatabaseService] persistence (`US-17`).
 class PromptBackendService extends ChangeNotifier {
-  /// Default request timeout when calling the local FastAPI RAG backend.
-  static const Duration defaultRequestTimeout = Duration(seconds: 2);
+  /// Default total timeout when calling the local FastAPI RAG backend.
+  /// Grounded answers wait on retrieval plus the LLM (often 10–60 s).
+  static const Duration defaultRequestTimeout = Duration(seconds: 120);
+
+  /// Default timeout for establishing the connection to the backend.
+  static const Duration defaultConnectTimeout = Duration(seconds: 8);
 
   final PromptDatabaseService _databaseService;
   final PromptRagTransport? _customTransport;
@@ -57,8 +61,11 @@ class PromptBackendService extends ChangeNotifier {
   final String _userId;
   final String? _explicitBaseUrl;
 
-  /// Timeout applied to FastAPI `/api/v1/chat` requests.
+  /// Timeout applied to the response of FastAPI `/api/v1/chat` requests.
   final Duration requestTimeout;
+
+  /// Timeout applied to opening the HTTP connection to the backend.
+  final Duration connectTimeout;
 
   static const List<String> _englishDictationSamples = <String>[
     'Explain residential tenant security deposit rights in Nepal',
@@ -98,6 +105,7 @@ class PromptBackendService extends ChangeNotifier {
     String userId = 'local_citizen_user',
     String? baseUrl,
     this.requestTimeout = defaultRequestTimeout,
+    this.connectTimeout = defaultConnectTimeout,
     String? initialChatId,
     String initialLanguage = 'EN',
   })  : _userId = userId.trim().isEmpty ? 'local_citizen_user' : userId.trim(),
@@ -791,10 +799,50 @@ class PromptBackendService extends ChangeNotifier {
     PromptInputModality modality,
     List<PromptMessageRecord> history,
   ) async {
-    final client = HttpClient()..connectionTimeout = requestTimeout;
+    final firstBase = _baseUrl;
     try {
-      final uri = Uri.parse('$_baseUrl/api/v1/chat');
-      final request = await client.postUrl(uri).timeout(requestTimeout);
+      return await _postChatJson(
+        baseUrl: firstBase,
+        query: query,
+        language: language,
+        modality: modality,
+        history: history,
+      );
+    } catch (_) {
+      if (_explicitBaseUrl != null) {
+        rethrow;
+      }
+      // The resolved URL may be stale or discovery may have run before the
+      // backend was reachable. Re-discover once and retry the fresh URL.
+      final refreshed = await BackendDiscovery.refresh();
+      if (refreshed == null || refreshed == firstBase) {
+        rethrow;
+      }
+      debugPrint(
+        'Wakil PromptBackendService retrying backend at $refreshed '
+        '(was $firstBase)',
+      );
+      return _postChatJson(
+        baseUrl: refreshed,
+        query: query,
+        language: language,
+        modality: modality,
+        history: history,
+      );
+    }
+  }
+
+  Future<PromptRagReply> _postChatJson({
+    required String baseUrl,
+    required String query,
+    required String language,
+    required PromptInputModality modality,
+    required List<PromptMessageRecord> history,
+  }) async {
+    final client = HttpClient()..connectionTimeout = connectTimeout;
+    try {
+      final uri = Uri.parse('$baseUrl/api/v1/chat');
+      final request = await client.postUrl(uri).timeout(connectTimeout);
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       final payload = buildChatRequestPayload(
@@ -838,10 +886,10 @@ class PromptBackendService extends ChangeNotifier {
     PromptInputModality modality,
     List<PromptMessageRecord> history,
   ) async* {
-    final client = HttpClient()..connectionTimeout = requestTimeout;
+    final client = HttpClient()..connectionTimeout = connectTimeout;
     try {
       final uri = Uri.parse('$_baseUrl/api/v1/chat/stream');
-      final request = await client.postUrl(uri).timeout(requestTimeout);
+      final request = await client.postUrl(uri).timeout(connectTimeout);
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
       final payload = buildChatRequestPayload(
@@ -863,8 +911,10 @@ class PromptBackendService extends ChangeNotifier {
       String currentEvent = 'message';
       final dataLines = <String>[];
 
-      await for (final line
-          in response.transform(utf8.decoder).transform(const LineSplitter())) {
+      await for (final line in response
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .timeout(requestTimeout)) {
         if (line.isEmpty) {
           if (dataLines.isNotEmpty) {
             final rawData = dataLines.join('\n');

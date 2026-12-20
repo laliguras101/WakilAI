@@ -114,7 +114,7 @@ class BackendDiscovery {
   /// Probes every candidate concurrently with a short timeout and returns the
   /// first URL that answers `GET /health` with HTTP 200.
   static Future<String?> discover({
-    Duration timeout = const Duration(milliseconds: 800),
+    Duration timeout = const Duration(milliseconds: 1200),
     bool scanLocalNetwork = true,
   }) {
     final existing = _pending;
@@ -126,7 +126,26 @@ class BackendDiscovery {
       scanLocalNetwork: scanLocalNetwork,
     );
     _pending = future;
-    return future.whenComplete(() => _pending = null);
+    return future.whenComplete(() {
+      if (identical(_pending, future)) {
+        _pending = null;
+      }
+    });
+  }
+
+  /// Runs a fresh discovery pass, bypassing any in-flight or cached result.
+  ///
+  /// Used when a chat request fails so the app can recover from a stale URL
+  /// (e.g. the dev machine got a new DHCP address, or the backend was not
+  /// reachable yet at launch). Returns the healthy URL or null.
+  static Future<String?> refresh({
+    Duration timeout = const Duration(milliseconds: 1200),
+    bool scanLocalNetwork = true,
+  }) {
+    return _discoverInternal(
+      timeout: timeout,
+      scanLocalNetwork: scanLocalNetwork,
+    );
   }
 
   static Future<String?> _discoverInternal({
