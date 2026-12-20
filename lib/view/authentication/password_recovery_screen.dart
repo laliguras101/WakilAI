@@ -2,6 +2,8 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
 import '../../services/auth_service.dart';
+import '../../widgets/modern_ui.dart';
+import '../../widgets/wakil_logo.dart';
 
 /// US-12 & US-13: Password Recovery Screen & 4-Bar Monochrome Strength Gauge
 class PasswordRecoveryScreen extends StatefulWidget {
@@ -191,8 +193,8 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
     Widget? suffixIcon,
   }) {
     final pillBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(9999),
-      borderSide: BorderSide.none,
+      borderRadius: BorderRadius.circular(16),
+      borderSide: const BorderSide(color: AppColors.hairline),
     );
 
     return InputDecoration(
@@ -217,8 +219,8 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
       border: pillBorder,
       enabledBorder: pillBorder,
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(9999),
-        borderSide: const BorderSide(color: AppColors.primaryBlack, width: 1.5),
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: AppColors.accent, width: 1.6),
       ),
     );
   }
@@ -231,14 +233,10 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
           height: 54,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
-            color: AppColors.surfacePure.withValues(alpha: 0.80),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.primaryBlack.withValues(alpha: 0.04),
-                blurRadius: 8,
-                offset: const Offset(0, 1),
-              ),
-            ],
+            color: AppColors.surfacePure.withValues(alpha: 0.86),
+            border: const Border(
+              bottom: BorderSide(color: AppColors.hairline),
+            ),
           ),
           child: Row(
             children: [
@@ -254,16 +252,7 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
               const SizedBox(width: 4),
               Container(
                 width: 28,
-                height: 28,
-                decoration: const BoxDecoration(
-                  color: AppColors.primaryBlack,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.balance,
-                  color: AppColors.surfacePure,
-                  size: 15,
-                ),
+                child: const WakilLogo(size: 26),
               ),
               const SizedBox(width: 10),
               const Expanded(
@@ -273,7 +262,7 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 18,
-                    fontWeight: FontWeight.w500,
+                    fontWeight: FontWeight.w700,
                     letterSpacing: -0.45,
                     color: AppColors.textPrimary,
                   ),
@@ -307,7 +296,8 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
 
     return Scaffold(
       backgroundColor: AppColors.surfacePure,
-      body: SafeArea(
+      body: AuroraBackground(
+        child: SafeArea(
         child: Column(
           children: [
             _buildFrostedHeader(),
@@ -323,16 +313,17 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                         Row(
                           children: [
                             Container(
-                              width: 44,
-                              height: 44,
-                              decoration: const BoxDecoration(
-                                color: AppColors.surfaceHigh,
-                                shape: BoxShape.circle,
+                              width: 48,
+                              height: 48,
+                              decoration: BoxDecoration(
+                                gradient: AppColors.accentGradient,
+                                borderRadius: BorderRadius.circular(16),
+                                boxShadow: AppColors.accentShadow(alpha: 0.24),
                               ),
                               child: const Icon(
                                 Icons.lock_reset,
-                                color: AppColors.primaryBlack,
-                                size: 22,
+                                color: AppColors.surfacePure,
+                                size: 23,
                               ),
                             ),
                             const SizedBox(width: 14),
@@ -345,8 +336,8 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                                     key: Key('recovery_title'),
                                     style: TextStyle(
                                       fontSize: 24,
-                                      fontWeight: FontWeight.w600,
-                                      letterSpacing: -0.6,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.7,
                                       height: 30 / 24,
                                       color: AppColors.textPrimary,
                                     ),
@@ -385,24 +376,38 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                         ),
 
                         if (!_isIdentityVerified) ...[
-                          const SizedBox(height: 14),
-                          SizedBox(
-                            height: 48,
-                            child: ElevatedButton(
-                              key: const Key(
-                                  'recovery_verify_identity_button'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.primaryBlack,
-                                foregroundColor: AppColors.surfacePure,
-                                elevation: 0,
-                                shape: const StadiumBorder(),
+                          const SizedBox(height: 16),
+                          PressableScale(
+                            onTap: _isSubmitting ? null : _verifyIdentity,
+                            child: Container(
+                              height: 54,
+                              decoration: BoxDecoration(
+                                gradient: AppColors.brandGradient,
+                                borderRadius: BorderRadius.circular(999),
+                                boxShadow: AppColors.softShadow(
+                                  alpha: 0.22,
+                                  blur: 24,
+                                  y: 10,
+                                ),
                               ),
-                              onPressed: _isSubmitting ? null : _verifyIdentity,
-                              child: const Text(
-                                'Verify Identity',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
+                              child: ElevatedButton(
+                                key: const Key(
+                                    'recovery_verify_identity_button'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.transparent,
+                                  foregroundColor: AppColors.surfacePure,
+                                  shadowColor: Colors.transparent,
+                                  elevation: 0,
+                                  shape: const StadiumBorder(),
+                                ),
+                                onPressed:
+                                    _isSubmitting ? null : _verifyIdentity,
+                                child: const Text(
+                                  'Verify Identity',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ),
@@ -610,23 +615,36 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                           ),
                           const SizedBox(height: 14),
 
-                          SizedBox(
-                            height: 48,
-                            child: ElevatedButton(
-                              key: const Key('recovery_submit_button'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.primaryBlack,
-                                foregroundColor: AppColors.surfacePure,
-                                elevation: 0,
-                                shape: const StadiumBorder(),
+                          PressableScale(
+                            onTap: _isSubmitting ? null : _handleSubmitReset,
+                            child: Container(
+                              height: 54,
+                              decoration: BoxDecoration(
+                                gradient: AppColors.brandGradient,
+                                borderRadius: BorderRadius.circular(999),
+                                boxShadow: AppColors.softShadow(
+                                  alpha: 0.22,
+                                  blur: 24,
+                                  y: 10,
+                                ),
                               ),
-                              onPressed:
-                                  _isSubmitting ? null : _handleSubmitReset,
-                              child: const Text(
-                                'Update Password',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
+                              child: ElevatedButton(
+                                key: const Key('recovery_submit_button'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: Colors.transparent,
+                                  foregroundColor: AppColors.surfacePure,
+                                  shadowColor: Colors.transparent,
+                                  elevation: 0,
+                                  shape: const StadiumBorder(),
+                                ),
+                                onPressed:
+                                    _isSubmitting ? null : _handleSubmitReset,
+                                child: const Text(
+                                  'Update Password',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ),
@@ -690,6 +708,7 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

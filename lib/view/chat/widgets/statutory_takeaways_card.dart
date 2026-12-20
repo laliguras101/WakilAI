@@ -170,9 +170,11 @@ class StatutoryTakeawaysSection extends StatelessWidget {
               key: ValueKey<String>('statutory_takeaways_count_$messageId'),
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
-                color: AppColors.surfaceContainer,
+                color: AppColors.accentSoft,
                 borderRadius: BorderRadius.circular(9999),
-                border: Border.all(color: AppColors.surfaceHighest),
+                border: Border.all(
+                  color: AppColors.accent.withValues(alpha: 0.18),
+                ),
               ),
               child: Text(
                 countLabel,
@@ -180,7 +182,7 @@ class StatutoryTakeawaysSection extends StatelessWidget {
                   fontSize: 10.5,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.4,
-                  color: AppColors.textPrimary,
+                  color: AppColors.accentDeep,
                   fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                 ),
               ),
@@ -233,8 +235,9 @@ class _StatutoryTakeawayCard extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: AppColors.surfacePure,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.surfaceHighest, width: 1),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.hairline, width: 1),
+        boxShadow: AppColors.softShadow(alpha: 0.04, blur: 14, y: 5),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -246,7 +249,7 @@ class _StatutoryTakeawayCard extends StatelessWidget {
             constraints: const BoxConstraints(minWidth: 32, minHeight: 24),
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
             decoration: BoxDecoration(
-              color: AppColors.primaryBlack,
+              gradient: AppColors.accentGradient,
               borderRadius: BorderRadius.circular(9999),
             ),
             alignment: Alignment.center,
@@ -293,7 +296,7 @@ class _StatutoryTakeawayCard extends StatelessWidget {
                           decoration: BoxDecoration(
                             color: AppColors.surfaceContainer,
                             borderRadius: BorderRadius.circular(9999),
-                            border: Border.all(color: AppColors.surfaceHighest),
+                            border: Border.all(color: AppColors.hairline),
                           ),
                           child: Text(
                             highlightTag,
@@ -335,8 +338,11 @@ class _StatutoryTakeawayCard extends StatelessWidget {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: AppColors.surfaceHigh,
+                      color: AppColors.accentSoft.withValues(alpha: 0.65),
                       borderRadius: BorderRadius.circular(9999),
+                      border: Border.all(
+                        color: AppColors.accent.withValues(alpha: 0.2),
+                      ),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -344,7 +350,7 @@ class _StatutoryTakeawayCard extends StatelessWidget {
                         const Icon(
                           Icons.gavel_outlined,
                           size: 12,
-                          color: AppColors.textOnVariant,
+                          color: AppColors.accentDeep,
                         ),
                         const SizedBox(width: 5),
                         Flexible(
@@ -354,7 +360,7 @@ class _StatutoryTakeawayCard extends StatelessWidget {
                               fontSize: 11,
                               height: 1.25,
                               fontWeight: FontWeight.w600,
-                              color: AppColors.textOnVariant,
+                              color: AppColors.accentDeep,
                             ),
                           ),
                         ),
@@ -405,9 +411,9 @@ class StatutoryDisclaimerCallout extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: AppColors.surfacePure,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.surfaceHighest),
+        color: AppColors.surfaceLow.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.hairline),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -417,7 +423,7 @@ class StatutoryDisclaimerCallout extends StatelessWidget {
             child: Icon(
               Icons.info_outline,
               size: 15,
-              color: AppColors.textMuted,
+              color: AppColors.accent,
             ),
           ),
           const SizedBox(width: 8),

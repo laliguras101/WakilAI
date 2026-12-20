@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../constants/app_colors.dart';
+import '../../widgets/modern_ui.dart';
+import '../../widgets/wakil_logo.dart';
 
 /// US-09, US-10, US-11: OTP Security Verification Screen (Swiss / Gemini Light Monochrome)
 class OtpVerificationScreen extends StatefulWidget {
@@ -183,8 +185,8 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
           builder: (context, _) {
             final isFocused = _focusNodes[index].hasFocus;
             final pillBorder = OutlineInputBorder(
-              borderRadius: BorderRadius.circular(9999),
-              borderSide: BorderSide.none,
+              borderRadius: BorderRadius.circular(14),
+              borderSide: const BorderSide(color: AppColors.hairline),
             );
             return SizedBox(
               height: 48,
@@ -209,16 +211,17 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                     color: AppColors.textMuted,
                   ),
                   filled: true,
-                  fillColor:
-                      isFocused ? AppColors.surfaceHigh : AppColors.surfaceLow,
+                  fillColor: isFocused
+                      ? AppColors.accentSoft
+                      : AppColors.surfaceLow,
                   contentPadding: EdgeInsets.zero,
                   border: pillBorder,
                   enabledBorder: pillBorder,
                   focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(9999),
+                    borderRadius: BorderRadius.circular(14),
                     borderSide: const BorderSide(
-                      color: AppColors.primaryBlack,
-                      width: 1.5,
+                      color: AppColors.accent,
+                      width: 1.6,
                     ),
                   ),
                 ),
@@ -293,8 +296,9 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
     final bool isAllFilled = _controllers.every((c) => c.text.isNotEmpty);
 
     return Scaffold(
-      backgroundColor: AppColors.surfaceCanvas,
-      body: SafeArea(
+      backgroundColor: AppColors.surfacePure,
+      body: AuroraBackground(
+        child: SafeArea(
         child: Column(
           children: [
             // Clean minimal header with circular back button & WAKIL badge
@@ -313,7 +317,9 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                       style: IconButton.styleFrom(
                         backgroundColor: AppColors.surfacePure,
                         foregroundColor: AppColors.textPrimary,
-                        shape: const CircleBorder(),
+                        shape: const CircleBorder(
+                          side: BorderSide(color: AppColors.hairline),
+                        ),
                       ),
                       icon: const Icon(Icons.arrow_back, size: 20),
                     ),
@@ -324,17 +330,14 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: AppColors.surfaceLow,
+                      color: AppColors.surfacePure.withValues(alpha: 0.85),
                       borderRadius: BorderRadius.circular(9999),
+                      border: Border.all(color: AppColors.hairline),
                     ),
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          Icons.balance,
-                          size: 14,
-                          color: AppColors.textSecondary,
-                        ),
+                        WakilLogo(size: 16),
                         SizedBox(width: 6),
                         Text(
                           'WAKIL',
@@ -360,37 +363,27 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                 child: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 440),
-                    child: Container(
+                    child: FadeSlideIn(
+                      child: Container(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(16),
-                        boxShadow: [
-                          BoxShadow(
-                            color:
-                                AppColors.primaryBlack.withValues(alpha: 0.10),
-                            blurRadius: 25,
-                            spreadRadius: -5,
-                            offset: const Offset(0, 20),
-                          ),
-                          BoxShadow(
-                            color:
-                                AppColors.primaryBlack.withValues(alpha: 0.10),
-                            blurRadius: 10,
-                            spreadRadius: -6,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
+                        borderRadius: BorderRadius.circular(28),
+                        boxShadow: AppColors.softShadow(
+                          alpha: 0.10,
+                          blur: 40,
+                          y: 20,
+                        ),
                       ),
                       child: Card(
                         key: const Key('otp_card'),
                         margin: EdgeInsets.zero,
                         elevation: 0,
-                        color: AppColors.surfacePure,
+                        color: AppColors.surfacePure.withValues(alpha: 0.92),
                         surfaceTintColor: Colors.transparent,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
+                          borderRadius: BorderRadius.circular(28),
                           side: const BorderSide(
-                            color: AppColors.surfaceHighest,
-                            width: 0.75,
+                            color: AppColors.hairline,
+                            width: 1,
                           ),
                         ),
                         child: Padding(
@@ -404,16 +397,19 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                                     MainAxisAlignment.spaceBetween,
                                 children: [
                                   Container(
-                                    width: 32,
-                                    height: 32,
-                                    decoration: const BoxDecoration(
-                                      color: AppColors.surfaceLow,
-                                      shape: BoxShape.circle,
+                                    width: 40,
+                                    height: 40,
+                                    decoration: BoxDecoration(
+                                      gradient: AppColors.accentGradient,
+                                      borderRadius: BorderRadius.circular(13),
+                                      boxShadow: AppColors.accentShadow(
+                                        alpha: 0.22,
+                                      ),
                                     ),
                                     child: const Icon(
                                       Icons.lock_outline,
-                                      size: 16,
-                                      color: AppColors.primaryBlack,
+                                      size: 19,
+                                      color: AppColors.surfacePure,
                                     ),
                                   ),
                                   SizedBox(
@@ -443,10 +439,10 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                                 'Enter 6-digit code • फोन प्रमाणीकरण',
                                 key: Key('otp_title'),
                                 style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w500,
-                                  letterSpacing: -0.45,
-                                  color: AppColors.primaryBlack,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.5,
+                                  color: AppColors.textPrimary,
                                 ),
                               ),
                               const SizedBox(height: 6),
@@ -658,17 +654,36 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                               const SizedBox(height: 20),
 
                               // Verify & Proceed pill CTA
-                              SizedBox(
-                                height: 48,
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 240),
+                                curve: Curves.easeOutCubic,
+                                height: 54,
+                                decoration: BoxDecoration(
+                                  gradient: (isAllFilled && !_isSubmitting)
+                                      ? AppColors.brandGradient
+                                      : null,
+                                  color: (isAllFilled && !_isSubmitting)
+                                      ? null
+                                      : AppColors.surfaceHigh,
+                                  borderRadius: BorderRadius.circular(999),
+                                  boxShadow: (isAllFilled && !_isSubmitting)
+                                      ? AppColors.softShadow(
+                                          alpha: 0.22,
+                                          blur: 24,
+                                          y: 10,
+                                        )
+                                      : null,
+                                ),
                                 child: ElevatedButton(
                                   key: const Key('otp_verify_button'),
                                   style: ElevatedButton.styleFrom(
-                                    backgroundColor: AppColors.primaryBlack,
+                                    backgroundColor: Colors.transparent,
                                     foregroundColor: AppColors.surfacePure,
                                     disabledBackgroundColor:
-                                        AppColors.surfaceHighest,
+                                        Colors.transparent,
                                     disabledForegroundColor:
                                         AppColors.textMuted,
+                                    shadowColor: Colors.transparent,
                                     elevation: 0,
                                     shape: const StadiumBorder(),
                                   ),
@@ -726,12 +741,14 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                         ),
                       ),
                     ),
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
           ],
         ),
+      ),
       ),
     );
   }

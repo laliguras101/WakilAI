@@ -419,6 +419,14 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
               decoration: const BoxDecoration(
                 color: AppColors.surfacePure,
                 borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Color(0x22000000),
+                    blurRadius: 40,
+                    spreadRadius: -8,
+                    offset: Offset(0, -6),
+                  ),
+                ],
               ),
               child: SafeArea(
                 top: false,
@@ -446,11 +454,12 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                         Row(
                           children: [
                             Container(
-                              width: 44,
-                              height: 44,
-                              decoration: const BoxDecoration(
-                                color: AppColors.primaryBlack,
+                              width: 46,
+                              height: 46,
+                              decoration: BoxDecoration(
+                                gradient: AppColors.accentGradient,
                                 shape: BoxShape.circle,
+                                boxShadow: AppColors.accentShadow(alpha: 0.28),
                               ),
                               child: Center(child: buildWaveformGraphic()),
                             ),
@@ -511,9 +520,11 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                           key: const Key('us17_live_voice_preview'),
                           padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
-                            color: AppColors.surfaceLow,
+                            color: AppColors.accentSoft.withValues(alpha: 0.55),
                             borderRadius: BorderRadius.circular(20),
-                            border: Border.all(color: AppColors.surfaceHighest),
+                            border: Border.all(
+                              color: AppColors.accent.withValues(alpha: 0.18),
+                            ),
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -524,7 +535,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                                     width: 8,
                                     height: 8,
                                     decoration: const BoxDecoration(
-                                      color: AppColors.primaryBlack,
+                                      color: AppColors.accent,
                                       shape: BoxShape.circle,
                                     ),
                                   ),
@@ -739,27 +750,25 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                   decoration: BoxDecoration(
                     color: hasFocus
                         ? AppColors.surfacePure
-                        : AppColors.surfaceLow,
+                        : AppColors.surfaceLow.withValues(alpha: 0.9),
                     borderRadius: BorderRadius.circular(28),
                     border: hasFocus
-                        ? Border.all(color: AppColors.primaryBlack, width: 1.75)
+                        ? Border.all(color: AppColors.accent, width: 1.6)
                         : Border.all(
-                            color: AppColors.surfaceHighest,
+                            color: AppColors.hairline,
                             width: 1.0,
                           ),
                     boxShadow: hasFocus
                         ? [
                             BoxShadow(
-                              color: AppColors.primaryBlack.withValues(
-                                alpha: 0.12,
-                              ),
-                              blurRadius: 16,
+                              color: AppColors.accent.withValues(alpha: 0.20),
+                              blurRadius: 26,
                               spreadRadius: 0,
-                              offset: const Offset(0, 6),
+                              offset: const Offset(0, 10),
                             ),
                             BoxShadow(
                               color: AppColors.primaryBlack.withValues(
-                                alpha: 0.06,
+                                alpha: 0.05,
                               ),
                               blurRadius: 6,
                               spreadRadius: -1,
@@ -769,15 +778,15 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                         : [
                             BoxShadow(
                               color: AppColors.primaryBlack.withValues(
-                                alpha: 0.10,
+                                alpha: 0.08,
                               ),
-                              blurRadius: 6,
-                              spreadRadius: -1,
-                              offset: const Offset(0, 4),
+                              blurRadius: 18,
+                              spreadRadius: -4,
+                              offset: const Offset(0, 8),
                             ),
                             BoxShadow(
                               color: AppColors.primaryBlack.withValues(
-                                alpha: 0.10,
+                                alpha: 0.04,
                               ),
                               blurRadius: 4,
                               spreadRadius: -2,
@@ -792,7 +801,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                         Icons.search,
                         size: 18,
                         color: hasFocus
-                            ? AppColors.primaryBlack
+                            ? AppColors.accent
                             : AppColors.textSecondary,
                       ),
                       const SizedBox(width: 8),
@@ -1167,11 +1176,12 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
         width: 38,
         height: 38,
         decoration: BoxDecoration(
-          color: isDictating ? AppColors.primaryBlack : Colors.transparent,
+          color: isDictating ? AppColors.accent : Colors.transparent,
           shape: BoxShape.circle,
           border: isDictating
-              ? Border.all(color: AppColors.primaryBlack, width: 1.75)
+              ? Border.all(color: AppColors.accent, width: 1.75)
               : null,
+          boxShadow: isDictating ? AppColors.accentShadow(alpha: 0.24) : null,
         ),
         child: Material(
           type: MaterialType.transparency,
@@ -1202,7 +1212,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
         message: _tr('Send prompt', 'प्रश्न पठाउनुहोस्'),
         child: Material(
           key: const Key('us17_send_button'),
-          color: AppColors.primaryBlack,
+          color: AppColors.accent,
           shape: const CircleBorder(),
           elevation: 0,
           child: InkWell(
@@ -1242,7 +1252,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
           : _tr('Live Voice Consultation', 'प्रत्यक्ष आवाज परामर्श'),
       child: Material(
         key: const Key('us17_live_voice_button'),
-        color: AppColors.primaryBlack,
+        color: AppColors.ink,
         shape: const CircleBorder(),
         elevation: 0,
         child: InkWell(
@@ -1281,10 +1291,12 @@ class _ScriptBadgePill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: isEnglish ? AppColors.surfaceContainer : AppColors.primaryBlack,
+        color: isEnglish ? AppColors.accentSoft : AppColors.ink,
         borderRadius: BorderRadius.circular(9999),
         border: Border.all(
-          color: isEnglish ? AppColors.surfaceHighest : AppColors.primaryBlack,
+          color: isEnglish
+              ? AppColors.accent.withValues(alpha: 0.2)
+              : AppColors.ink,
         ),
       ),
       child: Text(
@@ -1292,7 +1304,7 @@ class _ScriptBadgePill extends StatelessWidget {
         style: TextStyle(
           fontSize: 10,
           fontWeight: FontWeight.w700,
-          color: isEnglish ? AppColors.textPrimary : AppColors.surfacePure,
+          color: isEnglish ? AppColors.accentDeep : AppColors.surfacePure,
           letterSpacing: 0.25,
         ),
       ),

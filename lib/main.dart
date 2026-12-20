@@ -3,9 +3,9 @@ import 'dart:async';
 import 'package:firebase_core/firebase_core.dart' show FirebaseOptions;
 import 'package:flutter/material.dart';
 
-import 'constants/app_colors.dart';
 import 'firebase_options.dart';
 import 'services/services.dart';
+import 'theme/wakil_theme.dart';
 import 'view/authentication/login_screen.dart';
 import 'view/authentication/otp_verification_screen.dart';
 import 'view/authentication/password_recovery_screen.dart';
@@ -267,146 +267,51 @@ class _WakilAppState extends State<WakilApp> {
     _runBackground(() => _authService.enterTestMode(identifier: identifier));
   }
 
-  ThemeData _buildLightMonochromeTheme() {
-    const colorScheme = ColorScheme.light(
-      primary: AppColors.primaryBlack,
-      onPrimary: AppColors.surfacePure,
-      secondary: AppColors.textSecondary,
-      onSecondary: AppColors.surfacePure,
-      surface: AppColors.surfacePure,
-      onSurface: AppColors.textPrimary,
-      surfaceContainerLowest: AppColors.surfacePure,
-      surfaceContainerLow: AppColors.surfaceLow,
-      surfaceContainer: AppColors.surfaceContainer,
-      surfaceContainerHigh: AppColors.surfaceHigh,
-      surfaceContainerHighest: AppColors.surfaceHighest,
-      onSurfaceVariant: AppColors.textOnVariant,
-      outline: AppColors.textMuted,
-      outlineVariant: AppColors.outlineVariant,
-      error: AppColors.crimsonError,
-      onError: AppColors.surfacePure,
-      errorContainer: AppColors.errorContainer,
-      onErrorContainer: AppColors.onErrorContainer,
-    );
-
-    return ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.light,
-      scaffoldBackgroundColor: AppColors.surfacePure,
-      primaryColor: AppColors.primaryBlack,
-      colorScheme: colorScheme,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: AppColors.surfacePure,
-        foregroundColor: AppColors.textPrimary,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        surfaceTintColor: Colors.transparent,
-      ),
-      elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.primaryBlack,
-          foregroundColor: AppColors.surfacePure,
-          disabledBackgroundColor: AppColors.surfaceHighest,
-          disabledForegroundColor: AppColors.textMuted,
-          elevation: 0,
-          minimumSize: const Size(0, 48),
-          shape: const StadiumBorder(),
-        ),
-      ),
-      outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          foregroundColor: AppColors.textSecondary,
-          side: const BorderSide(color: AppColors.surfaceHighest),
-          minimumSize: const Size(0, 48),
-          shape: const StadiumBorder(),
-        ),
-      ),
-      textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(foregroundColor: AppColors.primaryBlack),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: AppColors.surfaceLow,
-        hintStyle: const TextStyle(color: AppColors.textMuted),
-        labelStyle: const TextStyle(color: AppColors.textOnVariant),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(
-            color: AppColors.primaryBlack,
-            width: 1.5,
-          ),
-        ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(
-            color: AppColors.crimsonError,
-            width: 1.5,
-          ),
-        ),
-        focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(
-            color: AppColors.crimsonError,
-            width: 1.5,
-          ),
-        ),
-      ),
-      checkboxTheme: CheckboxThemeData(
-        fillColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return AppColors.primaryBlack;
-          }
-          return AppColors.surfacePure;
-        }),
-        checkColor: WidgetStateProperty.all(AppColors.surfacePure),
-        side: const BorderSide(color: AppColors.textMuted, width: 1.5),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-      ),
-      switchTheme: SwitchThemeData(
-        thumbColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return AppColors.surfacePure;
-          }
-          return AppColors.textMuted;
-        }),
-        trackColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return AppColors.primaryBlack;
-          }
-          return AppColors.surfaceHighest;
-        }),
-        trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
-      ),
-      dividerTheme: const DividerThemeData(
-        color: AppColors.surfaceHighest,
-        thickness: 1,
-        space: 1,
-      ),
-      bottomSheetTheme: const BottomSheetThemeData(
-        backgroundColor: AppColors.surfacePure,
-        surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
-        ),
-      ),
-    );
-  }
+  ThemeData _buildTheme() => WakilTheme.light();
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Wakil - Legal Intelligence',
-      theme: _buildLightMonochromeTheme(),
-      home: _buildCurrentScreen(),
+      theme: _buildTheme(),
+      home: AnimatedSwitcher(
+        duration: WakilMotion.pageTransition,
+        reverseDuration: const Duration(milliseconds: 260),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        layoutBuilder: (currentChild, previousChildren) => Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            ...previousChildren,
+            if (currentChild != null) currentChild,
+          ],
+        ),
+        transitionBuilder: (child, animation) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.035),
+                end: Offset.zero,
+              ).animate(curved),
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 0.985, end: 1).animate(curved),
+                child: child,
+              ),
+            ),
+          );
+        },
+        child: KeyedSubtree(
+          key: ValueKey<AppRouteState>(_currentRoute),
+          child: _buildCurrentScreen(),
+        ),
+      ),
     );
   }
 

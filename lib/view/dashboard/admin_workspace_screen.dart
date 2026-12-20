@@ -3,6 +3,8 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../../constants/app_colors.dart';
+import '../../widgets/modern_ui.dart';
+import '../../widgets/wakil_logo.dart';
 
 /// US-14: Admin Console Workspace Screen (Swiss / Gemini Light Monochrome)
 class AdminWorkspaceScreen extends StatefulWidget {
@@ -223,30 +225,34 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
           children: [
             _buildFrostedHeader(),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 480),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildConsoleIdentityCard(),
-                        const SizedBox(height: 16),
-                        if (_selectedNavIndex == 0) ...[
-                          _buildSystemHealthBanner(),
-                          const SizedBox(height: 16),
-                          _buildKpiGrid(),
-                          const SizedBox(height: 16),
-                          _buildQueryVolumeCard(),
-                          const SizedBox(height: 16),
-                          _buildRagServicesSection(),
-                          const SizedBox(height: 16),
-                          _buildQuickActions(),
-                        ] else ...[
-                          _buildSecondaryTabView(_selectedNavIndex),
-                        ],
-                      ],
+              child: AuroraBackground(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 480),
+                      child: FadeSlideIn(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildConsoleIdentityCard(),
+                            const SizedBox(height: 16),
+                            if (_selectedNavIndex == 0) ...[
+                              _buildSystemHealthBanner(),
+                              const SizedBox(height: 16),
+                              _buildKpiGrid(),
+                              const SizedBox(height: 16),
+                              _buildQueryVolumeCard(),
+                              const SizedBox(height: 16),
+                              _buildRagServicesSection(),
+                              const SizedBox(height: 16),
+                              _buildQuickActions(),
+                            ] else ...[
+                              _buildSecondaryTabView(_selectedNavIndex),
+                            ],
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -267,14 +273,10 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
           height: 64,
           padding: const EdgeInsets.symmetric(horizontal: 20),
           decoration: BoxDecoration(
-            color: AppColors.surfacePure.withValues(alpha: 0.80),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.primaryBlack.withValues(alpha: 0.04),
-                blurRadius: 8,
-                offset: const Offset(0, 1),
-              ),
-            ],
+            color: AppColors.surfacePure.withValues(alpha: 0.86),
+            border: const Border(
+              bottom: BorderSide(color: AppColors.hairline),
+            ),
           ),
           child: Row(
             children: [
@@ -282,17 +284,8 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                 child: Row(
                   children: [
                     Container(
-                      width: 28,
-                      height: 28,
-                      decoration: const BoxDecoration(
-                        color: AppColors.primaryBlack,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.balance,
-                        size: 15,
-                        color: AppColors.surfacePure,
-                      ),
+                      width: 30,
+                      child: const WakilLogo(size: 30),
                     ),
                     const SizedBox(width: 10),
                     const Flexible(
@@ -300,10 +293,10 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                         'Wakil Admin',
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w500,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
                           color: AppColors.textPrimary,
-                          letterSpacing: -0.45,
+                          letterSpacing: -0.5,
                         ),
                       ),
                     ),
@@ -311,19 +304,22 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
-                        vertical: 2,
+                        vertical: 3,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.surfaceContainer,
+                        color: AppColors.accentSoft,
                         borderRadius: BorderRadius.circular(9999),
+                        border: Border.all(
+                          color: AppColors.accent.withValues(alpha: 0.18),
+                        ),
                       ),
                       child: const Text(
                         'ADMIN',
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 10.5,
                           height: 14 / 11,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textOnVariant,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.accentDeep,
                           letterSpacing: 0.55,
                         ),
                       ),
@@ -333,18 +329,23 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
               ),
               const SizedBox(width: 12),
               Container(
-                width: 32,
-                height: 32,
-                decoration: const BoxDecoration(
-                  color: AppColors.primaryBlack,
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  gradient: AppColors.brandGradient,
                   shape: BoxShape.circle,
+                  boxShadow: AppColors.softShadow(
+                    alpha: 0.18,
+                    blur: 14,
+                    y: 6,
+                  ),
                 ),
                 child: IconButton(
                   key: const Key('admin_sign_out_button'),
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints.tightFor(
-                    width: 32,
-                    height: 32,
+                    width: 34,
+                    height: 34,
                   ),
                   icon: const Icon(
                     Icons.logout,
@@ -364,25 +365,27 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
 
   Widget _buildConsoleIdentityCard() {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
-        color: AppColors.surfaceCanvas,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.surfaceHighest),
+        color: AppColors.surfacePure.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.hairline),
+        boxShadow: AppColors.softShadow(alpha: 0.06, blur: 22, y: 8),
       ),
       child: Row(
         children: [
           Container(
-            width: 36,
-            height: 36,
-            decoration: const BoxDecoration(
-              color: AppColors.surfaceContainer,
-              shape: BoxShape.circle,
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              gradient: AppColors.accentGradient,
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: AppColors.accentShadow(alpha: 0.24),
             ),
             child: const Icon(
               Icons.admin_panel_settings_outlined,
-              size: 18,
-              color: AppColors.primaryBlack,
+              size: 21,
+              color: AppColors.surfacePure,
             ),
           ),
           const SizedBox(width: 12),
@@ -394,20 +397,20 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                   'Admin Console Workspace',
                   key: Key('admin_console_title'),
                   style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
                     color: AppColors.textPrimary,
-                    letterSpacing: -0.2,
+                    letterSpacing: -0.3,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 5),
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
                     vertical: 3,
                   ),
                   decoration: BoxDecoration(
-                    color: AppColors.surfaceContainer,
+                    color: AppColors.accentSoft,
                     borderRadius: BorderRadius.circular(9999),
                   ),
                   child: Text(
@@ -415,7 +418,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                     style: const TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
-                      color: AppColors.textOnVariant,
+                      color: AppColors.accentDeep,
                     ),
                   ),
                 ),
@@ -1224,14 +1227,8 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         child: Container(
           height: 64,
           decoration: BoxDecoration(
-            color: AppColors.surfacePure.withValues(alpha: 0.80),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.primaryBlack.withValues(alpha: 0.04),
-                blurRadius: 8,
-                offset: const Offset(0, -1),
-              ),
-            ],
+            color: AppColors.surfacePure.withValues(alpha: 0.92),
+            border: const Border(top: BorderSide(color: AppColors.hairline)),
           ),
           child: Center(
             child: ConstrainedBox(
@@ -1249,8 +1246,20 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                               _selectedNavIndex = i;
                             });
                           },
-                          child: SizedBox(
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutCubic,
                             height: 52,
+                            margin: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _selectedNavIndex == i
+                                  ? AppColors.accentSoft
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(16),
+                            ),
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
@@ -1258,7 +1267,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                                   _navItems[i].icon,
                                   size: 18,
                                   color: _selectedNavIndex == i
-                                      ? AppColors.primaryBlack
+                                      ? AppColors.accentDeep
                                       : AppColors.textOnVariant,
                                 ),
                                 const SizedBox(height: 3),
@@ -1269,9 +1278,11 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                                   style: TextStyle(
                                     fontSize: 11,
                                     height: 14 / 11,
-                                    fontWeight: FontWeight.w600,
+                                    fontWeight: _selectedNavIndex == i
+                                        ? FontWeight.w700
+                                        : FontWeight.w600,
                                     color: _selectedNavIndex == i
-                                        ? AppColors.primaryBlack
+                                        ? AppColors.accentDeep
                                         : AppColors.textOnVariant,
                                     letterSpacing: 0.44,
                                   ),
