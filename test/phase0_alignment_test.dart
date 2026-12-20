@@ -42,22 +42,29 @@ void main() {
   }
 
   group('Phase 0 — Theme & Swiss Light Monochrome Design System', () {
-    test('AppColors exposes exact Swiss / Gemini Light Monochrome tokens', () {
+    test('AppColors exposes the Wakil design system palette tokens', () {
       // Surface hierarchy
       expect(AppColors.surfacePure.toARGB32(), 0xFFFFFFFF);
-      expect(AppColors.surfaceCanvas.toARGB32(), 0xFFF9F9FA);
-      expect(AppColors.surfaceLow.toARGB32(), 0xFFF3F3F4);
-      expect(AppColors.surfaceContainer.toARGB32(), 0xFFEEEEEF);
-      expect(AppColors.surfaceHigh.toARGB32(), 0xFFE8E8E9);
-      expect(AppColors.surfaceHighest.toARGB32(), 0xFFE2E2E3);
+      expect(AppColors.surfaceCanvas.toARGB32(), 0xFFF7F8FA);
+      expect(AppColors.surfaceLow.toARGB32(), 0xFFF2F4F7);
+      expect(AppColors.surfaceContainer.toARGB32(), 0xFFEDF0F4);
+      expect(AppColors.surfaceHigh.toARGB32(), 0xFFE4E8EE);
+      expect(AppColors.surfaceHighest.toARGB32(), 0xFFD9DEE7);
 
       // Ink, typography & outlines
-      expect(AppColors.primaryBlack.toARGB32(), 0xFF000000);
-      expect(AppColors.textPrimary.toARGB32(), 0xFF1A1C1D);
-      expect(AppColors.textOnVariant.toARGB32(), 0xFF47464B);
-      expect(AppColors.textSecondary.toARGB32(), 0xFF5D5E66);
-      expect(AppColors.textMuted.toARGB32(), 0xFF77767B);
-      expect(AppColors.outlineVariant.toARGB32(), 0xFFC8C5CB);
+      expect(AppColors.primaryBlack.toARGB32(), 0xFF0B0C0E);
+      expect(AppColors.textPrimary.toARGB32(), 0xFF14161A);
+      expect(AppColors.textOnVariant.toARGB32(), 0xFF444851);
+      expect(AppColors.textSecondary.toARGB32(), 0xFF5C6170);
+      expect(AppColors.textMuted.toARGB32(), 0xFF7C8291);
+      expect(AppColors.outlineVariant.toARGB32(), 0xFFD3D8E0);
+
+      // Brand accents
+      expect(AppColors.accent.toARGB32(), 0xFF1F5EFF);
+      expect(AppColors.accentDeep.toARGB32(), 0xFF163FBF);
+      expect(AppColors.emerald.toARGB32(), 0xFF0E9F6E);
+      expect(AppColors.amber.toARGB32(), 0xFFD99A1E);
+      expect(AppColors.violet.toARGB32(), 0xFF6D5EF5);
 
       // Error hierarchy
       expect(AppColors.crimsonError.toARGB32(), 0xFFBA1A1A);
@@ -73,11 +80,11 @@ void main() {
       // Semantic aliases
       expect(AppColors.surfaceCard, AppColors.surfacePure);
       expect(AppColors.surfaceBackground, AppColors.surfaceCanvas);
-      expect(AppColors.borderSubtle, AppColors.surfaceHighest);
+      expect(AppColors.borderSubtle, AppColors.hairline);
       expect(AppColors.crimsonRed, AppColors.crimsonError);
     });
 
-    testWidgets('WakilApp configures Material 3 Light Monochrome ThemeData', (
+    testWidgets('WakilApp configures Material 3 Wakil ThemeData', (
       WidgetTester tester,
     ) async {
       final authService = AuthService.localFallback();
@@ -99,28 +106,62 @@ void main() {
       expect(theme.useMaterial3, isTrue);
       expect(theme.brightness, Brightness.light);
       expect(theme.scaffoldBackgroundColor.toARGB32(), 0xFFFFFFFF);
-      expect(theme.primaryColor.toARGB32(), 0xFF000000);
+      expect(theme.primaryColor.toARGB32(), AppColors.ink.toARGB32());
 
       expect(scheme.brightness, Brightness.light);
-      expect(scheme.primary.toARGB32(), 0xFF000000);
+      expect(scheme.primary.toARGB32(), AppColors.accent.toARGB32());
       expect(scheme.onPrimary.toARGB32(), 0xFFFFFFFF);
-      expect(scheme.secondary.toARGB32(), 0xFF5D5E66);
-      expect(scheme.surface.toARGB32(), 0xFFFFFFFF);
-      expect(scheme.onSurface.toARGB32(), 0xFF1A1C1D);
-      expect(scheme.surfaceContainerLowest.toARGB32(), 0xFFFFFFFF);
-      expect(scheme.surfaceContainerLow.toARGB32(), 0xFFF3F3F4);
-      expect(scheme.surfaceContainer.toARGB32(), 0xFFEEEEEF);
-      expect(scheme.surfaceContainerHigh.toARGB32(), 0xFFE8E8E9);
-      expect(scheme.surfaceContainerHighest.toARGB32(), 0xFFE2E2E3);
-      expect(scheme.onSurfaceVariant.toARGB32(), 0xFF47464B);
-      expect(scheme.outline.toARGB32(), 0xFF77767B);
-      expect(scheme.outlineVariant.toARGB32(), 0xFFC8C5CB);
-      expect(scheme.error.toARGB32(), 0xFFBA1A1A);
-      expect(scheme.errorContainer.toARGB32(), 0xFFFFDAD6);
-      expect(scheme.onErrorContainer.toARGB32(), 0xFF93000A);
+      expect(scheme.secondary.toARGB32(), AppColors.ink.toARGB32());
+      expect(scheme.surface.toARGB32(), AppColors.surfacePure.toARGB32());
+      expect(scheme.onSurface.toARGB32(), AppColors.textPrimary.toARGB32());
+      expect(
+        scheme.surfaceContainerLowest.toARGB32(),
+        AppColors.surfacePure.toARGB32(),
+      );
+      expect(
+        scheme.surfaceContainerLow.toARGB32(),
+        AppColors.surfaceLow.toARGB32(),
+      );
+      expect(
+        scheme.surfaceContainer.toARGB32(),
+        AppColors.surfaceContainer.toARGB32(),
+      );
+      expect(
+        scheme.surfaceContainerHigh.toARGB32(),
+        AppColors.surfaceHigh.toARGB32(),
+      );
+      expect(
+        scheme.surfaceContainerHighest.toARGB32(),
+        AppColors.surfaceHighest.toARGB32(),
+      );
+      expect(
+        scheme.onSurfaceVariant.toARGB32(),
+        AppColors.textOnVariant.toARGB32(),
+      );
+      expect(scheme.outline.toARGB32(), AppColors.textMuted.toARGB32());
+      expect(
+        scheme.outlineVariant.toARGB32(),
+        AppColors.outlineVariant.toARGB32(),
+      );
+      expect(scheme.error.toARGB32(), AppColors.crimsonError.toARGB32());
+      expect(
+        scheme.errorContainer.toARGB32(),
+        AppColors.errorContainer.toARGB32(),
+      );
+      expect(
+        scheme.onErrorContainer.toARGB32(),
+        AppColors.onErrorContainer.toARGB32(),
+      );
 
-      expect(theme.appBarTheme.backgroundColor?.toARGB32(), 0xFFFFFFFF);
-      expect(theme.appBarTheme.foregroundColor?.toARGB32(), 0xFF1A1C1D);
+      // App bars are transparent so the aurora background shows through.
+      expect(
+        theme.appBarTheme.backgroundColor?.toARGB32(),
+        Colors.transparent.toARGB32(),
+      );
+      expect(
+        theme.appBarTheme.foregroundColor?.toARGB32(),
+        AppColors.textPrimary.toARGB32(),
+      );
       expect(theme.appBarTheme.elevation, 0);
       expect(theme.bottomSheetTheme.backgroundColor?.toARGB32(), 0xFFFFFFFF);
     });

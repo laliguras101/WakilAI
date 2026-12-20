@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wakil_ai/constants/app_colors.dart';
+import 'package:wakil_ai/services/chat_history_service.dart';
 import 'package:wakil_ai/services/dictation_service.dart';
 import 'package:wakil_ai/services/session_service.dart';
 import 'package:wakil_ai/view/dashboard/main_workspace_screen.dart';
@@ -98,7 +99,7 @@ void main() {
         final capsule = tester.widget<AnimatedContainer>(capsuleFinder);
         final decoration = capsule.decoration! as BoxDecoration;
         final border = decoration.border! as Border;
-        expect(border.top.color, AppColors.primaryBlack);
+        expect(border.top.color, AppColors.accent);
 
         await tester.enterText(
           inputFinder,
@@ -136,6 +137,16 @@ void main() {
           keyValueStore: store,
         );
         addTearDown(dictationService.dispose);
+        final chatService = ChatHistoryService.localFallback(
+          queryResponder: ({required query, required history, required language}) async {
+            return (
+              answer:
+                  'Under Muluki Civil Code 2074, Sec. 394, landlords must provide 35 days written notice.',
+              citations: const <String>['Muluki Civil Code 2074, Sec. 394'],
+              language: language,
+            );
+          },
+        );
 
         await tester.pumpWidget(
           MaterialApp(
@@ -143,6 +154,7 @@ void main() {
               userIdentifier: 'rishavbhattarai101@gmail.com',
               onSignOut: () {},
               dictationService: dictationService,
+              chatHistoryService: chatService,
             ),
           ),
         );

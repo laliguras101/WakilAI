@@ -85,7 +85,7 @@ class _StatuteCitationBottomSheetState
       width: double.infinity,
       decoration: const BoxDecoration(
         color: AppColors.surfacePure,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       child: SafeArea(
         top: false,
@@ -102,12 +102,20 @@ class _StatuteCitationBottomSheetState
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(
-                      Icons.gavel_outlined,
-                      size: 18,
-                      color: AppColors.primaryBlack,
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: AppColors.accentSoft,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: const Icon(
+                        Icons.gavel_outlined,
+                        size: 17,
+                        color: AppColors.accentDeep,
+                      ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -192,9 +200,10 @@ class _StatuteCitationBottomSheetState
                     icon: const Icon(Icons.copy_outlined, size: 16),
                     label: Text(isNp ? 'पाठ कपी गर्नुहोस्' : 'Copy Text'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryBlack,
+                      backgroundColor: AppColors.accent,
                       foregroundColor: AppColors.surfacePure,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(9999),
                       ),
@@ -230,9 +239,10 @@ class _StatuteCitationBottomSheetState
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: selected
-                    ? AppColors.primaryBlack
-                    : AppColors.surfaceContainer,
+                    ? AppColors.accent
+                    : Colors.transparent,
                 borderRadius: BorderRadius.circular(9999),
+                boxShadow: selected ? AppColors.accentShadow(alpha: 0.22) : null,
               ),
               child: Text(
                 label,
@@ -254,11 +264,11 @@ class _StatuteCitationBottomSheetState
 
     return Container(
       key: const Key('statute_sheet_language_tabs'),
-      padding: const EdgeInsets.all(3),
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: AppColors.surfaceLow,
         borderRadius: BorderRadius.circular(9999),
-        border: Border.all(color: AppColors.surfaceHighest),
+        border: Border.all(color: AppColors.hairline),
       ),
       child: Row(
         children: [
@@ -301,9 +311,11 @@ class _PrecedentNoteCard extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.surfaceCanvas,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.surfaceHighest),
+        color: AppColors.amberSoft.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: AppColors.amber.withValues(alpha: 0.22),
+        ),
       ),
       child: Column(
         key: ValueKey<String>('statute_precedent_card_$index'),
@@ -398,7 +410,7 @@ Future<void> showStatuteCitationBottomSheet(
     showDragHandle: true,
     backgroundColor: AppColors.surfacePure,
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
     ),
     builder: (sheetContext) => StatuteCitationBottomSheet(
       detail: detail,

@@ -50,18 +50,13 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
       decoration: BoxDecoration(
         color: AppColors.surfacePure,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+        border: Border.all(color: AppColors.hairline),
         boxShadow: [
           BoxShadow(
-            color: AppColors.primaryBlack.withValues(alpha: 0.10),
-            blurRadius: 25,
-            spreadRadius: -5,
-            offset: const Offset(0, 20),
-          ),
-          BoxShadow(
-            color: AppColors.primaryBlack.withValues(alpha: 0.10),
-            blurRadius: 10,
-            spreadRadius: -6,
-            offset: const Offset(0, 8),
+            color: AppColors.primaryBlack.withValues(alpha: 0.14),
+            blurRadius: 40,
+            spreadRadius: -8,
+            offset: const Offset(0, 22),
           ),
         ],
       ),
@@ -83,19 +78,40 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
-              const Text(
-                'AI Legal Information • कानुनी सूचना',
-                key: Key('disclaimer_title'),
-                style: TextStyle(
-                  fontSize: 19,
-                  height: 24 / 19,
-                  fontWeight: FontWeight.w500,
-                  letterSpacing: -0.3,
-                  color: AppColors.textPrimary,
-                ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      gradient: AppColors.accentGradient,
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: AppColors.accentShadow(alpha: 0.22),
+                    ),
+                    child: const Icon(
+                      Icons.gavel_rounded,
+                      size: 19,
+                      color: AppColors.surfacePure,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Text(
+                      'AI Legal Information • कानुनी सूचना',
+                      key: Key('disclaimer_title'),
+                      style: TextStyle(
+                        fontSize: 19,
+                        height: 24 / 19,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.4,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 12),
               const Text(
                 'Wakil uses advanced AI to help navigate Nepali legal statutes, court procedures, and legal documents. It is provided strictly for informational purposes and does not constitute formal legal counsel. (वकिलले नेपाली ऐन, नियम र कार्यविधि बुझ्न सहयोग गर्दछ।)',
                 style: TextStyle(
@@ -110,7 +126,8 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
               Container(
                 decoration: BoxDecoration(
                   color: AppColors.surfaceLow,
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: AppColors.hairline),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -139,40 +156,49 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
                                 ),
                               ),
                             ),
-                            Icon(
-                              _isScopeExpanded
-                                  ? Icons.expand_less
-                                  : Icons.expand_more,
-                              size: 20,
-                              color: AppColors.textSecondary,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (_isScopeExpanded)
-                      const Padding(
-                        padding: EdgeInsets.fromLTRB(14, 0, 14, 10),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Divider(
-                              color: AppColors.surfaceHighest,
-                              height: 1,
-                              thickness: 1,
-                            ),
-                            SizedBox(height: 8),
-                            Text(
-                              '• Grounded exclusively in Constitution of Nepal & Muluki Codes (मुलुकी संहिता).\n• Under the Legal Practitioners Act 2050 (नेपाल कानुन व्यवसायी परिषद ऐन, २०५०), this AI provides statutory legal reference, not certified courtroom advocacy.\n• Real-time advocate consultation required for official court proceedings.\n• All communications are encrypted.',
-                              style: TextStyle(
-                                fontSize: 12,
-                                height: 1.35,
+                            AnimatedRotation(
+                              turns: _isScopeExpanded ? 0.5 : 0,
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              child: const Icon(
+                                Icons.expand_more,
+                                size: 20,
                                 color: AppColors.textSecondary,
                               ),
                             ),
                           ],
                         ),
                       ),
+                    ),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 260),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      child: _isScopeExpanded
+                          ? const Padding(
+                              padding: EdgeInsets.fromLTRB(14, 0, 14, 10),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Divider(
+                                    color: AppColors.surfaceHighest,
+                                    height: 1,
+                                    thickness: 1,
+                                  ),
+                                  SizedBox(height: 8),
+                                  Text(
+                                    '• Grounded exclusively in Constitution of Nepal & Muluki Codes (मुलुकी संहिता).\n• Under the Legal Practitioners Act 2050 (नेपाल कानुन व्यवसायी परिषद ऐन, २०५०), this AI provides statutory legal reference, not certified courtroom advocacy.\n• Real-time advocate consultation required for official court proceedings.\n• All communications are encrypted.',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      height: 1.35,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : const SizedBox(width: double.infinity),
+                    ),
                   ],
                 ),
               ),
@@ -184,14 +210,14 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
                   Checkbox(
                     key: const Key('consent_checkbox'),
                     value: _hasAgreed,
-                    activeColor: AppColors.primaryBlack,
+                    activeColor: AppColors.accent,
                     checkColor: AppColors.surfacePure,
                     side: const BorderSide(
                       color: AppColors.textMuted,
                       width: 1.5,
                     ),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(5),
                     ),
                     onChanged: _toggleAgreement,
                   ),
@@ -245,19 +271,31 @@ class _LegalDisclaimerSheetState extends State<LegalDisclaimerSheet> {
                     ],
                   ),
                 ),
-              const SizedBox(height: 12),
-              SizedBox(
+              const SizedBox(height: 14),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
                 width: double.infinity,
-                height: 48,
+                height: 54,
+                decoration: BoxDecoration(
+                  gradient: _hasAgreed
+                      ? AppColors.brandGradient
+                      : null,
+                  color: _hasAgreed ? null : AppColors.surfaceHigh,
+                  borderRadius: BorderRadius.circular(999),
+                  boxShadow: _hasAgreed
+                      ? AppColors.softShadow(alpha: 0.2, blur: 24, y: 10)
+                      : null,
+                ),
                 child: ElevatedButton(
                   key: const Key('accept_continue_button'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: _hasAgreed
-                        ? AppColors.primaryBlack
-                        : AppColors.surfaceHighest,
+                    backgroundColor: Colors.transparent,
                     foregroundColor: _hasAgreed
                         ? AppColors.surfacePure
                         : AppColors.textMuted,
+                    disabledForegroundColor: AppColors.textMuted,
+                    shadowColor: Colors.transparent,
                     elevation: 0,
                     shape: const StadiumBorder(),
                   ),

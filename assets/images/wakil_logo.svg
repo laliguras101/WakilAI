@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="wakilBadge" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#242832"/>
+      <stop offset="0.55" stop-color="#101216"/>
+      <stop offset="1" stop-color="#050607"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="18" fill="url(#wakilBadge)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="17.25" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5"/>
+  <circle cx="32" cy="15.2" r="2.8" fill="#FFFFFF"/>
+  <path d="M17 21.6H47" stroke="#FFFFFF" stroke-width="2.9" stroke-linecap="round"/>
+  <path d="M32 18.4V46.5" stroke="#FFFFFF" stroke-width="2.9" stroke-linecap="round"/>
+  <path d="M24.5 49H39.5" stroke="#FFFFFF" stroke-width="2.9" stroke-linecap="round"/>
+  <path d="M29.2 49C29.2 47.2 30.4 46 32 46C33.6 46 34.8 47.2 34.8 49" fill="#FFFFFF"/>
+  <path d="M17 21.6L12.4 30.2M17 21.6L21.6 30.2M47 21.6L42.4 30.2M47 21.6L52.6 30.2" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-opacity="0.8"/>
+  <path d="M9.6 30.2H24.4C24.4 34.7 21.6 37.6 17 37.6C12.4 37.6 9.6 34.7 9.6 30.2Z" fill="#FFFFFF"/>
+  <path d="M39.6 30.2H54.4C54.4 34.7 51.6 37.6 47 37.6C42.4 37.6 39.6 34.7 39.6 30.2Z" fill="#FFFFFF"/>
+  <path d="M17 37.6V40.2M47 37.6V40.2" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-opacity="0.55"/>
+</svg>

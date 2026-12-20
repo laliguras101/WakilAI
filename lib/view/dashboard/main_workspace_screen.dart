@@ -11,6 +11,8 @@ import '../../services/dictation_service.dart';
 import '../../services/prompt_backend_service.dart';
 import '../../services/prompt_database_service.dart';
 import '../../services/session_service.dart';
+import '../../widgets/modern_ui.dart';
+import '../../widgets/wakil_logo.dart';
 import '../chat/widgets/floating_prompt_bar.dart';
 import '../chat/widgets/statute_citation_bottom_sheet.dart';
 import '../chat/widgets/statutory_takeaways_card.dart';
@@ -730,24 +732,29 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           0.0,
           double.infinity,
         );
-        return SingleChildScrollView(
-          key: const Key('empty_starter_scroll_view'),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: 480,
-                minHeight: minBodyHeight,
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildHeroSection(),
-                  const SizedBox(height: 28),
-                  _buildSuggestedTopicsSection(),
-                ],
+        return AuroraBackground(
+          child: SingleChildScrollView(
+            key: const Key('empty_starter_scroll_view'),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 480,
+                  minHeight: minBodyHeight,
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    FadeSlideIn(child: _buildHeroSection()),
+                    const SizedBox(height: 28),
+                    FadeSlideIn(
+                      delay: const Duration(milliseconds: 120),
+                      child: _buildSuggestedTopicsSection(),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -796,9 +803,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           key: const Key('sticky_thread_header'),
           width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-          decoration: const BoxDecoration(
-            color: AppColors.surfaceCanvas,
-            border: Border(bottom: BorderSide(color: AppColors.surfaceHighest)),
+          decoration: BoxDecoration(
+            color: AppColors.surfacePure.withValues(alpha: 0.9),
+            border: const Border(bottom: BorderSide(color: AppColors.hairline)),
           ),
           child: Center(
             child: ConstrainedBox(
@@ -835,8 +842,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                         vertical: 5,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.primaryBlack,
+                        gradient: AppColors.brandGradient,
                         borderRadius: BorderRadius.circular(9999),
+                        boxShadow: AppColors.softShadow(
+                          alpha: 0.18,
+                          blur: 14,
+                          y: 6,
+                        ),
                       ),
                       child: const Text(
                         '+ NEW',
@@ -890,9 +902,11 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             key: const Key('active_session_context_pill'),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
             decoration: BoxDecoration(
-              color: AppColors.surfaceContainer,
+              color: AppColors.emeraldSoft,
               borderRadius: BorderRadius.circular(9999),
-              border: Border.all(color: AppColors.surfaceHighest),
+              border: Border.all(
+                color: AppColors.emerald.withValues(alpha: 0.25),
+              ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -901,7 +915,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   width: 6,
                   height: 6,
                   decoration: const BoxDecoration(
-                    color: AppColors.primaryBlack,
+                    color: AppColors.emerald,
                     shape: BoxShape.circle,
                   ),
                 ),
@@ -918,7 +932,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                       fontSize: 10.5,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.55,
-                      color: AppColors.textOnVariant,
+                      color: Color(0xFF0B6B4C),
                     ),
                   ),
                 ),
@@ -989,14 +1003,15 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         child: Container(
           key: bubbleKey,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: const BoxDecoration(
-            color: AppColors.primaryBlack,
-            borderRadius: BorderRadius.only(
-              topLeft: Radius.circular(20),
-              topRight: Radius.circular(20),
-              bottomLeft: Radius.circular(20),
-              bottomRight: Radius.circular(6),
+          decoration: BoxDecoration(
+            gradient: AppColors.brandGradient,
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(22),
+              topRight: Radius.circular(22),
+              bottomLeft: Radius.circular(22),
+              bottomRight: Radius.circular(8),
             ),
+            boxShadow: AppColors.softShadow(alpha: 0.18, blur: 20, y: 8),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1235,19 +1250,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   Widget _buildAssistantBubbleHeader({required String tagLabel}) {
     return Row(
       children: [
-        Container(
-          width: 24,
-          height: 24,
-          decoration: const BoxDecoration(
-            color: AppColors.primaryBlack,
-            shape: BoxShape.circle,
-          ),
-          child: const Icon(
-            Icons.auto_awesome,
-            size: 13,
-            color: AppColors.surfacePure,
-          ),
-        ),
+        const WakilLogo(size: 26),
         const SizedBox(width: 8),
         Expanded(
           child: Text(
@@ -1255,7 +1258,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              fontSize: 13,
+              fontSize: 13.5,
               fontWeight: FontWeight.w700,
               color: AppColors.textPrimary,
               letterSpacing: -0.2,
@@ -1266,15 +1269,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
           decoration: BoxDecoration(
-            color: AppColors.surfaceHigh,
+            color: AppColors.accentSoft,
             borderRadius: BorderRadius.circular(9999),
+            border: Border.all(
+              color: AppColors.accent.withValues(alpha: 0.18),
+            ),
           ),
           child: Text(
             tagLabel,
             style: const TextStyle(
               fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: AppColors.textOnVariant,
+              fontWeight: FontWeight.w700,
+              color: AppColors.accentDeep,
             ),
           ),
         ),
@@ -1317,8 +1323,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppColors.surfacePure,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.surfaceHighest),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: AppColors.hairline),
+        boxShadow: AppColors.softShadow(alpha: 0.06, blur: 24, y: 10),
       ),
       child: KeyedSubtree(
         key: ValueKey<String>('legal_assessment_card_$messageId'),
@@ -1358,9 +1365,11 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: AppColors.surfaceCanvas,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.surfaceHighest),
+                  color: AppColors.accentSoft.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: AppColors.accent.withValues(alpha: 0.14),
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1414,12 +1423,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                         vertical: 5,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.surfaceLow,
+                        color: AppColors.accentSoft.withValues(alpha: 0.6),
                         borderRadius: BorderRadius.circular(9999),
                         border: Border.all(
-                            color: AppColors.outlineVariant.withValues(
-                              alpha: 0.7,
-                            ),
+                          color: AppColors.accent.withValues(alpha: 0.22),
                         ),
                       ),
                       child: Row(
@@ -1428,7 +1435,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                           const Icon(
                             Icons.gavel_outlined,
                             size: 12,
-                            color: AppColors.textPrimary,
+                            color: AppColors.accentDeep,
                           ),
                           const SizedBox(width: 5),
                           Flexible(
@@ -1437,7 +1444,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                               style: const TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
-                                color: AppColors.textOnVariant,
+                                color: AppColors.accentDeep,
                               ),
                             ),
                           ),
@@ -1450,8 +1457,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             ],
             if (!isStreaming) ...[
               const SizedBox(height: 12),
-              const Divider(height: 1, color: AppColors.surfaceHighest),
-              const SizedBox(height: 8),
+              const Divider(height: 1, color: AppColors.hairline),
+              const SizedBox(height: 10),
               Wrap(
                 key: ValueKey<String>('assistant_action_bar_$messageId'),
                 spacing: 6,
@@ -1516,16 +1523,16 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       borderRadius: BorderRadius.circular(9999),
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
         decoration: BoxDecoration(
           color: AppColors.surfaceLow,
           borderRadius: BorderRadius.circular(9999),
-          border: Border.all(color: AppColors.surfaceHighest),
+          border: Border.all(color: AppColors.hairline),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 13, color: AppColors.textPrimary),
+            Icon(icon, size: 13, color: AppColors.textOnVariant),
             const SizedBox(width: 5),
             Text(
               label,
@@ -1554,19 +1561,22 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         key: buttonKey,
         borderRadius: BorderRadius.circular(9999),
         onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.all(7),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: active ? AppColors.primaryBlack : AppColors.surfaceLow,
+            color: active ? AppColors.accent : AppColors.surfaceLow,
             shape: BoxShape.circle,
             border: Border.all(
-              color: active ? AppColors.primaryBlack : AppColors.surfaceHighest,
+              color: active ? AppColors.accent : AppColors.hairline,
             ),
+            boxShadow: active ? AppColors.accentShadow(alpha: 0.22) : null,
           ),
           child: Icon(
             icon,
             size: 13,
-            color: active ? AppColors.surfacePure : AppColors.textPrimary,
+            color: active ? AppColors.surfacePure : AppColors.textOnVariant,
           ),
         ),
       ),
@@ -1578,9 +1588,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       key: const Key('us17_assistant_loading_bubble'),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppColors.surfaceLow,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.surfaceHighest),
+        color: AppColors.surfacePure,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: AppColors.hairline),
+        boxShadow: AppColors.softShadow(alpha: 0.06, blur: 24, y: 10),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1597,8 +1608,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 width: 16,
                 height: 16,
                 child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: AppColors.primaryBlack,
+                  strokeWidth: 2.2,
+                  color: AppColors.accent,
                 ),
               ),
               const SizedBox(width: 12),
@@ -1640,17 +1651,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
               Row(
                 children: [
                   Container(
-                    width: 32,
-                    height: 32,
-                    decoration: const BoxDecoration(
-                      color: AppColors.primaryBlack,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.balance,
-                      color: AppColors.surfacePure,
-                      size: 18,
-                    ),
+                    width: 36,
+                    child: const WakilLogo(size: 36),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -1659,10 +1661,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
                         color: AppColors.textPrimary,
-                        letterSpacing: -0.45,
+                        letterSpacing: -0.5,
                       ),
                     ),
                   ),
@@ -1745,18 +1747,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     vertical: 10,
                   ),
                   border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(9999),
-                    borderSide: BorderSide.none,
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: const BorderSide(color: AppColors.hairline),
                   ),
                   enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(9999),
-                    borderSide: BorderSide.none,
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: const BorderSide(color: AppColors.hairline),
                   ),
                   focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(9999),
+                    borderRadius: BorderRadius.circular(16),
                     borderSide: const BorderSide(
-                      color: AppColors.primaryBlack,
-                      width: 1.2,
+                      color: AppColors.accent,
+                      width: 1.5,
                     ),
                   ),
                 ),
@@ -2357,17 +2359,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
         child: Container(
-          height: 56,
+          height: 60,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: BoxDecoration(
-            color: AppColors.surfacePure.withValues(alpha: 0.80),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.primaryBlack.withValues(alpha: 0.04),
-                blurRadius: 8,
-                offset: const Offset(0, 1),
-              ),
-            ],
+            color: AppColors.surfacePure.withValues(alpha: 0.86),
+            border: const Border(
+              bottom: BorderSide(color: AppColors.hairline),
+            ),
           ),
           child: Row(
             children: [
@@ -2399,17 +2397,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
-                      width: 24,
-                      height: 24,
-                      decoration: const BoxDecoration(
-                        color: AppColors.primaryBlack,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.balance,
-                        color: AppColors.surfacePure,
-                        size: 14,
-                      ),
+                      width: 26,
+                      child: const WakilLogo(size: 26),
                     ),
                     const SizedBox(width: 8),
                     Flexible(
@@ -2418,10 +2407,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
                           color: AppColors.textPrimary,
-                          letterSpacing: -0.45,
+                          letterSpacing: -0.5,
                         ),
                       ),
                     ),
@@ -2442,7 +2431,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 10),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(9999),
-                        border: Border.all(color: AppColors.surfaceHighest),
+                        border: Border.all(color: AppColors.hairline),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -2450,15 +2439,15 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                           const Icon(
                             Icons.add_comment_outlined,
                             size: 14,
-                            color: AppColors.textPrimary,
+                            color: AppColors.accentDeep,
                           ),
                           const SizedBox(width: 5),
                           Text(
                             _tr('New Chat', 'नयाँ च्याट'),
                             style: const TextStyle(
                               fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textPrimary,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.accentDeep,
                             ),
                           ),
                         ],
@@ -2504,23 +2493,17 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       child: Column(
         children: [
           Container(
-            width: 48,
-            height: 48,
+            width: 58,
+            height: 58,
             decoration: BoxDecoration(
-              color: AppColors.surfaceLow,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: AppColors.primaryBlack.withValues(alpha: 0.05),
-                  blurRadius: 1,
-                  offset: const Offset(0, 1),
-                ),
-              ],
+              gradient: AppColors.accentGradient,
+              borderRadius: BorderRadius.circular(19),
+              boxShadow: AppColors.accentShadow(alpha: 0.3),
             ),
             child: const Icon(
               Icons.auto_awesome,
-              size: 24,
-              color: AppColors.primaryBlack,
+              size: 26,
+              color: AppColors.surfacePure,
             ),
           ),
           const SizedBox(height: 20),
@@ -2528,11 +2511,11 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             _tr('Namaste, User', 'नमस्ते, प्रयोगकर्ता'),
             textAlign: TextAlign.center,
             style: const TextStyle(
-              fontSize: 32,
-              height: 38 / 32,
-              fontWeight: FontWeight.w600,
+              fontSize: 34,
+              height: 40 / 34,
+              fontWeight: FontWeight.w700,
               color: AppColors.textPrimary,
-              letterSpacing: -0.8,
+              letterSpacing: -1.0,
             ),
           ),
           const SizedBox(height: 8),
@@ -2555,10 +2538,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           ),
           const SizedBox(height: 16),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
             decoration: BoxDecoration(
-              color: AppColors.surfaceContainer,
+              color: AppColors.accentSoft,
               borderRadius: BorderRadius.circular(9999),
+              border: Border.all(
+                color: AppColors.accent.withValues(alpha: 0.16),
+              ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -2567,7 +2553,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   width: 6,
                   height: 6,
                   decoration: const BoxDecoration(
-                    color: AppColors.primaryBlack,
+                    color: AppColors.accent,
                     shape: BoxShape.circle,
                   ),
                 ),
@@ -2582,8 +2568,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     style: const TextStyle(
                       fontSize: 11,
                       height: 14 / 11,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textOnVariant,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.accentDeep,
                       letterSpacing: 0.44,
                     ),
                   ),
@@ -2593,11 +2579,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           ),
           const SizedBox(height: 14),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
-              color: AppColors.surfaceCanvas,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.surfaceHighest),
+              color: AppColors.surfacePure.withValues(alpha: 0.86),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: AppColors.hairline),
+              boxShadow: AppColors.softShadow(alpha: 0.05, blur: 18, y: 6),
             ),
             child: Column(
               children: [
@@ -2677,26 +2664,29 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     return Container(
       key: cardKey,
       decoration: BoxDecoration(
-        color: AppColors.surfaceLow,
-        borderRadius: BorderRadius.circular(9999),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.primaryBlack.withValues(alpha: 0.05),
-            blurRadius: 1,
-            offset: const Offset(0, 1),
-          ),
-        ],
+        color: AppColors.surfacePure.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.hairline),
+        boxShadow: AppColors.softShadow(alpha: 0.06, blur: 20, y: 8),
       ),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(9999),
+          borderRadius: BorderRadius.circular(20),
           onTap: () => _populatePrompt(prompt),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             child: Row(
               children: [
-                Icon(icon, size: 18, color: AppColors.textOnVariant),
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: AppColors.accentSoft,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(icon, size: 18, color: AppColors.accentDeep),
+                ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
@@ -2705,17 +2695,25 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 14,
-                      height: 21 / 14,
-                      fontWeight: FontWeight.w400,
+                      height: 20 / 14,
+                      fontWeight: FontWeight.w500,
                       color: AppColors.textPrimary,
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
-                const Icon(
-                  Icons.arrow_forward,
-                  size: 14,
-                  color: AppColors.textSecondary,
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: const BoxDecoration(
+                    color: AppColors.surfaceLow,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.arrow_forward_rounded,
+                    size: 15,
+                    color: AppColors.textSecondary,
+                  ),
                 ),
               ],
             ),

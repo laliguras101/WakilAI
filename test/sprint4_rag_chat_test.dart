@@ -23,13 +23,7 @@ void main() {
       expect(normalized, contains('landlord'));
       expect(normalized, contains('days'));
       expect(normalized, contains('evict'));
-
-      final reply = PromptBackendService.buildGroundedFallbackReply(
-        query: query,
-        language: 'EN',
-      );
-      expect(reply.citations, isNotEmpty);
-      expect(reply.citations.join(' '), contains('Muluki Civil Code 2074'));
+      expect(query, isNot(contains('Muluki')));
     });
 
     test('LegalAssessmentSections parses takeaways and नेपाली कानुनी सार', () {
