@@ -21,6 +21,7 @@ from app.ingestion.extractors import (
     extract_bytes,
     extract_url,
 )
+from app.ingestion.text_quality import filter_low_quality_chunks
 from app.ingestion.nepal_sources import (
     CORE_NEPAL_SOURCES,
     DEFAULT_LOCAL_CORPUS_DIR,
@@ -199,6 +200,7 @@ class IngestionPipeline:
             max_chars=self.settings.chunk_size,
             chunk_overlap=self.settings.chunk_overlap,
         )
+        chunks = filter_low_quality_chunks(chunks, self.settings.min_text_quality)
         if not chunks:
             raise DocumentExtractionError(f"No usable statutory chunks produced from `{file_name}`.")
 
