@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.dependencies import get_pipeline
+from app.api.routes_canvas import router as canvas_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_dictation import router as dictation_router
 from app.api.routes_ingest import router as ingest_router
@@ -25,6 +26,7 @@ OPENAPI_TAGS = [
     {"name": "Ingestion & Corpus", "description": "Upload, extract, chunk, bootstrap, and manage legal documents."},
     {"name": "Search & RAG", "description": "Hybrid Qdrant + BM25 + Nepglish retrieval and live legal web search."},
     {"name": "Legal Chat", "description": "Grounded Nepalese legal Q&A and Server-Sent Events streaming."},
+    {"name": "Canvas", "description": "Canvas `<inline-preview>` header auto-save, revision step, and export controls."},
     {"name": "Models", "description": "Live KiloAI, Gemini, and OpenAI-compatible model catalog and testing."},
     {"name": "OpenAI Compatible", "description": "Drop-in `/v1/models` and `/v1/chat/completions` gateway with RAG."},
 ]
@@ -93,6 +95,7 @@ def create_app(
     fastapi_app.include_router(ingest_router, dependencies=auth_deps)
     fastapi_app.include_router(rag_router, dependencies=auth_deps)
     fastapi_app.include_router(chat_router, dependencies=auth_deps)
+    fastapi_app.include_router(canvas_router, dependencies=auth_deps)
     fastapi_app.include_router(dictation_router, dependencies=auth_deps)
     fastapi_app.include_router(models_router, dependencies=auth_deps)
     fastapi_app.include_router(openai_router, dependencies=auth_deps)

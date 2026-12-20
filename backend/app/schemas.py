@@ -853,3 +853,81 @@ class StatuteCopyResponse(BaseModel):
         default=False,
         description="True when authorized English statutory text is available.",
     )
+
+
+# ---------------------------------------------------------------------------
+# Canvas Header & Document Controls Schemas (US-37)
+# ---------------------------------------------------------------------------
+
+
+class CanvasSaveRequest(BaseModel):
+    """Auto-save payload emitted by the Canvas `<inline-preview>` header (`US-37`)."""
+
+    doc_id: str = Field(..., min_length=1, max_length=128, description="Stable LegalDocument ID.")
+    title: str = Field(default="Untitled Draft", max_length=200, description="Document title.")
+    nepali_title: str = Field(default="", max_length=200, description="Optional Nepali title.")
+    statute_badge: str = Field(
+        default="Muluki Civil Code 2074",
+        max_length=120,
+        description="Statutory compliance badge label.",
+    )
+    content: str = Field(default="", max_length=200000, description="Current draft text body.")
+    version: int = Field(default=1, ge=1, description="Client version counter prior to save.")
+
+
+class CanvasSaveResponse(BaseModel):
+    """Auto-save acknowledgment returned for the `cloud_done` status badge (`US-37`)."""
+
+    doc_id: str
+    title: str
+    nepali_title: str = ""
+    statute_badge: str = ""
+    version: int
+    save_status: Literal["saved", "saving", "unsaved", "offline"] = "saved"
+    updated_at: str
+    word_count: int
+    char_count: int
+
+
+class CanvasRevisionStepRequest(BaseModel):
+    """Undo/redo navigation request from the Canvas Header (`US-37`)."""
+
+    doc_id: str = Field(..., min_length=1, max_length=128)
+    action: Literal["undo", "redo"]
+    current_index: int = Field(..., ge=0, description="0-based index of the active revision.")
+    total_revisions: int = Field(..., ge=1, description="Total revisions stored on the client.")
+
+
+class CanvasRevisionStepResponse(BaseModel):
+    """Resolved undo/redo cursor and header button enablement flags (`US-37`)."""
+
+    doc_id: str
+    action: Literal["undo", "redo"]
+    new_index: int
+    version: int
+    can_undo: bool
+    can_redo: bool
+    save_status: Literal["saved"] = "saved"
+
+
+class CanvasExportRequest(BaseModel):
+    """Export formatting request triggered from the Canvas Header (`US-37`)."""
+
+    doc_id: str = Field(..., min_length=1, max_length=128)
+    title: str = Field(default="Untitled Draft", max_length=200)
+    content: str = Field(default="", max_length=200000)
+    format: Literal["markdown", "plain_text", "json"] = "markdown"
+    version: int = Field(default=1, ge=1)
+
+
+class CanvasExportResponse(BaseModel):
+    """Sanitized export payload returned to the Canvas Header (`US-37`)."""
+
+    doc_id: str
+    title: str
+    format: Literal["markdown", "plain_text", "json"]
+    filename: str
+    mime_type: str
+    content: str
+    version: int
+    exported_at: str
