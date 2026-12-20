@@ -663,6 +663,7 @@ class LLMRouter:
             client = genai.Client(
                 api_key=api_key,
                 http_options=types.HttpOptions(
+                    api_version="v1beta",
                     timeout=int(self.settings.llm_timeout * 1000),
                     retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=2.0),
                 ),
@@ -790,6 +791,7 @@ class LLMRouter:
             client = genai.Client(
                 api_key=api_key,
                 http_options=types.HttpOptions(
+                    api_version="v1beta",
                     timeout=int(self.settings.llm_timeout * 1000),
                     retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=2.0),
                 ),

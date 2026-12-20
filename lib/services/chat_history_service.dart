@@ -432,7 +432,7 @@ class ChatHistoryService {
   final FirebaseFirestore? _firestoreOverride;
   final SecureKeyValueStore _localStore;
   final ChatQueryResponder? _queryResponder;
-  final String? _backendBaseUrl;
+  final String? _explicitBackendBaseUrl;
   final HttpClientFactory? _httpClientFactory;
   final bool _forceLocalFallback;
   final Duration _operationTimeout;
@@ -448,12 +448,21 @@ class ChatHistoryService {
     this._httpClientFactory,
     this._forceLocalFallback = false,
     this._operationTimeout = const Duration(seconds: 3),
-  }) : _backendBaseUrl =
-           backendBaseUrl ??
-           (_forceLocalFallback
-               ? null
-               : PromptBackendService.defaultBackendBaseUrl()),
+  }) : _explicitBackendBaseUrl = backendBaseUrl,
        _localStore = localStore ?? ResilientSecureStorage();
+
+  /// Effective backend URL: explicit override, otherwise the runtime-discovered
+  /// endpoint (null in force-local-fallback/test mode).
+  String? get _backendBaseUrl {
+    final explicit = _explicitBackendBaseUrl?.trim();
+    if (explicit != null && explicit.isNotEmpty) {
+      return explicit;
+    }
+    if (_forceLocalFallback) {
+      return null;
+    }
+    return PromptBackendService.defaultBackendBaseUrl();
+  }
 
   /// Pure in-memory constructor for tests: supply [queryResponder] (or a
   /// [backendBaseUrl] on the regular constructor) to produce assistant replies.

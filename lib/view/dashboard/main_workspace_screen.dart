@@ -932,7 +932,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                       fontSize: 10.5,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.55,
-                      color: Color(0xFF0B6B4C),
+                      color: Color(0xFF14161A),
                     ),
                   ),
                 ),
@@ -2170,7 +2170,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           width: 34,
           height: 34,
           decoration: const BoxDecoration(
-            color: Color(0xFFE3E1EC),
+            color: Color(0xFFE4E4E8),
             shape: BoxShape.circle,
           ),
           alignment: Alignment.center,

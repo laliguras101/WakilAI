@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../models/prompt_models.dart';
+import 'backend_discovery.dart';
 import 'prompt_database_service.dart';
 
 /// Injectable transport hook for dispatching legal queries to FastAPI
@@ -54,7 +55,7 @@ class PromptBackendService extends ChangeNotifier {
   final PromptRagTransport? _customTransport;
   final PromptRagStreamTransport? _customStreamTransport;
   final String _userId;
-  final String _baseUrl;
+  final String? _explicitBaseUrl;
 
   /// Timeout applied to FastAPI `/api/v1/chat` requests.
   final Duration requestTimeout;
@@ -109,10 +110,9 @@ class PromptBackendService extends ChangeNotifier {
             ),
         _customTransport = transport,
         _customStreamTransport = streamTransport,
-        _baseUrl = (baseUrl ?? defaultBackendBaseUrl()).replaceAll(
-          RegExp(r'/+$'),
-          '',
-        ),
+        _explicitBaseUrl = baseUrl?.trim().isNotEmpty == true
+            ? baseUrl!.trim().replaceAll(RegExp(r'/+$'), '')
+            : null,
         _chatId = (initialChatId != null && initialChatId.trim().isNotEmpty)
             ? initialChatId.trim()
             : 'chat_${DateTime.now().microsecondsSinceEpoch}',
@@ -140,24 +140,25 @@ class PromptBackendService extends ChangeNotifier {
       ? 'प्रत्यक्ष आवाज परामर्श सक्रिय छ। नेपाली वा अंग्रेजीमा बोल्नुहोस्।'
       : 'Live Voice active. Speak in English, Nepali, or Nepglish.';
 
-  /// Optional build-time override (`--dart-define=WAKIL_API_BASE_URL=...`).
-  static const String _configuredBaseUrl = String.fromEnvironment(
-    'WAKIL_API_BASE_URL',
-  );
-
   /// Resolves the FastAPI base URL. Uses the `WAKIL_API_BASE_URL` dart-define
-  /// when provided, otherwise `10.0.2.2:8000` on Android emulators and
-  /// `127.0.0.1:8000` on desktop/iOS/test VMs.
+  /// when provided, then the URL discovered by [BackendDiscovery] (persisted
+  /// across launches), and finally the platform fallback (`10.0.2.2:8000` on
+  /// Android emulators, `127.0.0.1:8000` elsewhere).
   static String defaultBackendBaseUrl() {
-    final override = _configuredBaseUrl.trim();
-    if (override.isNotEmpty) {
+    final override = BackendDiscovery.configuredOverride;
+    if (override != null) {
       return override;
     }
-    if (!kIsWeb && Platform.isAndroid) {
-      return 'http://10.0.2.2:8000';
+    final active = BackendDiscovery.active;
+    if (active != null && active.isNotEmpty) {
+      return active;
     }
-    return 'http://127.0.0.1:8000';
+    return BackendDiscovery.platformFallback;
   }
+
+  /// Effective backend base URL: explicit constructor override, otherwise the
+  /// URL discovered at runtime (falls back to the platform default).
+  String get _baseUrl => _explicitBaseUrl ?? defaultBackendBaseUrl();
 
   /// Active user identifier owning sessions and drafts.
   String get userId => _userId;
