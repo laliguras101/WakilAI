@@ -62,6 +62,25 @@ def _infer_openai_dim(model_name: str, fallback_dim: int) -> int:
     return known.get(model_name, fallback_dim)
 
 
+def _preferred_fastembed_providers() -> list[str]:
+    """Return ONNX execution providers for FastEmbed, preferring CUDA.
+
+    Returns ``[]`` only when ONNX Runtime itself is unavailable (FastEmbed
+    then uses its default).  On CPU-only machines the CPU provider is
+    returned explicitly; callers use this to keep CPU batches small.
+    """
+    try:
+        import onnxruntime as _ort
+    except Exception:
+        return []
+    available = set(_ort.get_available_providers())
+    return [
+        provider
+        for provider in ("CUDAExecutionProvider", "CPUExecutionProvider")
+        if provider in available
+    ]
+
+
 class EmbeddingProvider:
     """Unified async dense embedding interface supporting Gemini, FastEmbed, OpenAI-compatible, and hashed TF-IDF."""
 
@@ -150,7 +169,24 @@ class EmbeddingProvider:
         if self._fastembed_instance is None:
             if _FastEmbedTextEmbedding is None:
                 raise RuntimeError("fastembed package is not installed")
-            self._fastembed_instance = _FastEmbedTextEmbedding(model_name=self.model_name)
+            providers = _preferred_fastembed_providers()
+            if providers:
+                try:
+                    self._fastembed_instance = _FastEmbedTextEmbedding(
+                        model_name=self.model_name, providers=providers
+                    )
+                except Exception:
+                    # CUDA EP can be listed yet fail to load (missing cuDNN/
+                    # cuBLAS DLLs); retry explicitly on CPU instead of letting
+                    # FastEmbed's AUTO device pick CUDA again.
+                    self._fastembed_instance = _FastEmbedTextEmbedding(
+                        model_name=self.model_name,
+                        providers=["CPUExecutionProvider"],
+                    )
+            else:
+                self._fastembed_instance = _FastEmbedTextEmbedding(
+                    model_name=self.model_name
+                )
         return self._fastembed_instance
 
     def _embed_gemini_batch_sync(self, texts: list[str], task_type: str) -> list[list[float]]:
@@ -212,12 +248,14 @@ class EmbeddingProvider:
                 await asyncio.sleep(delay)
         raise RuntimeError("Unreachable Gemini embedding retry exit")
 
-    def _embed_fastembed_sync(self, texts: list[str], is_query: bool) -> list[list[float]]:
+    def _embed_fastembed_sync(
+        self, texts: list[str], is_query: bool, batch_size: int = 64
+    ) -> list[list[float]]:
         model = self._get_fastembed_model()
         if is_query and hasattr(model, "query_embed"):
             raw_vectors = list(model.query_embed(texts))
         else:
-            raw_vectors = list(model.embed(texts, batch_size=64))
+            raw_vectors = list(model.embed(texts, batch_size=max(int(batch_size), 1)))
         vectors = [_l2_normalize(vec.tolist() if hasattr(vec, "tolist") else vec) for vec in raw_vectors]
         if vectors and len(vectors[0]) != self.dimension:
             self.dimension = len(vectors[0])
@@ -307,7 +345,13 @@ class EmbeddingProvider:
         if not texts:
             return []
 
-        effective_batch_size = min(batch_size, 50) if self.provider_name == "gemini" else batch_size
+        if self.provider_name == "gemini":
+            effective_batch_size = min(batch_size, 50)
+        elif self.provider_name == "fastembed" and "CUDAExecutionProvider" not in _preferred_fastembed_providers():
+            # Large ONNX batches spike host memory without a GPU to absorb them.
+            effective_batch_size = min(batch_size, 64)
+        else:
+            effective_batch_size = batch_size
         sanitized = [t if (t and t.strip()) else " " for t in texts]
         results: list[list[float]] = []
 
@@ -316,7 +360,9 @@ class EmbeddingProvider:
             if self.provider_name == "gemini":
                 vecs = await self._embed_gemini_with_retry(batch, "RETRIEVAL_DOCUMENT")
             elif self.provider_name == "fastembed":
-                vecs = await asyncio.to_thread(self._embed_fastembed_sync, batch, False)
+                vecs = await asyncio.to_thread(
+                    self._embed_fastembed_sync, batch, False, effective_batch_size
+                )
             elif self.provider_name == "openai_compatible":
                 vecs = await self._embed_openai_batch(batch)
             else:
@@ -332,7 +378,7 @@ class EmbeddingProvider:
             vecs = await self._embed_gemini_with_retry([sanitized], "RETRIEVAL_QUERY")
             return vecs[0]
         if self.provider_name == "fastembed":
-            vecs = await asyncio.to_thread(self._embed_fastembed_sync, [sanitized], True)
+            vecs = await asyncio.to_thread(self._embed_fastembed_sync, [sanitized], True, 1)
             return vecs[0]
         if self.provider_name == "openai_compatible":
             vecs = await self._embed_openai_batch([sanitized])
