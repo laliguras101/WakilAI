@@ -1441,7 +1441,7 @@ void main() {
           find.byKey(const Key('citizen_workspace_screen')),
           findsOneWidget,
         );
-        expect(find.textContaining('bhugol.gautam1@gmail.com'), findsOneWidget);
+        expect(find.text('Namaste, User'), findsOneWidget);
 
         // 2. Admin persisted session restores directly to AdminWorkspaceScreen.
         final adminStore = InMemoryKeyValueStore();
@@ -1494,11 +1494,11 @@ void main() {
           );
 
           expect(find.text('Namaste, User'), findsOneWidget);
-          expect(find.byKey(const Key('main_workspace_title')), findsOneWidget);
+          expect(find.byKey(const Key('main_workspace_title')), findsNothing);
           expect(find.text('SUGGESTED TOPICS'), findsOneWidget);
           expect(
-            find.textContaining('bhugol.gautam1@gmail.com'),
-            findsOneWidget,
+            find.byKey(const Key('workspace_sign_out_button')),
+            findsNothing,
           );
 
           const prompt = 'Analyze a residential tenancy agreement in Nepal';
@@ -1510,12 +1510,14 @@ void main() {
           final queryField = tester.widget<TextField>(find.byType(TextField));
           expect(queryField.controller?.text, prompt);
 
-          // Open workspace drawer & verify statutory collections
+          // Open workspace drawer: statutory collections are removed and
+          // sign out lives only in the side panel.
           await tester.tap(find.byTooltip('Workspace Menu'));
           await tester.pumpAndSettle();
-          expect(find.text('Constitution of Nepal (2072)'), findsOneWidget);
-          expect(find.text('Muluki Dewani Samhita'), findsOneWidget);
-          expect(find.text('Muluki Apradh Samhita'), findsOneWidget);
+          expect(find.text('STATUTORY COLLECTIONS'), findsNothing);
+          expect(find.text('Constitution of Nepal (2072)'), findsNothing);
+          expect(find.text('Muluki Dewani Samhita'), findsNothing);
+          expect(find.text('Muluki Apradh Samhita'), findsNothing);
 
           await tester.tap(find.text('Sign Out'));
           await tester.pumpAndSettle();

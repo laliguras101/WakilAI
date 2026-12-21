@@ -700,9 +700,46 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
               children: [
                 _buildFrostedHeader(scaffoldContext),
                 Expanded(
-                  child: hasActiveConversation
-                      ? _buildActiveConversationView()
-                      : _buildEmptyStarterView(),
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 320),
+                    reverseDuration: const Duration(milliseconds: 220),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    layoutBuilder: (currentChild, previousChildren) {
+                      return Stack(
+                        alignment: Alignment.topCenter,
+                        children: <Widget>[
+                          ...previousChildren,
+                          if (currentChild != null) currentChild,
+                        ],
+                      );
+                    },
+                    transitionBuilder: (child, animation) {
+                      final fade = CurvedAnimation(
+                        parent: animation,
+                        curve: Curves.easeOut,
+                      );
+                      final slide = Tween<Offset>(
+                        begin: const Offset(0, 0.035),
+                        end: Offset.zero,
+                      ).animate(
+                        CurvedAnimation(
+                          parent: animation,
+                          curve: Curves.easeOutCubic,
+                        ),
+                      );
+                      return FadeTransition(
+                        opacity: fade,
+                        child: SlideTransition(position: slide, child: child),
+                      );
+                    },
+                    child: KeyedSubtree(
+                      key: ValueKey<bool>(hasActiveConversation),
+                      child: hasActiveConversation
+                          ? _buildActiveConversationView()
+                          : _buildEmptyStarterView(),
+                    ),
+                  ),
                 ),
                 FloatingPromptBar(
                   controller: _queryController,
@@ -1906,80 +1943,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                             const SizedBox(height: 6),
                           ],
                         ],
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 4),
                       ],
-                      Text(
-                        _tr('STATUTORY COLLECTIONS', 'ऐन तथा संहिता संग्रह'),
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textMuted,
-                          letterSpacing: 0.55,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      _buildDrawerTile(
-                        icon: Icons.gavel_outlined,
-                        title: _tr(
-                          'Constitution of Nepal (2072)',
-                          'नेपालको संविधान (२०७२)',
-                        ),
-                        subtitle: _tr(
-                          'Fundamental rights & state structure',
-                          'मौलिक हक तथा राज्य संरचना',
-                        ),
-                        onTap: () {
-                          Navigator.of(context).pop();
-                          _populatePrompt(
-                            _tr(
-                              'Fundamental rights under the Constitution of Nepal 2072',
-                              'नेपालको संविधान २०७२ अन्तर्गतका मौलिक हकहरू',
-                            ),
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      _buildDrawerTile(
-                        icon: Icons.menu_book_outlined,
-                        title: _tr(
-                          'Muluki Dewani Samhita',
-                          'मुलुकी देवानी संहिता',
-                        ),
-                        subtitle: _tr(
-                          'Civil code, property & inheritance',
-                          'देवानी संहिता, सम्पत्ति र अंशबन्डा',
-                        ),
-                        onTap: () {
-                          Navigator.of(context).pop();
-                          _populatePrompt(
-                            _tr(
-                              'Muluki Dewani Samhita provisions on property and tenancy',
-                              'सम्पत्ति र घरबहालसम्बन्धी मुलुकी देवानी संहिता व्यवस्था',
-                            ),
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      _buildDrawerTile(
-                        icon: Icons.policy_outlined,
-                        title: _tr(
-                          'Muluki Apradh Samhita',
-                          'मुलुकी अपराध संहिता',
-                        ),
-                        subtitle: _tr(
-                          'Criminal statutes & court procedures',
-                          'फौजदारी कसुर तथा कार्यविधि',
-                        ),
-                        onTap: () {
-                          Navigator.of(context).pop();
-                          _populatePrompt(
-                            _tr(
-                              'Key offenses and procedures in Muluki Apradh Samhita',
-                              'मुलुकी अपराध संहिताका मुख्य कसुर र कार्यविधिहरू',
-                            ),
-                          );
-                        },
-                      ),
                     ],
                   ),
                 ),
@@ -2456,30 +2421,6 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              Container(
-                width: 32,
-                height: 32,
-                decoration: const BoxDecoration(
-                  color: AppColors.primaryBlack,
-                  shape: BoxShape.circle,
-                ),
-                child: IconButton(
-                  key: const Key('workspace_sign_out_button'),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 32,
-                    height: 32,
-                  ),
-                  icon: const Icon(
-                    Icons.logout,
-                    size: 15,
-                    color: AppColors.surfacePure,
-                  ),
-                  onPressed: widget.onSignOut,
-                  tooltip: _tr('Sign Out', 'साइन आउट'),
-                ),
-              ),
             ],
           ),
         ),
@@ -2495,16 +2436,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           Container(
             width: 58,
             height: 58,
+            padding: const EdgeInsets.all(11),
             decoration: BoxDecoration(
-              gradient: AppColors.accentGradient,
-              borderRadius: BorderRadius.circular(19),
-              boxShadow: AppColors.accentShadow(alpha: 0.3),
-            ),
-            child: const Icon(
-              Icons.auto_awesome,
-              size: 26,
               color: AppColors.surfacePure,
+              borderRadius: BorderRadius.circular(19),
+              border: Border.all(color: AppColors.hairline),
+              boxShadow: AppColors.softShadow(alpha: 0.08, blur: 18, y: 6),
             ),
+            child: const WakilLogo(size: 36),
           ),
           const SizedBox(height: 20),
           Text(
@@ -2572,41 +2511,6 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                       color: AppColors.accentDeep,
                       letterSpacing: 0.44,
                     ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: AppColors.surfacePure.withValues(alpha: 0.86),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AppColors.hairline),
-              boxShadow: AppColors.softShadow(alpha: 0.05, blur: 18, y: 6),
-            ),
-            child: Column(
-              children: [
-                Text(
-                  _tr('Main Legal Workspace', 'मुख्य कानुनी कार्यक्षेत्र'),
-                  key: const Key('main_workspace_title'),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary,
-                    letterSpacing: -0.1,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${_tr('Role: Citizen / Legal Advocate', 'भूमिका: नागरिक / कानुनी अधिवक्ता')} (${widget.userIdentifier})',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.textSecondary,
                   ),
                 ),
               ],

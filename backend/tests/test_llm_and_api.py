@@ -24,14 +24,103 @@ from app.schemas import CategoryEnum, LLMOverride, WebSearchMode
 
 
 class _FakeOpenAICompletion:
-    def __init__(self, text: str, finish_reason: str = "stop") -> None:
+    def __init__(
+        self,
+        text: str,
+        finish_reason: str = "stop",
+        tool_calls: list[Any] | None = None,
+    ) -> None:
         self.choices = [
             types.SimpleNamespace(
-                message=types.SimpleNamespace(content=text),
+                message=types.SimpleNamespace(content=text, tool_calls=tool_calls),
                 finish_reason=finish_reason,
             )
         ]
         self.usage = types.SimpleNamespace(prompt_tokens=20, completion_tokens=10, total_tokens=30)
+
+
+def _fake_tool_call_specs(kwargs: dict[str, Any]) -> list[Any]:
+    """Return OpenAI-style tool_call objects for every declared tool on the first round."""
+    tools = kwargs.get("tools") or []
+    calls: list[Any] = []
+    for idx, spec in enumerate(tools):
+        name = str((spec.get("function") or {}).get("name") or "")
+        if not name:
+            continue
+        args = (
+            {"query": "house rent increase Section 391"}
+            if name == "search_nepal_law"
+            else {"query": "Nepal Section 391 rent amendment gazette"}
+        )
+        calls.append(
+            types.SimpleNamespace(
+                id=f"call_{idx}",
+                type="function",
+                function=types.SimpleNamespace(
+                    name=name,
+                    arguments=json.dumps(args),
+                ),
+            )
+        )
+    return calls
+
+
+def _needs_tool_round(kwargs: dict[str, Any]) -> bool:
+    if not kwargs.get("tools"):
+        return False
+    messages = kwargs.get("messages") or []
+    return not any(isinstance(m, dict) and m.get("role") == "tool" for m in messages)
+
+
+async def _fake_openai_tool_call_stream(calls: list[Any]) -> AsyncIterator[Any]:
+    for idx, call in enumerate(calls):
+        args = call.function.arguments
+        split = max(1, len(args) // 2)
+        yield types.SimpleNamespace(
+            choices=[
+                types.SimpleNamespace(
+                    delta=types.SimpleNamespace(
+                        content=None,
+                        tool_calls=[
+                            types.SimpleNamespace(
+                                index=idx,
+                                id=call.id,
+                                function=types.SimpleNamespace(
+                                    name=call.function.name,
+                                    arguments=args[:split],
+                                ),
+                            )
+                        ],
+                    ),
+                    finish_reason=None,
+                )
+            ]
+        )
+        yield types.SimpleNamespace(
+            choices=[
+                types.SimpleNamespace(
+                    delta=types.SimpleNamespace(
+                        content=None,
+                        tool_calls=[
+                            types.SimpleNamespace(
+                                index=idx,
+                                id=None,
+                                function=types.SimpleNamespace(name=None, arguments=args[split:]),
+                            )
+                        ],
+                    ),
+                    finish_reason=None,
+                )
+            ]
+        )
+    yield types.SimpleNamespace(
+        choices=[
+            types.SimpleNamespace(
+                delta=types.SimpleNamespace(content=None, tool_calls=None),
+                finish_reason="tool_calls",
+            )
+        ]
+    )
 
 
 async def _fake_openai_stream(chunks: list[str]) -> AsyncIterator[Any]:
@@ -60,6 +149,7 @@ def _install_fake_openai(
     *,
     reply_text: str = "Grounded legal answer [Muluki Civil Code 2074, Sec. 391].",
     stream_pieces: list[str] | None = None,
+    tool_calling: bool = True,
 ) -> None:
     pieces = stream_pieces or ["Grounded ", "legal ", "answer [Muluki Civil Code 2074, Sec. 391]."]
 
@@ -72,6 +162,11 @@ def _install_fake_openai(
 
         async def _create(self, **kwargs: Any) -> Any:
             recorded_calls.append({"init": self.init_kwargs, "create": kwargs})
+            if tool_calling and _needs_tool_round(kwargs):
+                calls = _fake_tool_call_specs(kwargs)
+                if kwargs.get("stream"):
+                    return _fake_openai_tool_call_stream(calls)
+                return _FakeOpenAICompletion("", finish_reason="tool_calls", tool_calls=calls)
             if kwargs.get("stream"):
                 return _fake_openai_stream(pieces)
             return _FakeOpenAICompletion(reply_text)
@@ -505,12 +600,16 @@ def test_chat_sse_and_openai_v1_endpoints_with_rag_and_web_injection(
         assert len(chat_json["citations"]) >= 1
         assert len(chat_json["web_results"]) == 1
         assert "Sec. 391" in chat_json["answer"]
-        # Verify RAG + Web context was actually injected into upstream LLM prompt
+        # The model itself requested the RAG + web tools; their results are fed back as tool messages.
+        tools_offered = openai_calls[0]["create"].get("tools") or []
+        assert {t["function"]["name"] for t in tools_offered} == {"search_nepal_law", "search_web"}
         last_messages = openai_calls[-1]["create"]["messages"]
-        user_prompt = last_messages[-1]["content"]
-        assert "RETRIEVED NEPAL STATUTORY" in user_prompt
-        assert "LIVE WEB SEARCH RESULTS" in user_prompt
-        assert "rajpatra.dop.gov.np" in user_prompt
+        tool_contents = "\n".join(
+            str(m.get("content", "")) for m in last_messages if m.get("role") == "tool"
+        )
+        assert "Nepal Sample Statutes" in tool_contents
+        assert "rajpatra.dop.gov.np" in tool_contents
+        assert any(m.get("role") == "assistant" and m.get("tool_calls") for m in last_messages)
 
         # 2. Native POST /api/v1/chat/stream (SSE meta + token + done)
         with client.stream(
@@ -532,10 +631,15 @@ def test_chat_sse_and_openai_v1_endpoints_with_rag_and_web_injection(
         assert "meta" in event_names
         assert "token" in event_names
         assert "done" in event_names
-        meta_data = json.loads(next(e["data"] for e in events if e.get("event") == "meta"))
-        assert len(meta_data["citations"]) >= 1
+        meta_events = [json.loads(e["data"]) for e in events if e.get("event") == "meta"]
+        assert len(meta_events) >= 2
+        assert len(meta_events[0]["citations"]) == 0
+        assert len(meta_events[-1]["citations"]) >= 1
+        assert meta_events[-1]["used_rag"] is True
         done_data = json.loads(next(e["data"] for e in events if e.get("event") == "done"))
         assert "Sec. 391" in done_data["answer"]
+        assert done_data["used_rag"] is True
+        assert len(done_data["citations"]) >= 1
 
         # 3. OpenAI-compatible GET /v1/models
         v1_models = client.get("/v1/models")

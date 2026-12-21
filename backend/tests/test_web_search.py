@@ -223,6 +223,137 @@ def test_web_search_error_resilience_when_all_providers_fail(
     assert "DDGS" in resp.error
 
 
+def test_searxng_primary_provider_json_and_html_fallback(
+    isolated_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    isolated_settings.searxng_base_url = "https://searx.example"
+    isolated_settings.tavily_api_key = "tvly-should-not-be-used"
+
+    class JsonResponse:
+        headers = {"content-type": "application/json; charset=utf-8"}
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "results": [
+                    {
+                        "title": "Nepal Law Commission - Civil Code",
+                        "url": "https://lawcommission.gov.np/civil-code-2074",
+                        "content": "Section 391 house rent increase provision.",
+                        "publishedDate": "2024-01-10",
+                    },
+                    {
+                        "title": "Random blog",
+                        "url": "https://example.com/blog",
+                        "content": "Unrelated commentary.",
+                    },
+                ]
+            }
+
+    class HtmlResponse:
+        headers = {"content-type": "text/html; charset=utf-8"}
+
+        def raise_for_status(self) -> None:
+            return None
+
+        text = (
+            "<html><body>"
+            "<article class='result'><h3><a href='https://lawcommission.gov.np/act'>"
+            "Muluki Civil Code 2074</a></h3>"
+            "<p class='content'>Section 391 rent increase after two years.</p></article>"
+            "<article class='result'><h3><a href='https://example.com/x'>Other</a></h3>"
+            "<p class='content'>Other snippet.</p></article>"
+            "</body></html>"
+        )
+
+    requested_urls: list[str] = []
+    mode = {"value": "json"}
+
+    class FakeAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def get(self, url: str, params: dict[str, Any] | None = None) -> Any:
+            requested_urls.append(url)
+            return JsonResponse() if mode["value"] == "json" else HtmlResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    service = LiveWebSearchService(settings=isolated_settings)
+
+    # JSON path: provider is searxng, official domain prioritized first.
+    json_resp = asyncio.run(
+        service.search("Section 391 house rent", max_results=2, nepal_legal_only=True)
+    )
+    assert json_resp.provider == "searxng"
+    # nepal_legal_only prioritizes official domains and drops unrelated ones when hits exist.
+    assert json_resp.total_results == 1
+    assert [r.domain for r in json_resp.results] == ["lawcommission.gov.np"]
+    assert json_resp.results[0].source == "searxng"
+    assert json_resp.results[0].published_date == "2024-01-10"
+    assert requested_urls[0] == "https://searx.example/search"
+
+    # Without the Nepal-only bias, all results are kept.
+    broad_resp = asyncio.run(
+        service.search("Section 391 house rent", max_results=5, nepal_legal_only=False)
+    )
+    assert {r.domain for r in broad_resp.results} == {
+        "lawcommission.gov.np",
+        "example.com",
+    }
+    assert broad_resp.results[0].domain == "lawcommission.gov.np"
+
+    # HTML fallback path when instance ignores format=json.
+    mode["value"] = "html"
+    html_resp = asyncio.run(
+        service.search("Section 391 house rent", max_results=5, nepal_legal_only=True)
+    )
+    assert html_resp.provider == "searxng"
+    assert html_resp.total_results == 1
+    assert html_resp.results[0].title == "Muluki Civil Code 2074"
+    assert html_resp.results[0].url == "https://lawcommission.gov.np/act"
+    assert "Section 391" in html_resp.results[0].snippet
+
+    # SearXNG failure falls through to DDGS fallback and records the error.
+    class BoomClient(FakeAsyncClient):
+        async def get(self, url: str, params: dict[str, Any] | None = None) -> Any:
+            raise httpx.ConnectError("searxng down")
+
+    monkeypatch.setattr(httpx, "AsyncClient", BoomClient)
+    isolated_settings.tavily_api_key = None
+
+    def _fake_ddgs_sync(
+        self: Any, query: str, max_results: int, domains: Any, nepal_legal_only: bool
+    ) -> list[Any]:
+        from app.schemas import WebSearchResult
+
+        return [
+            WebSearchResult(
+                title="DDGS hit",
+                url="https://lawcommission.gov.np/ddgs",
+                snippet="Fallback snippet",
+                source="ddgs",
+                domain="lawcommission.gov.np",
+            )
+        ]
+
+    monkeypatch.setattr(LiveWebSearchService, "_ddgs_text_sync", _fake_ddgs_sync)
+    fallback = asyncio.run(
+        service.search("Section 391 house rent", max_results=2, nepal_legal_only=False)
+    )
+    assert fallback.provider == "ddgs"
+    assert fallback.total_results == 1
+    assert fallback.results[0].url == "https://lawcommission.gov.np/ddgs"
+
+
 def test_fetch_url_text_strips_navigation_and_scripts(
     isolated_settings: Settings,
     monkeypatch: pytest.MonkeyPatch,
