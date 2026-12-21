@@ -131,51 +131,61 @@ class _CanvasHeaderBarState extends State<CanvasHeaderBar> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final isCompact = constraints.maxWidth < 640;
-          return Row(
-            children: [
-              _buildDocumentIcon(),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildTitleAndStatus(isCompact: isCompact),
-              ),
-              const SizedBox(width: 6),
-              _buildUndoRedoButtons(),
-              const SizedBox(width: 4),
-              _buildModeToggle(isCompact: isCompact),
-              const SizedBox(width: 4),
-              if (isCompact)
-                _buildOverflowMenu()
-              else ...[
-                _buildActionIconButton(
-                  buttonKey: const Key('canvas_header_export_button'),
-                  icon: Icons.file_download_outlined,
-                  tooltip: widget.isNepali ? 'निर्यात गर्नुहोस्' : 'Export',
-                  onPressed: widget.onExport,
+          final isVeryNarrow = constraints.maxWidth < 420;
+          return Padding(
+            padding: EdgeInsets.symmetric(horizontal: isCompact ? 0 : 0),
+            child: Row(
+              children: [
+                if (!isCompact) ...[
+                  _buildDocumentIcon(),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: _buildTitleAndStatus(isCompact: isCompact),
                 ),
-                _buildActionIconButton(
-                  buttonKey: const Key('canvas_header_share_button'),
-                  icon: Icons.share_outlined,
-                  tooltip: widget.isNepali ? 'साझा गर्नुहोस्' : 'Share',
-                  onPressed: widget.onShare,
+                const SizedBox(width: 4),
+                _buildUndoRedoButtons(isCompact: isCompact),
+                const SizedBox(width: 2),
+                _buildModeToggle(
+                  isCompact: isCompact,
+                  iconOnly: isVeryNarrow,
                 ),
+                if (isCompact)
+                  _buildOverflowMenu()
+                else ...[
+                  const SizedBox(width: 4),
+                  _buildActionIconButton(
+                    buttonKey: const Key('canvas_header_export_button'),
+                    icon: Icons.file_download_outlined,
+                    tooltip: widget.isNepali ? 'निर्यात गर्नुहोस्' : 'Export',
+                    onPressed: widget.onExport,
+                  ),
+                  _buildActionIconButton(
+                    buttonKey: const Key('canvas_header_share_button'),
+                    icon: Icons.share_outlined,
+                    tooltip: widget.isNepali ? 'साझा गर्नुहोस्' : 'Share',
+                    onPressed: widget.onShare,
+                  ),
+                  _buildActionIconButton(
+                    buttonKey: const Key('canvas_header_fullscreen_button'),
+                    icon: widget.isFullscreen
+                        ? Icons.fullscreen_exit_rounded
+                        : Icons.fullscreen_rounded,
+                    tooltip: widget.isFullscreen
+                        ? (widget.isNepali ? 'पूर्ण स्क्रिन बन्द' : 'Exit fullscreen')
+                        : (widget.isNepali ? 'पूर्ण स्क्रिन' : 'Fullscreen'),
+                    onPressed: widget.onToggleFullscreen,
+                  ),
+                ],
                 _buildActionIconButton(
-                  buttonKey: const Key('canvas_header_fullscreen_button'),
-                  icon: widget.isFullscreen
-                      ? Icons.fullscreen_exit_rounded
-                      : Icons.fullscreen_rounded,
-                  tooltip: widget.isFullscreen
-                      ? (widget.isNepali ? 'पूर्ण स्क्रिन बन्द' : 'Exit fullscreen')
-                      : (widget.isNepali ? 'पूर्ण स्क्रिन' : 'Fullscreen'),
-                  onPressed: widget.onToggleFullscreen,
+                  buttonKey: const Key('canvas_header_close_button'),
+                  icon: Icons.close_rounded,
+                  tooltip: widget.isNepali ? 'बन्द गर्नुहोस्' : 'Close',
+                  onPressed: widget.onClose,
+                  isCompact: isCompact,
                 ),
               ],
-              _buildActionIconButton(
-                buttonKey: const Key('canvas_header_close_button'),
-                icon: Icons.close_rounded,
-                tooltip: widget.isNepali ? 'बन्द गर्नुहोस्' : 'Close',
-                onPressed: widget.onClose,
-              ),
-            ],
+            ),
           );
         },
       ),
@@ -330,7 +340,7 @@ class _CanvasHeaderBarState extends State<CanvasHeaderBar> {
     }
   }
 
-  Widget _buildUndoRedoButtons() {
+  Widget _buildUndoRedoButtons({required bool isCompact}) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -339,18 +349,23 @@ class _CanvasHeaderBarState extends State<CanvasHeaderBar> {
           icon: Icons.undo_rounded,
           tooltip: widget.isNepali ? 'पूर्ववत गर्नुहोस्' : 'Undo',
           onPressed: widget.canUndo ? widget.onUndo : null,
+          isCompact: isCompact,
         ),
         _buildActionIconButton(
           buttonKey: const Key('canvas_header_redo_button'),
           icon: Icons.redo_rounded,
           tooltip: widget.isNepali ? 'पुनः गर्नुहोस्' : 'Redo',
           onPressed: widget.canRedo ? widget.onRedo : null,
+          isCompact: isCompact,
         ),
       ],
     );
   }
 
-  Widget _buildModeToggle({required bool isCompact}) {
+  Widget _buildModeToggle({
+    required bool isCompact,
+    bool iconOnly = false,
+  }) {
     if (isCompact) {
       final isPreview = widget.viewMode.isPreview;
       return InkWell(
@@ -360,7 +375,10 @@ class _CanvasHeaderBarState extends State<CanvasHeaderBar> {
             : () => widget.onViewModeChanged!(widget.viewMode.toggled),
         borderRadius: BorderRadius.circular(999),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          padding: EdgeInsets.symmetric(
+            horizontal: iconOnly ? 7 : 8,
+            vertical: 5,
+          ),
           decoration: BoxDecoration(
             color: AppColors.surfaceLow,
             borderRadius: BorderRadius.circular(999),
@@ -374,17 +392,19 @@ class _CanvasHeaderBarState extends State<CanvasHeaderBar> {
                 size: 14,
                 color: AppColors.primaryBlack,
               ),
-              const SizedBox(width: 4),
-              Text(
-                isPreview
-                    ? (widget.isNepali ? 'सम्पादन' : 'Edit')
-                    : (widget.isNepali ? 'पूर्वावलोकन' : 'Preview'),
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.primaryBlack,
+              if (!iconOnly) ...[
+                const SizedBox(width: 4),
+                Text(
+                  isPreview
+                      ? (widget.isNepali ? 'सम्पादन' : 'Edit')
+                      : (widget.isNepali ? 'पूर्वावलोकन' : 'Preview'),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.primaryBlack,
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -494,7 +514,12 @@ class _CanvasHeaderBarState extends State<CanvasHeaderBar> {
             children: [
               const Icon(Icons.file_download_outlined, size: 16),
               const SizedBox(width: 8),
-              Text(widget.isNepali ? 'निर्यात गर्नुहोस्' : 'Export'),
+              Flexible(
+                child: Text(
+                  widget.isNepali ? 'निर्यात गर्नुहोस्' : 'Export',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
         ),
@@ -504,7 +529,12 @@ class _CanvasHeaderBarState extends State<CanvasHeaderBar> {
             children: [
               const Icon(Icons.share_outlined, size: 16),
               const SizedBox(width: 8),
-              Text(widget.isNepali ? 'साझा गर्नुहोस्' : 'Share'),
+              Flexible(
+                child: Text(
+                  widget.isNepali ? 'साझा गर्नुहोस्' : 'Share',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
         ),
@@ -519,10 +549,15 @@ class _CanvasHeaderBarState extends State<CanvasHeaderBar> {
                 size: 16,
               ),
               const SizedBox(width: 8),
-              Text(
-                widget.isFullscreen
-                    ? (widget.isNepali ? 'पूर्ण स्क्रिन बन्द' : 'Exit fullscreen')
-                    : (widget.isNepali ? 'पूर्ण स्क्रिन' : 'Fullscreen'),
+              Flexible(
+                child: Text(
+                  widget.isFullscreen
+                      ? (widget.isNepali
+                          ? 'पूर्ण स्क्रिन बन्द'
+                          : 'Exit fullscreen')
+                      : (widget.isNepali ? 'पूर्ण स्क्रिन' : 'Fullscreen'),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
           ),
@@ -536,6 +571,7 @@ class _CanvasHeaderBarState extends State<CanvasHeaderBar> {
     required IconData icon,
     required String tooltip,
     required VoidCallback? onPressed,
+    bool isCompact = false,
   }) {
     return IconButton(
       key: buttonKey,
@@ -543,7 +579,10 @@ class _CanvasHeaderBarState extends State<CanvasHeaderBar> {
       onPressed: onPressed,
       visualDensity: VisualDensity.compact,
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      constraints: BoxConstraints(
+        minWidth: isCompact ? 28 : 32,
+        minHeight: isCompact ? 28 : 32,
+      ),
       icon: Icon(
         icon,
         size: 18,

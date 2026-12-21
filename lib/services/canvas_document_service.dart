@@ -295,8 +295,8 @@ class CanvasHeaderBackendClient {
   CanvasHeaderBackendClient({
     required this.baseUrl,
     this.timeout = const Duration(seconds: 4),
-    String? bearerToken,
-  }) : _bearerToken = bearerToken;
+    this._bearerToken,
+  });
 
   final String baseUrl;
   final Duration timeout;
