@@ -128,6 +128,7 @@ def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterat
         "OPENAI_API_KEY",
         "OPENAI_BASE_URL",
         "TAVILY_API_KEY",
+        "SEARXNG_BASE_URL",
         "QDRANT_URL",
         "QDRANT_API_KEY",
         "QDRANT_PATH",
@@ -159,6 +160,7 @@ def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterat
         openai_api_key=None,
         openai_base_url=None,
         tavily_api_key=None,
+        searxng_base_url=None,
     )
     settings.ensure_data_dirs()
     yield settings

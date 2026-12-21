@@ -52,10 +52,9 @@ void main() {
       await tester.tap(find.byKey(const Key('otp_verify_button')));
       await tester.pumpAndSettle();
 
-      // 5. Lands on Main Legal Workspace with user email
+      // 5. Lands on the clean new-chat workspace
       expect(find.byKey(const Key('citizen_workspace_screen')), findsOneWidget);
-      expect(find.textContaining('bhugol.gautam1@gmail.com'), findsOneWidget);
-      expect(find.text('Main Legal Workspace'), findsOneWidget);
+      expect(find.text('Namaste, User'), findsOneWidget);
     });
 
     testWidgets('Dynamic Password Recovery Journey for bhugol.gautam1@gmail.com', (WidgetTester tester) async {

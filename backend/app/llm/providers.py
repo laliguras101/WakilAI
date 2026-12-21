@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Mapping, Optional, Sequence, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Optional, Sequence, Union
 
 import httpx
 from google import genai
@@ -16,7 +18,10 @@ from openai import AsyncOpenAI
 
 from app.config import Settings, get_settings
 from app.llm.prompts import DEFAULT_LEGAL_TEMPERATURE
+from app.llm.tools import ToolCall
 from app.schemas import LLMOverride, ModelInfo
+
+ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 _KILO_CATALOG_TTL_SECONDS = 300.0
 _SECRET_PATTERNS = (
@@ -148,6 +153,8 @@ class LLMStreamChunk:
     model: str
     finish_reason: Optional[str] = None
     usage: Optional[dict[str, int]] = None
+    # Set on agentic streams after a tool round completes: {"type": "tool_result", "name": ...}
+    tool_event: Optional[dict[str, Any]] = None
 
 
 def sanitize_error_message(
@@ -323,6 +330,215 @@ def _split_gemini_messages(
         )
     system_instruction = "\n\n".join(system_parts) if system_parts else None
     return system_instruction, contents
+
+
+@dataclass
+class _AgentRoundResult:
+    """Result of a single non-streaming agentic LLM round (may request tool calls)."""
+
+    content: str
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    finish_reason: str = "stop"
+    usage: dict[str, int] = field(default_factory=dict)
+
+
+def _safe_json_loads(raw: Any) -> Any:
+    if isinstance(raw, (dict, list)):
+        return raw
+    if raw is None:
+        return {}
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            return json.loads(text)
+        except Exception:
+            return {}
+    return {}
+
+
+def _tool_arguments_dict(raw: Any) -> dict[str, Any]:
+    parsed = _safe_json_loads(raw)
+    if isinstance(parsed, dict):
+        return parsed
+    return {"value": parsed} if parsed not in (None, "") else {}
+
+
+def _sum_usage(total: Mapping[str, int], delta: Mapping[str, int]) -> dict[str, int]:
+    keys = ("prompt_tokens", "completion_tokens", "total_tokens")
+    merged = dict(total or {})
+    for key in keys:
+        added = int((delta or {}).get(key, 0) or 0)
+        if added:
+            merged[key] = int(merged.get(key, 0) or 0) + added
+    return merged
+
+
+def _openai_tool_calls_from_message(msg_obj: Any) -> list[ToolCall]:
+    """Extract canonical `ToolCall`s from an OpenAI-compatible response message."""
+    calls: list[ToolCall] = []
+    for raw in getattr(msg_obj, "tool_calls", None) or []:
+        fn = getattr(raw, "function", None)
+        name = str(getattr(fn, "name", "") or "").strip()
+        if not name and isinstance(raw, Mapping):
+            fn_map = raw.get("function") or {}
+            name = str(fn_map.get("name") or "").strip()
+            args = _tool_arguments_dict(fn_map.get("arguments"))
+            call_id = str(raw.get("id") or "")
+        else:
+            args = _tool_arguments_dict(getattr(fn, "arguments", None))
+            call_id = str(getattr(raw, "id", "") or "")
+        if not name:
+            continue
+        calls.append(ToolCall(id=call_id or f"call_{uuid.uuid4().hex[:12]}", name=name, arguments=args))
+    return calls
+
+
+def _gemini_function_calls_from(obj: Any) -> list[Any]:
+    """Extract raw Gemini function call objects from a response or stream chunk."""
+    calls: list[Any] = []
+    try:
+        direct = getattr(obj, "function_calls", None)
+        if direct:
+            calls.extend(list(direct))
+    except Exception:
+        pass
+    if calls:
+        return calls
+    for cand in getattr(obj, "candidates", None) or []:
+        content = getattr(cand, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            fc = getattr(part, "function_call", None)
+            if fc is not None and getattr(fc, "name", None):
+                calls.append(fc)
+    return calls
+
+
+def _gemini_tool_calls_from(response: Any) -> list[ToolCall]:
+    calls: list[ToolCall] = []
+    for fc in _gemini_function_calls_from(response):
+        name = str(getattr(fc, "name", "") or "").strip()
+        if not name:
+            continue
+        raw_args = getattr(fc, "args", None)
+        args = dict(raw_args) if isinstance(raw_args, Mapping) else _tool_arguments_dict(raw_args)
+        call_id = str(getattr(fc, "id", "") or "")
+        calls.append(ToolCall(id=call_id or f"call_{uuid.uuid4().hex[:12]}", name=name, arguments=args))
+    return calls
+
+
+def _build_gemini_agent_contents(
+    messages: Sequence[Mapping[str, Any]],
+) -> tuple[Optional[str], list[types.Content]]:
+    """Convert canonical OpenAI-style agent messages (incl. tool calls/results) to Gemini contents."""
+    system_parts: list[str] = []
+    contents: list[types.Content] = []
+    pending_tool_parts: list[types.Part] = []
+
+    def flush_tool_parts() -> None:
+        if pending_tool_parts:
+            contents.append(types.Content(role="user", parts=list(pending_tool_parts)))
+            pending_tool_parts.clear()
+
+    for msg in messages:
+        role = str(msg.get("role", "user")).strip().lower()
+        if role == "system":
+            flush_tool_parts()
+            text = str(msg.get("content") or "").strip()
+            if text:
+                system_parts.append(text)
+            continue
+        if role == "tool":
+            result_obj = _safe_json_loads(msg.get("content"))
+            if not isinstance(result_obj, dict):
+                result_obj = {"result": result_obj}
+            pending_tool_parts.append(
+                types.Part.from_function_response(
+                    name=str(msg.get("name") or ""),
+                    response=result_obj,
+                )
+            )
+            continue
+
+        flush_tool_parts()
+        if role == "assistant":
+            parts: list[types.Part] = []
+            content_text = msg.get("content")
+            if isinstance(content_text, str) and content_text.strip():
+                parts.append(types.Part.from_text(text=content_text))
+            for tc in msg.get("tool_calls") or []:
+                if not isinstance(tc, Mapping):
+                    continue
+                fn = tc.get("function") or {}
+                args = _tool_arguments_dict(fn.get("arguments") if isinstance(fn, Mapping) else None)
+                parts.append(
+                    types.Part.from_function_call(
+                        name=str(fn.get("name") or "") if isinstance(fn, Mapping) else "",
+                        args=args,
+                    )
+                )
+            if not parts:
+                parts.append(types.Part.from_text(text=" "))
+            contents.append(types.Content(role="model", parts=parts))
+        else:
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=str(msg.get("content") or " "))],
+                )
+            )
+
+    flush_tool_parts()
+    if not contents:
+        contents.append(
+            types.Content(role="user", parts=[types.Part.from_text(text=" ")])
+        )
+    system_instruction = "\n\n".join(system_parts) if system_parts else None
+    return system_instruction, contents
+
+
+def _gemini_tools_from_openai_specs(
+    tools: Optional[Sequence[Mapping[str, Any]]],
+) -> Optional[list[types.Tool]]:
+    """Build `types.Tool` entries from OpenAI-style function specs."""
+    declarations: list[types.FunctionDeclaration] = []
+    for spec in tools or []:
+        if not isinstance(spec, Mapping):
+            continue
+        fn = spec.get("function")
+        if not isinstance(fn, Mapping):
+            continue
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        params = fn.get("parameters")
+        if not isinstance(params, Mapping):
+            params = {"type": "object", "properties": {}}
+        declarations.append(
+            types.FunctionDeclaration(
+                name=name,
+                description=str(fn.get("description") or ""),
+                parameters_json_schema=dict(params),
+            )
+        )
+    if not declarations:
+        return None
+    return [types.Tool(function_declarations=declarations)]
+
+
+async def _safe_execute_tool(
+    executor: ToolExecutor,
+    call: ToolCall,
+) -> dict[str, Any]:
+    """Run a tool call, turning unexpected errors into a JSON tool result for the model."""
+    try:
+        result = await executor(call.name, call.arguments)
+        if isinstance(result, Mapping):
+            return dict(result)
+        return {"result": result}
+    except Exception as exc:  # pragma: no cover - defensive
+        return {"error": f"Tool {call.name} failed: {type(exc).__name__}"}
 
 
 class LLMRouter:
@@ -830,6 +1046,527 @@ class LLMRouter:
             safe_msg = sanitize_error_message(exc, secrets)
             raise LLMProviderError(f"gemini streaming failed: {safe_msg}") from exc
 
+    # ------------------------------------------------------------------
+    # Agentic tool-calling loops (model decides when to call RAG / web)
+    # ------------------------------------------------------------------
+
+    async def complete_with_tools(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tool_executor: ToolExecutor,
+        tools: Optional[Sequence[Mapping[str, Any]]] = None,
+        llm: Optional[LLMOverride] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        stop: Optional[Union[str, list[str]]] = None,
+        max_tool_rounds: int = 4,
+    ) -> LLMCompletionResult:
+        """Run a completion where the model may call tools (executed via `tool_executor`) until it answers."""
+        routes = self._candidate_routes(llm, temperature=temperature, max_tokens=max_tokens)
+        secrets = self._collect_secrets(llm)
+        working_messages = [dict(m) for m in messages]
+        tool_specs = [dict(t) for t in tools] if tools else None
+
+        last_error: Optional[Exception] = None
+        for idx, route in enumerate(routes):
+            try:
+                return await self._run_complete_agent_route(
+                    route,
+                    working_messages,
+                    tool_executor=tool_executor,
+                    tools=tool_specs,
+                    secrets=secrets,
+                    top_p=top_p,
+                    stop=stop,
+                    max_tool_rounds=max_tool_rounds,
+                )
+            except (LLMConfigurationError, LLMProviderError) as exc:
+                last_error = exc
+                if idx == len(routes) - 1:
+                    raise
+        assert last_error is not None
+        raise last_error
+
+    async def _run_complete_agent_route(
+        self,
+        route: ResolvedLLMRoute,
+        messages: list[dict[str, Any]],
+        *,
+        tool_executor: ToolExecutor,
+        tools: Optional[list[dict[str, Any]]],
+        secrets: Sequence[Optional[str]],
+        top_p: Optional[float],
+        stop: Optional[Union[str, list[str]]],
+        max_tool_rounds: int,
+    ) -> LLMCompletionResult:
+        working = [dict(m) for m in messages]
+        total_usage: dict[str, int] = {}
+        last_content = ""
+        last_finish = "stop"
+
+        total_rounds = max(1, max_tool_rounds + 1)
+        for round_idx in range(total_rounds):
+            allow_tools = bool(tools) and round_idx < max_tool_rounds
+            result = await self._complete_route_agent_round(
+                route,
+                working,
+                tools=tools if allow_tools else None,
+                secrets=secrets,
+                top_p=top_p,
+                stop=stop,
+            )
+            total_usage = _sum_usage(total_usage, result.usage)
+            last_content = result.content
+            last_finish = result.finish_reason
+
+            if not result.tool_calls or not allow_tools:
+                return LLMCompletionResult(
+                    content=last_content,
+                    provider=route.provider,
+                    model=route.model,
+                    usage=total_usage,
+                    finish_reason=last_finish if last_finish != "tool_calls" else "stop",
+                )
+
+            working.append(
+                {
+                    "role": "assistant",
+                    "content": result.content or "",
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                            },
+                        }
+                        for call in result.tool_calls
+                    ],
+                }
+            )
+            for call in result.tool_calls:
+                tool_result = await _safe_execute_tool(tool_executor, call)
+                working.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "name": call.name,
+                        "content": json.dumps(tool_result, ensure_ascii=False, default=str),
+                    }
+                )
+
+        return LLMCompletionResult(
+            content=last_content,
+            provider=route.provider,
+            model=route.model,
+            usage=total_usage,
+            finish_reason="stop",
+        )
+
+    async def _complete_route_agent_round(
+        self,
+        route: ResolvedLLMRoute,
+        messages: list[dict[str, Any]],
+        *,
+        tools: Optional[list[dict[str, Any]]],
+        secrets: Sequence[Optional[str]],
+        top_p: Optional[float],
+        stop: Optional[Union[str, list[str]]],
+    ) -> _AgentRoundResult:
+        api_key = self._validate_route_credentials(route)
+
+        if route.provider in ("kilo", "openai_compatible"):
+            client = self._get_openai_client(route.base_url, api_key)
+            kwargs: dict[str, Any] = {
+                "model": route.model,
+                "messages": messages,
+                "temperature": route.temperature,
+                "max_tokens": route.max_tokens,
+                "stream": False,
+            }
+            if top_p is not None:
+                kwargs["top_p"] = top_p
+            if stop is not None:
+                kwargs["stop"] = stop
+            if tools:
+                kwargs["tools"] = tools
+                kwargs["tool_choice"] = "auto"
+
+            try:
+                response = await client.chat.completions.create(**kwargs)
+            except Exception as exc:
+                safe_msg = sanitize_error_message(exc, secrets)
+                raise LLMProviderError(f"{route.provider} completion failed: {safe_msg}") from exc
+
+            choice = response.choices[0] if getattr(response, "choices", None) else None
+            content = ""
+            finish_reason = "stop"
+            tool_calls: list[ToolCall] = []
+            if choice is not None:
+                msg_obj = getattr(choice, "message", None)
+                content = str(getattr(msg_obj, "content", "") or "")
+                finish_reason = str(getattr(choice, "finish_reason", None) or "stop")
+                tool_calls = _openai_tool_calls_from_message(msg_obj)
+            usage_obj = getattr(response, "usage", None)
+            usage = {
+                "prompt_tokens": int(getattr(usage_obj, "prompt_tokens", 0) or 0),
+                "completion_tokens": int(getattr(usage_obj, "completion_tokens", 0) or 0),
+                "total_tokens": int(getattr(usage_obj, "total_tokens", 0) or 0),
+            }
+            return _AgentRoundResult(
+                content=content,
+                tool_calls=tool_calls,
+                finish_reason=finish_reason,
+                usage=usage,
+            )
+
+        # Gemini via google-genai SDK
+        system_instruction, contents = _build_gemini_agent_contents(messages)
+        config_kwargs: dict[str, Any] = {
+            "system_instruction": system_instruction,
+            "temperature": route.temperature,
+            "max_output_tokens": route.max_tokens,
+            "top_p": top_p,
+        }
+        stop_sequences = [stop] if isinstance(stop, str) else list(stop) if stop else None
+        if stop_sequences:
+            config_kwargs["stop_sequences"] = stop_sequences
+        gemini_tools = _gemini_tools_from_openai_specs(tools)
+        if gemini_tools:
+            config_kwargs["tools"] = gemini_tools
+        config = types.GenerateContentConfig(**config_kwargs)
+        try:
+            client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(
+                    api_version="v1beta",
+                    timeout=int(self.settings.llm_timeout * 1000),
+                    retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=2.0),
+                ),
+            )
+            response = await client.aio.models.generate_content(
+                model=route.model,
+                contents=contents,
+                config=config,
+            )
+        except Exception as exc:
+            safe_msg = sanitize_error_message(exc, secrets)
+            raise LLMProviderError(f"gemini completion failed: {safe_msg}") from exc
+
+        usage_meta = getattr(response, "usage_metadata", None)
+        usage = {
+            "prompt_tokens": int(getattr(usage_meta, "prompt_token_count", 0) or 0),
+            "completion_tokens": int(getattr(usage_meta, "candidates_token_count", 0) or 0),
+            "total_tokens": int(getattr(usage_meta, "total_token_count", 0) or 0),
+        }
+        tool_calls = _gemini_tool_calls_from(response)
+        return _AgentRoundResult(
+            content=_extract_gemini_text(response),
+            tool_calls=tool_calls,
+            finish_reason="tool_calls" if tool_calls else "stop",
+            usage=usage,
+        )
+
+    async def stream_with_tools(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tool_executor: ToolExecutor,
+        tools: Optional[Sequence[Mapping[str, Any]]] = None,
+        llm: Optional[LLMOverride] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        top_p: Optional[float] = None,
+        stop: Optional[Union[str, list[str]]] = None,
+        max_tool_rounds: int = 4,
+    ) -> AsyncIterator[LLMStreamChunk]:
+        """Stream a response while the model may call tools between rounds.
+
+        Tool calls are executed between streamed rounds; after each round with
+        tool calls a chunk with `tool_event={"type": "tool_result", ...}` is emitted.
+        """
+        routes = self._candidate_routes(llm, temperature=temperature, max_tokens=max_tokens)
+        secrets = self._collect_secrets(llm)
+        working_messages = [dict(m) for m in messages]
+        tool_specs = [dict(t) for t in tools] if tools else None
+
+        last_error: Optional[Exception] = None
+        for idx, route in enumerate(routes):
+            emitted_any = False
+            try:
+                async for chunk in self._run_stream_agent_route(
+                    route,
+                    working_messages,
+                    tool_executor=tool_executor,
+                    tools=tool_specs,
+                    secrets=secrets,
+                    top_p=top_p,
+                    stop=stop,
+                    max_tool_rounds=max_tool_rounds,
+                ):
+                    if chunk.delta:
+                        emitted_any = True
+                    yield chunk
+                return
+            except (LLMConfigurationError, LLMProviderError) as exc:
+                last_error = exc
+                if emitted_any or idx == len(routes) - 1:
+                    raise
+        assert last_error is not None
+        raise last_error
+
+    async def _run_stream_agent_route(
+        self,
+        route: ResolvedLLMRoute,
+        messages: list[dict[str, Any]],
+        *,
+        tool_executor: ToolExecutor,
+        tools: Optional[list[dict[str, Any]]],
+        secrets: Sequence[Optional[str]],
+        top_p: Optional[float],
+        stop: Optional[Union[str, list[str]]],
+        max_tool_rounds: int,
+    ) -> AsyncIterator[LLMStreamChunk]:
+        working = [dict(m) for m in messages]
+        total_usage: dict[str, int] = {}
+
+        total_rounds = max(1, max_tool_rounds + 1)
+        for round_idx in range(total_rounds):
+            allow_tools = bool(tools) and round_idx < max_tool_rounds
+            state: dict[str, Any] = {
+                "tool_calls": [],
+                "content_parts": [],
+                "finish_reason": "stop",
+                "usage": {},
+            }
+            async for chunk in self._stream_route_agent_round(
+                route,
+                working,
+                tools=tools if allow_tools else None,
+                secrets=secrets,
+                top_p=top_p,
+                stop=stop,
+                state=state,
+            ):
+                yield chunk
+
+            total_usage = _sum_usage(total_usage, state.get("usage") or {})
+            tool_calls: list[ToolCall] = state.get("tool_calls") or []
+            finish_reason = str(state.get("finish_reason") or "stop")
+
+            if tool_calls and allow_tools:
+                assistant_content = "".join(state.get("content_parts") or [])
+                working.append(
+                    {
+                        "role": "assistant",
+                        "content": assistant_content,
+                        "tool_calls": [
+                            {
+                                "id": call.id,
+                                "type": "function",
+                                "function": {
+                                    "name": call.name,
+                                    "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                                },
+                            }
+                            for call in tool_calls
+                        ],
+                    }
+                )
+                for call in tool_calls:
+                    tool_result = await _safe_execute_tool(tool_executor, call)
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call.id,
+                            "name": call.name,
+                            "content": json.dumps(tool_result, ensure_ascii=False, default=str),
+                        }
+                    )
+                    yield LLMStreamChunk(
+                        delta="",
+                        provider=route.provider,
+                        model=route.model,
+                        tool_event={"type": "tool_result", "name": call.name, "call_id": call.id},
+                    )
+                continue
+
+            yield LLMStreamChunk(
+                delta="",
+                provider=route.provider,
+                model=route.model,
+                finish_reason=finish_reason if finish_reason != "tool_calls" else "stop",
+                usage=total_usage or None,
+            )
+            return
+
+    async def _stream_route_agent_round(
+        self,
+        route: ResolvedLLMRoute,
+        messages: list[dict[str, Any]],
+        *,
+        tools: Optional[list[dict[str, Any]]],
+        secrets: Sequence[Optional[str]],
+        top_p: Optional[float],
+        stop: Optional[Union[str, list[str]]],
+        state: dict[str, Any],
+    ) -> AsyncIterator[LLMStreamChunk]:
+        api_key = self._validate_route_credentials(route)
+
+        if route.provider in ("kilo", "openai_compatible"):
+            client = self._get_openai_client(route.base_url, api_key)
+            kwargs: dict[str, Any] = {
+                "model": route.model,
+                "messages": messages,
+                "temperature": route.temperature,
+                "max_tokens": route.max_tokens,
+                "stream": True,
+            }
+            if top_p is not None:
+                kwargs["top_p"] = top_p
+            if stop is not None:
+                kwargs["stop"] = stop
+            if tools:
+                kwargs["tools"] = tools
+                kwargs["tool_choice"] = "auto"
+
+            pending_calls: dict[int, dict[str, str]] = {}
+            try:
+                stream_obj = await client.chat.completions.create(**kwargs)
+                async for chunk in stream_obj:
+                    usage_obj = getattr(chunk, "usage", None)
+                    if usage_obj is not None:
+                        state["usage"] = {
+                            "prompt_tokens": int(getattr(usage_obj, "prompt_tokens", 0) or 0),
+                            "completion_tokens": int(getattr(usage_obj, "completion_tokens", 0) or 0),
+                            "total_tokens": int(getattr(usage_obj, "total_tokens", 0) or 0),
+                        }
+                    choices = getattr(chunk, "choices", None) or []
+                    if not choices:
+                        continue
+                    choice = choices[0]
+                    delta_obj = getattr(choice, "delta", None)
+                    delta_text = str(getattr(delta_obj, "content", "") or "")
+                    if delta_text:
+                        state["content_parts"].append(delta_text)
+                        yield LLMStreamChunk(
+                            delta=delta_text,
+                            provider=route.provider,
+                            model=route.model,
+                        )
+                    for tc in getattr(delta_obj, "tool_calls", None) or []:
+                        idx = int(getattr(tc, "index", 0) or 0)
+                        entry = pending_calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                        tc_id = getattr(tc, "id", None)
+                        if tc_id:
+                            entry["id"] = str(tc_id)
+                        fn = getattr(tc, "function", None)
+                        if fn is not None:
+                            name_piece = getattr(fn, "name", None)
+                            if name_piece:
+                                entry["name"] += str(name_piece)
+                            args_piece = getattr(fn, "arguments", None)
+                            if args_piece:
+                                entry["arguments"] += str(args_piece)
+                    finish_reason = getattr(choice, "finish_reason", None)
+                    if finish_reason:
+                        state["finish_reason"] = str(finish_reason)
+            except Exception as exc:
+                safe_msg = sanitize_error_message(exc, secrets)
+                raise LLMProviderError(f"{route.provider} streaming failed: {safe_msg}") from exc
+
+            if pending_calls:
+                calls: list[ToolCall] = []
+                for idx in sorted(pending_calls):
+                    entry = pending_calls[idx]
+                    name = entry["name"].strip()
+                    if not name:
+                        continue
+                    calls.append(
+                        ToolCall(
+                            id=entry["id"] or f"call_{uuid.uuid4().hex[:12]}",
+                            name=name,
+                            arguments=_tool_arguments_dict(entry["arguments"]),
+                        )
+                    )
+                state["tool_calls"] = calls
+            return
+
+        # Gemini streaming via google-genai SDK
+        system_instruction, contents = _build_gemini_agent_contents(messages)
+        config_kwargs: dict[str, Any] = {
+            "system_instruction": system_instruction,
+            "temperature": route.temperature,
+            "max_output_tokens": route.max_tokens,
+            "top_p": top_p,
+        }
+        stop_sequences = [stop] if isinstance(stop, str) else list(stop) if stop else None
+        if stop_sequences:
+            config_kwargs["stop_sequences"] = stop_sequences
+        gemini_tools = _gemini_tools_from_openai_specs(tools)
+        if gemini_tools:
+            config_kwargs["tools"] = gemini_tools
+        config = types.GenerateContentConfig(**config_kwargs)
+        accumulated_calls: list[ToolCall] = []
+        try:
+            client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(
+                    api_version="v1beta",
+                    timeout=int(self.settings.llm_timeout * 1000),
+                    retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=2.0),
+                ),
+            )
+            stream_call = client.aio.models.generate_content_stream(
+                model=route.model,
+                contents=contents,
+                config=config,
+            )
+            stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
+            async for chunk in stream_iter:
+                usage_meta = getattr(chunk, "usage_metadata", None)
+                if usage_meta is not None:
+                    state["usage"] = {
+                        "prompt_tokens": int(getattr(usage_meta, "prompt_token_count", 0) or 0),
+                        "completion_tokens": int(getattr(usage_meta, "candidates_token_count", 0) or 0),
+                        "total_tokens": int(getattr(usage_meta, "total_token_count", 0) or 0),
+                    }
+                delta_text = _extract_gemini_text(chunk)
+                if delta_text:
+                    state["content_parts"].append(delta_text)
+                    yield LLMStreamChunk(
+                        delta=delta_text,
+                        provider="gemini",
+                        model=route.model,
+                    )
+                for fc in _gemini_function_calls_from(chunk):
+                    name = str(getattr(fc, "name", "") or "").strip()
+                    if not name:
+                        continue
+                    raw_args = getattr(fc, "args", None)
+                    args = dict(raw_args) if isinstance(raw_args, Mapping) else _tool_arguments_dict(raw_args)
+                    call_id = str(getattr(fc, "id", "") or "")
+                    existing = next(
+                        (c for c in accumulated_calls if c.id == call_id and call_id),
+                        None,
+                    )
+                    if existing is not None:
+                        existing.arguments.update(args)
+                    else:
+                        accumulated_calls.append(
+                            ToolCall(id=call_id or f"call_{uuid.uuid4().hex[:12]}", name=name, arguments=args)
+                        )
+        except Exception as exc:
+            safe_msg = sanitize_error_message(exc, secrets)
+            raise LLMProviderError(f"gemini streaming failed: {safe_msg}") from exc
+
+        if accumulated_calls:
+            state["tool_calls"] = accumulated_calls
+            state["finish_reason"] = "tool_calls"
+
     async def _list_openai_compatible_models(self) -> list[ModelInfo]:
         """Discover models from configured `OPENAI_BASE_URL` if set, with fallback to default."""
         openai_ready = bool(self.settings.openai_api_key or self.settings.openai_base_url)
@@ -962,19 +1699,29 @@ class LLMRouter:
 
 
 def _extract_gemini_text(response: Any) -> str:
-    """Safely extract text from a `google-genai` response or chunk."""
-    try:
-        text = getattr(response, "text", None)
-        if isinstance(text, str):
-            return text
-    except Exception:
-        pass
+    """Safely extract text from a `google-genai` response or chunk.
+
+    Reads candidate parts directly instead of `response.text`, which logs
+    warnings when a response also contains function-call parts.
+    """
     candidates = getattr(response, "candidates", None) or []
     parts_out: list[str] = []
     for cand in candidates:
         content = getattr(cand, "content", None)
         for part in getattr(content, "parts", None) or []:
+            if getattr(part, "thought", False):
+                continue
             part_text = getattr(part, "text", None)
             if isinstance(part_text, str):
                 parts_out.append(part_text)
-    return "".join(parts_out)
+    if parts_out:
+        return "".join(parts_out)
+    if not candidates:
+        # Simple/fake responses that expose `.text` directly.
+        try:
+            text = getattr(response, "text", None)
+            if isinstance(text, str):
+                return text
+        except Exception:
+            pass
+    return ""
