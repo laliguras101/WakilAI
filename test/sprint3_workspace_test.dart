@@ -1478,8 +1478,10 @@ void main() {
         expect(find.text('Namaste, User'), findsOneWidget);
         expect(find.text('नमस्ते, प्रयोगकर्ता'), findsNothing);
 
-        // User 2 signs out, User 1 signs back in -> User 1's NP preference restores!
-        await tester.tap(find.byKey(const Key('workspace_sign_out_button')));
+        // User 2 signs out from the side panel, User 1 signs back in -> User 1's NP preference restores!
+        await tester.tap(find.byKey(const Key('workspace_menu_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sign Out'));
         await tester.pumpAndSettle();
 
         await signInAs('user1@wakil.np');

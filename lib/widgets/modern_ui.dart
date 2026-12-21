@@ -108,8 +108,8 @@ class FadeSlideIn extends StatefulWidget {
     super.key,
     required this.child,
     this.delay = Duration.zero,
-    this.duration = const Duration(milliseconds: 560),
-    this.beginOffset = const Offset(0, 0.08),
+    this.duration = const Duration(milliseconds: 460),
+    this.beginOffset = const Offset(0, 0.06),
   });
 
   @override
@@ -122,10 +122,14 @@ class _FadeSlideInState extends State<FadeSlideIn>
     vsync: this,
     duration: widget.duration,
   );
-  late final Animation<double> _curve = CurvedAnimation(
+  late final CurvedAnimation _curve = CurvedAnimation(
     parent: _controller,
     curve: Curves.easeOutCubic,
   );
+  late final Animation<Offset> _slide = Tween<Offset>(
+    begin: widget.beginOffset,
+    end: Offset.zero,
+  ).animate(_curve);
   bool _disposed = false;
 
   @override
@@ -145,27 +149,19 @@ class _FadeSlideInState extends State<FadeSlideIn>
   @override
   void dispose() {
     _disposed = true;
+    _curve.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _curve,
-      builder: (context, child) {
-        return Opacity(
-          opacity: _curve.value,
-          child: Transform.translate(
-            offset: Offset(
-              widget.beginOffset.dx * 28 * (1 - _curve.value),
-              widget.beginOffset.dy * 28 * (1 - _curve.value),
-            ),
-            child: child,
-          ),
-        );
-      },
-      child: widget.child,
+    return FadeTransition(
+      opacity: _curve,
+      child: SlideTransition(
+        position: _slide,
+        child: RepaintBoundary(child: widget.child),
+      ),
     );
   }
 }

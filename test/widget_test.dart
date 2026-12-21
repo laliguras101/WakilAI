@@ -201,7 +201,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('citizen_workspace_screen')), findsOneWidget);
-      expect(find.text('Main Legal Workspace'), findsOneWidget);
+      expect(find.text('Namaste, User'), findsOneWidget);
     });
   });
 }
