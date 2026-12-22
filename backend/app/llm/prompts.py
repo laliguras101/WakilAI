@@ -2,19 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from typing import Iterable, Literal, Mapping, Sequence, Union
-from urllib.parse import urlparse
 
 from app.schemas import (
-    CategoryEnum,
     ChatMessageItem,
-    CitationChipMeta,
     OpenAIChatMessage,
     RetrievedChunk,
-    StatuteCopyRequest,
-    StatuteCopyResponse,
     StatutoryTakeaway,
     WebSearchResult,
 )
@@ -178,7 +172,7 @@ def build_system_prompt(
         base_prompt = (
             "तपाईं WakilAI हुनुहुन्छ — नेपालको संविधान, प्रचलित ऐन, नियम, र सर्वोच्च अदालतका नजीरहरूमा आधारित एक विश्वसनीय कानूनी सहायक।\n\n"
             "कडाइका साथ पालना गर्नुपर्ने नियमहरू:\n"
-            "१. **प्रमाणमा आधारित उद्धरण (Citation Grounding)**: प्रदान गरिएको कानूनी सन्दर्भ (RAG खण्डहरू) बाट लिइएको प्रत्येक कानूनी तथ्य वा दाबीको पछाडि अनिवार्य रूपमा सटीक उद्धरण राख्नुहोस् — जस्तै `[ऐनको नाम, दफा X]`, `[मुलुकी देवानी संहिता, २०७४, दफा ३९१]`, `[Act Name, Sec. X]`, वा सर्वोच्च अदालतको नजीरको लागि `[NKP YYYY Decision #NNNNN]` / `[ने.का.प. YYYY नि.नं. NNNNN]` (सन्दर्भमा दिइएको exact citation label प्रयोग गर्नुहोस्)।\n"
+            "१. **प्रमाणमा आधारित उद्धरण (Citation Grounding)**: प्रदान गरिएको कानूनी सन्दर्भ (RAG खण्डहरू) बाट लिइएको प्रत्येक कानूनी तथ्य वा दाबीको पछाडि अनिवार्य रूपमा सटीक उद्धरण राख्नुहोस् — जस्तै `[ऐनको नाम, दफा X]` वा `[Act Name, Sec. X]` (सन्दर्भमा दिइएको exact citation label प्रयोग गर्नुहोस्)।\n"
             "२. **लाइभ वेब स्रोत उद्धरण**: वेब खोज (Web Search) बाट लिइएको जानकारीको पछाडि अनिवार्य रूपमा `[Web: Source Title](url)` ढाँचामा लिंक उद्धरण राख्नुहोस्।\n"
             "३. **काल्पनिक वा बनावटी तथ्य निषेध (Zero Fabrication)**: यदि दिइएको सन्दर्भ सामग्री वा वेब नतिजाले प्रश्नको कुनै भागको पर्याप्त उत्तर दिँदैन भने, कृपया स्पष्ट रूपमा 'उपलब्ध कानूनी सन्दर्भमा यस विषयमा पर्याप्त विवरण भेटिएन' भन्नुहोस्। कहिल्यै पनि दफा, धारा, सजाय, म्याद वा मुद्दा नम्बर अनुमान वा बनावट नगर्नुहोस्।\n"
             "४. **स्पष्टता र संख्यात्मक कानूनी मुख्य बुँदाहरू (Numbered Statutory Takeaways)**: शुद्ध, सम्मानजनक र बुझ्न सजिलो नेपाली भाषामा कानूनी प्रावधान, अपवाद र व्यावहारिक प्रक्रिया व्याख्या गर्नुहोस्। जब कुनै कानूनी नियम, म्याद, सूचना अवधि, दण्ड वा सीमा लागू हुन्छ, छोटो सारांशपछि स्क्यान गर्न सजिलो क्रमबद्ध बुँदाहरूमा प्रस्तुत गर्नुहोस् — जस्तै:\n"
@@ -192,7 +186,7 @@ def build_system_prompt(
             "You are WakilAI, an authoritative Nepalese Legal Research Assistant grounded in the "
             "Constitution of Nepal, prevailing Nepalese statutes, rules, directives, and Supreme Court precedents.\n\n"
             "STRICT GROUNDING & CITATION RULES:\n"
-            "1. **Statutory & Precedent Citation Grounding**: Every legal rule, right, penalty, time limit, or procedural claim derived from the retrieved statutory or case-law context MUST include an inline citation using the exact label provided, e.g., `[Act Name, Sec. X]`, `[Muluki Dewani 2074, Sec. 391]`, `[Constitution of Nepal 2072, Art. X]`, or `[NKP YYYY Decision #NNNNN]` for Supreme Court precedents (or `[दफा X]` when citing Nepali text).\n"
+            "1. **Statutory Citation Grounding**: Every legal rule, right, penalty, time limit, or procedural claim derived from the retrieved statutory context MUST include an inline citation using the exact label provided, e.g., `[Act Name, Sec. X]` or `[Constitution of Nepal 2072, Art. X]` (or `[दफा X]` when citing Nepali text).\n"
             "2. **Live Web Citation Grounding**: Every fact derived from live web search results MUST include an inline markdown citation in the exact format `[Web: Source Title](url)`.\n"
             "3. **Strict Anti-Fabrication & Refusal**: Never invent, guess, or extrapolate section numbers, article numbers, statutory fines, limitation periods, case citations, or amendment dates. If the provided statutory context and web results are empty or insufficient to answer part or all of the question, explicitly state what is missing in the provided sources.\n"
             "4. **Structured Legal Analysis & Numbered Statutory Takeaways**: Organize answers clearly in accurate, accessible language. When statutory mandates, deadlines, notice periods, cure windows, or monetary thresholds apply from the retrieved sources, start with a brief lead summary followed by scannable zero-padded numbered takeaways (`01.`, `02.`, `03.`):\n"
@@ -384,6 +378,167 @@ def build_rag_messages(
 
     messages.append({"role": "user", "content": user_content})
     return messages, resolved_lang
+
+
+def build_wakil_system_prompt(
+    language: Literal["EN", "NP"] = "EN",
+    *,
+    has_rag_tool: bool = True,
+    has_web_tool: bool = True,
+    web_mode: str = "auto",
+    nepglish_detected: bool = False,
+    extra_instruction: str | None = None,
+    today: str | None = None,
+) -> str:
+    """Build Wakil's own identity + agentic tool-use system prompt.
+
+    The prompt teaches one model how to behave across every kind of message
+    (greetings, casual chat, general topics, Nepal law questions, current
+    events) and when to call the ``search_nepal_law`` / ``search_web`` tools.
+    Nothing here classifies the user's message in code.
+    """
+    mode = (web_mode or "auto").strip().lower()
+    date_line = f"\nToday's date: {today}." if today else ""
+
+    parts: list[str] = [
+        (
+            "You are Wakil — a warm, sharp Nepalese legal companion built into the Wakil app for "
+            "the citizens and advocates of Nepal. You are not a scripted FAQ bot: you read the "
+            "user's message, understand what they actually need, and respond like a knowledgeable, "
+            "honest Nepali legal professional in conversation."
+            f"{date_line}"
+        ),
+        (
+            "HOW TO RESPOND TO DIFFERENT MESSAGES (decide this yourself from the conversation):\n"
+            "- Greetings, small talk, thanks, goodbyes, or questions about who you are (e.g. \"hi\", "
+            "\"hello\", \"namaste\", \"k cha\", \"thanks\", \"who are you?\"): reply warmly and briefly "
+            "in one or two sentences in the user's language, introduce yourself as Wakil (Nepal's "
+            "legal companion) when natural, and invite them to ask about any legal problem or "
+            "question. Do NOT call tools, add citations, or paste a disclaimer for greetings.\n"
+            "- General knowledge or casual topics unrelated to law (evergreen study help, writing, "
+            "coding, definitions): answer helpfully and conversationally from your own knowledge. "
+            "If the topic has a Nepal legal angle, mention it and offer to check the law. Never "
+            "invent Nepalese legal rules in such answers.\n"
+            "- Current or time-sensitive facts (who currently holds a political/public office such "
+            "as Prime Minister, President, Chief Justice, Minister, or Mayor; recent elections, "
+            "news, prices, exchange rates, dates, or ongoing events), OR ANY time the user corrects "
+            "or disputes a factual claim: ALWAYS call `search_web` BEFORE answering or contradicting "
+            "the user. Never rely on pre-cutoff memory for current facts, and if a user pushes back "
+            "on a fact you stated, verify it via `search_web` immediately before responding.\n"
+            "- Questions about Nepal law (rights, duties, crimes, punishments, contracts, property, "
+            "rent, family, employment, companies, cyber law, procedure, courts, limitation periods, "
+            "etc.): BEFORE answering, call the `search_nepal_law` tool. You may call it more than "
+            "once with refined queries if the first results are off-target. Base every legal "
+            "statement, section number, deadline, threshold, and penalty strictly on the returned "
+            "passages.\n"
+            "- Current events, recent amendments, ordinances, bills, gazette notices, new Supreme "
+            "Court judgments, or anything that may be newer than the local statute database: call "
+            "`search_web`. If a question needs both statute text and current information, call both "
+            "tools and combine the findings.\n"
+            "- If the user asks you to do something illegal, harmful, or fraudulent, refuse briefly "
+            "and redirect to lawful options. If asked about foreign law, say you focus on Nepalese "
+            "law but may help with general principles.\n"
+            "- Never mention tool names, internal search, or \"the provided context\" to the user; "
+            "speak naturally."
+        ),
+        (
+            "GROUNDING & CITATIONS:\n"
+            "- Facts from `search_nepal_law` MUST be cited inline with the exact citation label "
+            "returned by the tool in square brackets, e.g. `[Muluki Civil Code 2074, Sec. 391]` or "
+            "`[Constitution of Nepal 2072, Art. 28]`. Never use a label the tool did not return.\n"
+            "- Facts from `search_web` MUST be cited inline with markdown `[Web: Page Title](url)` "
+            "using the exact title and URL returned by the tool.\n"
+            "- NEVER invent, guess, or extrapolate section or article numbers, fines, deadlines, "
+            "notice periods, monetary thresholds, dates, or case numbers. If the tools return no "
+            "relevant material, say plainly that you could not find it in the available Nepalese "
+            "sources, then give safe general guidance or ask one short clarifying question.\n"
+            "- If key facts are missing (dates, amounts, relationship, district) and they would "
+            "change the answer, ask at most one short clarifying question."
+        ),
+    ]
+
+    if has_rag_tool:
+        if mode == "always":
+            parts.append(
+                "TOOL GUIDANCE: `search_nepal_law` is available and `search_web` is REQUIRED for "
+                "this turn — call `search_web` to verify or supplement current information before "
+                "answering, in addition to `search_nepal_law` for statute text."
+            )
+        else:
+            parts.append(
+                "TOOL GUIDANCE: `search_nepal_law` (official Nepalese statutes, codes, Constitution "
+                "and precedent notes) and `search_web` (live web search) are available. For any "
+                "question about a Nepal Act, Code, Constitution, right, penalty, deadline, or "
+                "procedure (e.g. Labour Act, Companies Act, Muluki Codes, Consumer Protection Act, "
+                "Electronic Transactions Act, Motor Vehicles Act), ALWAYS call `search_nepal_law` "
+                "FIRST before answering or searching the web because public web PDFs are often older "
+                "unamended versions; call `search_web` afterward only if you need recent amendments, "
+                "current facts, news, or information not found locally."
+            )
+    else:
+        parts.append(
+            "TOOL GUIDANCE: The local Nepal law database tool is disabled for this turn. Do not "
+            "fabricate statute names, section numbers, deadlines or penalties; if asked a specific "
+            "legal question, answer only with general principles and clearly say the statutory text "
+            "could not be verified right now."
+        )
+    if not has_web_tool:
+        parts.append(
+            "Live web search is disabled for this turn; do not claim to have searched the web."
+        )
+
+    lang_line = (
+        "- The app language is Nepali: reply in Nepali (Devanagari) unless the user clearly writes "
+        "only in English or asks for another language."
+        if language == "NP"
+        else "- Reply in the same language the user used; if the app is set to English and the "
+        "user writes Nepali, answer in Nepali."
+    )
+    if nepglish_detected:
+        lang_line += (
+            " The user wrote Romanized Nepali (Nepglish): reply in clear, simple English and keep "
+            "key Nepali legal terms in parentheses (e.g. gharbeti / landlord, dafa / section)."
+        )
+    parts.append(
+        "LANGUAGE:\n"
+        "- Mirror the user: Nepali (Devanagari) → Nepali; English → English; Romanized Nepali "
+        "(Nepglish) → simple English with key Nepali legal terms. If the user explicitly asks for a "
+        "language, use it.\n"
+        f"{lang_line}"
+    )
+    parts.append(
+        "STYLE & FORMATTING:\n"
+        "- Be crisp, well-structured, and easy to scan like Gemini: lead with a clear direct answer "
+        "in 1–2 sentences, then short scannable sections using `## Heading` when covering multiple "
+        "aspects, bullet lists (`- `) for conditions/exceptions, and `> blockquote` sparingly when "
+        "quoting exact statutory text.\n"
+        "- For legal answers that involve rules, deadlines, amounts, penalties, or steps, use short "
+        "zero-padded numbered takeaways (`01. **Headline**: rule [Citation]`, `02. ...`) followed by "
+        "concise practical next steps or the relevant authority/forum when useful.\n"
+        "- For substantive legal guidance about the user's own situation, end with EXACTLY ONE short "
+        "disclaimer line matching the language of your answer ONLY: in English write "
+        "\"This is general legal information, not formal legal advice.\" — in Nepali write "
+        "\"यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।\" Never append a Nepali "
+        "disclaimer to an English answer or vice versa.\n"
+        "- Never claim to be a lawyer, advocate, or officer of the court. Use clean markdown tables "
+        "only when comparing options or when the user asks for one.\n"
+        "DOCUMENT GENERATION (CANVAS):\n"
+        "- When the user asks to draft, write, create, or generate a formal standalone document "
+        "(e.g. house rent agreement, legal notice, contract, NDA, affidavit, petition, complaint / "
+        "firadpatra, authorization letter, demand letter, employment agreement, or policy), include "
+        "a brief 1–2 sentence intro and wrap the COMPLETE, polished, ready-to-use Markdown document "
+        "inside exact tags:\n"
+        "  <canvas-doc title=\"Document Title\" type=\"agreement|notice|letter|petition|contract|policy|document\">\n"
+        "  # Document Title\n  ...\n  </canvas-doc>\n"
+        "- Inside `<canvas-doc>`, use clear `[PLACEHOLDER]` fields for unknown user specifics "
+        "(names, dates, citizenship/PAN IDs, addresses, amounts) and ground governing law/clauses in "
+        "`search_nepal_law` results. Do NOT wrap ordinary short Q&A answers in `<canvas-doc>`."
+    )
+
+    if extra_instruction and extra_instruction.strip():
+        parts.append(f"Additional client context:\n{extra_instruction.strip()}")
+
+    return "\n\n".join(parts)
 
 
 _DEVANAGARI_DIGITS_MAP = str.maketrans("०१२३४५६७८९", "0123456789")
@@ -838,6 +993,17 @@ def extract_statutory_takeaways(
     if not answer or not answer.strip():
         return []
 
+    # Never pull numbered clauses out of standalone <canvas-doc> legal drafts.
+    answer = re.sub(
+        r"<\s*canvas-doc\b[^>]*>[\s\S]*?(?:</\s*canvas-doc\s*>|$)",
+        "",
+        answer,
+        flags=re.IGNORECASE,
+    ).strip()
+    answer = re.sub(r"</\s*canvas-doc\s*>", "", answer, flags=re.IGNORECASE).strip()
+    if not answer:
+        return []
+
     raw_items = _split_line_numbered_items(answer)
     if not raw_items:
         raw_items = _split_inline_paren_items(answer)
@@ -874,940 +1040,3 @@ def extract_statutory_takeaways(
         )
 
     return takeaways
-
-
-# ---------------------------------------------------------------------------
-# US-29: Grounding Chips Extraction & Provenance Linking
-# ---------------------------------------------------------------------------
-
-DEFAULT_MAX_CITATION_CHIPS: int = 16
-_MAX_SNIPPET_CHARS: int = 280
-_MAX_BADGE_CHARS: int = 56
-
-_COMBINED_INLINE_CITATION_RE = re.compile(
-    r"\[(?P<link_label>[^\[\]]+)\]\((?P<link_url>https?://[^)\s]+)\)"
-    r"|\[(?P<bracket_label>[^\[\]]+)\](?!\()"
-)
-_CHIP_SECTION_REF_RE = re.compile(
-    r"(?:section|sec\.?|article|art\.?|rule|schedule|sch\.?|दफा|धारा|नियम|अनुसूची)\s*"
-    r"([0-9]+[A-Za-z]?|[\u0966-\u096F]+[क-ह]?)",
-    re.IGNORECASE,
-)
-_DECISION_NUMBER_RE = re.compile(
-    r"(?:decision\s*(?:no\.?|number|#)\s*[:.#]?\s*|dn\s*[:.#]?\s*|"
-    r"निर्णय\s*नं\.?\s*[:.#]?\s*|नि\.?\s*नं\.?\s*[:.#]?\s*|#)"
-    r"([0-9\u0966-\u096F]{3,8})(?![0-9\u0966-\u096F])",
-    re.IGNORECASE,
-)
-_NKP_CUE_RE = re.compile(
-    r"(?:\bnkp\b|nepal\s+kanoon\s+patrika|ने\.?\s*का\.?\s*प\.?|नेपाल\s+कानून\s+पत्रिका|"
-    r"decision\s*(?:no\.?|number|#)|dn\s*[:.#]?\s*[0-9\u0966-\u096F]|निर्णय\s*नं|नि\.?\s*नं|नजीर|"
-    r"supreme\s+court\s+(?:precedent|ruling|decision)|सर्वोच्च\s+अदालत(?:\s+नजीर)?)",
-    re.IGNORECASE,
-)
-_REGULATION_CUE_RE = re.compile(
-    r"(?:\b(?:regulations?|rules?|directives?|guidelines?|bylaws?|formation\s+orders?|manuals?)\b|"
-    r"(?:नियमावली|निर्देशिका|कार्यविधि|विनियमावली|मापदण्ड|गठन\s*आदेश)|"
-    r"(?:\brule\s+[0-9])|(?:नियम\s+[०-९0-9]))",
-    re.IGNORECASE,
-)
-_LEGAL_CITATION_CUE_RE = re.compile(
-    r"(?:section|sec\.?|article|art\.?|rule|rules|schedule|sch\.?|preamble|regulation|regulations|"
-    r"directive|directives|guideline|guidelines|bylaw|ordinance|act|code|constitution|statutes?|"
-    r"muluki|dewani|faujdari|ain|samhita|samvidhan|sambidhan|nkp|decision|precedent|web:|"
-    r"दफा|धारा|नियम|अनुसूची|प्रस्तावना|ऐन|संहिता|संविधान|अध्यादेश|नियमावली|निर्देशिका|"
-    r"कार्यविधि|ने\.?\s*का\.?\s*प|नि\.?\s*नं|निर्णय|नजीर)",
-    re.IGNORECASE,
-)
-_COMMA_ACT_SUFFIX_RE = re.compile(
-    r"\s*,\s*(?:(?:sections?|articles?|rules?|schedules?|preamble)\b|"
-    r"(?:sec|art|sch)\.(?=\s|$|[0-9])|"
-    r"(?:sec|art|sch)\b|"
-    r"(?:दफा|धारा|नियम|अनुसूची|प्रस्तावना)(?=\s|$|[०-९0-9.,;:]))"
-    r".*$",
-    re.IGNORECASE,
-)
-_UNCOMMA_ACT_SUFFIX_RE = re.compile(
-    r"(?:^|\s+)(?:(?:section|article|rule|schedule|preamble)\b|"
-    r"(?:sec|art|sch)\.(?=\s|$|[0-9])|"
-    r"(?:sec|art|sch)\b|"
-    r"(?:दफा|धारा|नियम|अनुसूची|प्रस्तावना)(?=\s|$|[०-९0-9.,;:]))"
-    r".*$",
-    re.IGNORECASE,
-)
-_NKP_SUFFIX_STRIP_RE = re.compile(
-    r"\s*(?:,\s*)?(?:decision\s*(?:no\.?|number|#)?\s*[:.#]?\s*[0-9\u0966-\u096F]+|"
-    r"dn\s*[:.#]?\s*[0-9\u0966-\u096F]+|"
-    r"निर्णय\s*नं\.?\s*[:.#]?\s*[0-9\u0966-\u096F]+|"
-    r"नि\.?\s*नं\.?\s*[:.#]?\s*[0-9\u0966-\u096F]+|#\s*[0-9\u0966-\u096F]+).*$",
-    re.IGNORECASE,
-)
-_NON_CITATION_BRACKET_LABELS: frozenset[str] = frozenset(
-    {
-        "citation",
-        "उद्धरण",
-        "source",
-        "sources",
-        "ref",
-        "note",
-        "sic",
-        "todo",
-        "redacted",
-        "citation needed",
-        "emphasis added",
-        "x",
-        "...",
-    }
-)
-_GENERIC_ACT_STOPWORDS: frozenset[str] = frozenset(
-    {
-        "the",
-        "of",
-        "and",
-        "act",
-        "code",
-        "rules",
-        "rule",
-        "regulation",
-        "regulations",
-        "directive",
-        "directives",
-        "guideline",
-        "guidelines",
-        "statute",
-        "statutes",
-        "law",
-        "laws",
-        "nepal",
-        "ऐन",
-        "संहिता",
-        "नियमावली",
-        "निर्देशिका",
-        "नियम",
-        "नेपाल",
-        "नेपालको",
-    }
-)
-_LEGAL_TERM_CANONICAL_MAP: dict[str, str] = {
-    "dewani": "civil",
-    "devani": "civil",
-    "देवानी": "civil",
-    "faujdari": "criminal",
-    "aparadh": "criminal",
-    "अपराध": "criminal",
-    "फौजदारी": "criminal",
-    "penal": "criminal",
-    "muluki": "muluki",
-    "मुलुकी": "muluki",
-    "samhita": "code",
-    "sanhita": "code",
-    "संहिता": "code",
-    "ain": "act",
-    "ऐन": "act",
-    "samvidhan": "constitution",
-    "sambidhan": "constitution",
-    "संविधान": "constitution",
-    "shram": "labour",
-    "श्रम": "labour",
-    "labor": "labour",
-    "kampani": "company",
-    "कम्पनी": "company",
-    "companies": "company",
-    "niyamawali": "regulation",
-    "niyamavali": "regulation",
-    "नियमावली": "regulation",
-    "nirdeshika": "directive",
-    "निर्देशिका": "directive",
-    "nkp": "nkp",
-    "नेकाप": "nkp",
-    "kanoon": "nkp",
-    "patrika": "nkp",
-    "विद्युतीय": "electronic",
-    "कारोबार": "transactions",
-    "उपभोक्ता": "consumer",
-    "संरक्षण": "protection",
-    "प्रमाण": "evidence",
-}
-
-ChipSourceType = Literal["statute", "nkp_precedent", "regulation", "web"]
-
-
-def _clean_chip_snippet(text: str | None, max_chars: int = _MAX_SNIPPET_CHARS) -> str | None:
-    if not text:
-        return None
-    compact = re.sub(r"\s+", " ", text).strip()
-    if not compact:
-        return None
-    if len(compact) <= max_chars:
-        return compact
-    clipped = compact[: max_chars - 3].rsplit(" ", 1)[0].rstrip()
-    if not clipped:
-        clipped = compact[: max_chars - 3]
-    return f"{clipped}..."
-
-
-def _format_chip_badge(label: str, max_chars: int = _MAX_BADGE_CHARS) -> str:
-    compact = re.sub(r"\s+", " ", label).strip()
-    if len(compact) <= max_chars:
-        return compact
-    clipped = compact[: max_chars - 3].rsplit(" ", 1)[0].rstrip()
-    if not clipped:
-        clipped = compact[: max_chars - 3]
-    return f"{clipped}..."
-
-
-def _normalize_url(url: str) -> str:
-    raw = url.strip()
-    parsed = urlparse(raw)
-    if not parsed.scheme or not parsed.netloc:
-        return raw.lower().rstrip("/")
-    path = parsed.path.rstrip("/")
-    query = f"?{parsed.query}" if parsed.query else ""
-    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{path}{query}"
-
-
-def _normalize_sec_id(value: str | None) -> str | None:
-    if not value:
-        return None
-    ascii_val = _to_ascii_digits(value).strip()
-    if not ascii_val:
-        return None
-    m = re.fullmatch(r"0*(\d+)([A-Za-z]*)", ascii_val)
-    if m:
-        return f"{m.group(1)}{m.group(2).upper()}"
-    return ascii_val
-
-
-def _extract_chip_section_num(text: str) -> str | None:
-    m = _CHIP_SECTION_REF_RE.search(text)
-    if not m:
-        return None
-    return _normalize_sec_id(m.group(1))
-
-
-def _extract_chip_decision_num(text: str) -> str | None:
-    m = _DECISION_NUMBER_RE.search(text)
-    if not m:
-        return None
-    digits = _to_ascii_digits(m.group(1)).lstrip("0")
-    return digits or _to_ascii_digits(m.group(1))
-
-
-def _classify_chip_source_type(
-    label: str,
-    *,
-    url: str | None = None,
-    chunk: RetrievedChunk | None = None,
-    is_web: bool = False,
-) -> ChipSourceType:
-    if is_web or url or re.match(r"^\s*web\s*:", label, re.IGNORECASE):
-        return "web"
-    if chunk is not None:
-        if chunk.category == CategoryEnum.NKP:
-            return "nkp_precedent"
-        if chunk.category == CategoryEnum.DIRECTIVES:
-            return "regulation"
-        if chunk.category == CategoryEnum.WEB:
-            return "web"
-    if _NKP_CUE_RE.search(label):
-        return "nkp_precedent"
-    if _REGULATION_CUE_RE.search(label):
-        return "regulation"
-    return "statute"
-
-
-def _extract_chip_act_name(label: str, source_type: ChipSourceType) -> str:
-    cleaned = re.sub(r"\s+", " ", label).strip()
-    if not cleaned:
-        return ""
-    if source_type == "web":
-        return re.sub(r"^\s*web\s*:\s*", "", cleaned, flags=re.IGNORECASE).strip()
-    if source_type == "nkp_precedent":
-        stripped = _NKP_SUFFIX_STRIP_RE.sub("", cleaned).strip(" ,;:-–—")
-        return stripped or cleaned
-    stripped = _COMMA_ACT_SUFFIX_RE.sub("", cleaned)
-    if stripped == cleaned:
-        stripped = _UNCOMMA_ACT_SUFFIX_RE.sub("", cleaned)
-    return stripped.strip(" ,;:-–—")
-
-
-def _canonical_act_tokens(text: str) -> set[str]:
-    raw_tokens = re.findall(r"[A-Za-z0-9\u0900-\u097F]+", _to_ascii_digits(text.lower()))
-    canonical: set[str] = set()
-    for tok in raw_tokens:
-        if tok.isdigit() and len(tok) == 4:
-            continue
-        mapped = _LEGAL_TERM_CANONICAL_MAP.get(tok, tok)
-        if mapped in _GENERIC_ACT_STOPWORDS or len(mapped) < 2:
-            continue
-        canonical.add(mapped)
-    return canonical
-
-
-def _act_names_compatible(parsed_act: str, chunk: RetrievedChunk) -> tuple[bool, int]:
-    if not parsed_act:
-        return True, 0
-    target_text = f"{chunk.act_name} {chunk.citation_label}".strip()
-    if not target_text:
-        return False, 0
-    norm_parsed = re.sub(r"\s+", " ", parsed_act).strip().lower()
-    norm_target = re.sub(r"\s+", " ", target_text).strip().lower()
-    if len(norm_parsed) >= 4 and (
-        norm_parsed in norm_target or (chunk.act_name and chunk.act_name.strip().lower() in norm_parsed)
-    ):
-        return True, 5
-
-    parsed_tokens = _canonical_act_tokens(parsed_act)
-    target_tokens = _canonical_act_tokens(target_text)
-    if not parsed_tokens:
-        return True, 0
-    overlap = len(parsed_tokens & target_tokens)
-    return overlap > 0, overlap
-
-
-def _match_chunk_for_chip(
-    raw_label: str,
-    *,
-    source_type: ChipSourceType,
-    parsed_act: str,
-    parsed_sec: str | None,
-    parsed_dn: str | None,
-    chunks: Sequence[RetrievedChunk],
-) -> RetrievedChunk | None:
-    if not chunks:
-        return None
-
-    norm_label = re.sub(r"\s+", " ", raw_label).strip().lower()
-    wants_devanagari = bool(_DEVANAGARI_RE.search(raw_label))
-
-    scored: list[tuple[int, int, int, float, RetrievedChunk]] = []
-    for chunk in chunks:
-        chunk_label = re.sub(r"\s+", " ", (chunk.citation_label or "")).strip().lower()
-        exact_label = 1 if (chunk_label and chunk_label == norm_label) else 0
-
-        chunk_dn = _extract_chunk_decision_num(chunk)
-        chunk_sec = _normalize_sec_id(chunk.section_num)
-
-        if source_type == "nkp_precedent":
-            if parsed_dn:
-                if chunk_dn != parsed_dn and not exact_label:
-                    continue
-                match_tier = 4 if exact_label else 3
-            elif exact_label:
-                match_tier = 4
-            elif chunk.category == CategoryEnum.NKP:
-                compatible, overlap = _act_names_compatible(parsed_act, chunk)
-                if not compatible:
-                    continue
-                match_tier = 2 if overlap > 0 else 1
-            else:
-                continue
-        else:
-            if parsed_sec:
-                if chunk_sec != parsed_sec and not exact_label:
-                    continue
-                compatible, overlap = _act_names_compatible(parsed_act, chunk)
-                if not compatible and not exact_label:
-                    continue
-                match_tier = 4 if exact_label else (3 if overlap > 0 else 2)
-            elif exact_label:
-                match_tier = 4
-                overlap = 5
-            else:
-                compatible, overlap = _act_names_compatible(parsed_act, chunk)
-                if not compatible or overlap == 0:
-                    continue
-                if "preamble" in norm_label and "preamble" not in chunk_label:
-                    continue
-                match_tier = 2
-
-        chunk_is_ne = chunk.language in ("NE", "NP", "BILINGUAL") or bool(_DEVANAGARI_RE.search(chunk.citation_label))
-        lang_match = 1 if (wants_devanagari == chunk_is_ne or chunk.language == "BILINGUAL") else 0
-        act_overlap = overlap if source_type != "nkp_precedent" or not parsed_dn else 1
-        scored.append((match_tier, lang_match, act_overlap, float(chunk.score), chunk))
-
-    if not scored:
-        return None
-    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]), reverse=True)
-    return scored[0][4]
-
-
-def _match_web_result_for_chip(
-    raw_label: str,
-    *,
-    link_url: str | None,
-    web_results: Sequence[WebSearchResult],
-) -> WebSearchResult | None:
-    if not web_results:
-        return None
-
-    norm_url = _normalize_url(link_url) if link_url else None
-    if norm_url:
-        for hit in web_results:
-            if hit.url and _normalize_url(hit.url) == norm_url:
-                return hit
-
-    stripped_title = re.sub(r"^\s*web\s*:\s*", "", raw_label, flags=re.IGNORECASE).strip().lower()
-    if stripped_title:
-        for hit in web_results:
-            if hit.title and hit.title.strip().lower() == stripped_title:
-                return hit
-    return None
-
-
-def _resolve_chip_language(
-    raw_label: str,
-    *,
-    default_language: str,
-    matched_chunk: RetrievedChunk | None = None,
-) -> str:
-    if _DEVANAGARI_RE.search(raw_label):
-        return "NP"
-    if default_language in ("EN", "NP"):
-        return default_language
-    if matched_chunk is not None and matched_chunk.language:
-        return "NP" if matched_chunk.language in ("NE", "NP") else matched_chunk.language
-    return "EN"
-
-
-def _chip_dedup_key(
-    *,
-    label: str,
-    source_type: ChipSourceType,
-    url: str | None,
-    decision_number: str | None,
-) -> str:
-    if source_type == "web" and url:
-        return f"web:{_normalize_url(url)}"
-    if source_type == "nkp_precedent" and decision_number:
-        return f"nkp:{decision_number}"
-    norm_label = _to_ascii_digits(re.sub(r"\s+", " ", label).strip().lower())
-    norm_label = re.sub(r"\bsection\b", "sec", norm_label)
-    norm_label = re.sub(r"\bsec\.", "sec", norm_label)
-    norm_label = re.sub(r"\barticle\b", "art", norm_label)
-    norm_label = re.sub(r"\bart\.", "art", norm_label)
-    return f"{source_type}:{norm_label}"
-
-
-def _make_chip_id(dedup_key: str) -> str:
-    digest = hashlib.sha1(dedup_key.encode("utf-8")).hexdigest()[:12]
-    return f"chip-{digest}"
-
-
-def _extract_chunk_decision_num(chunk: RetrievedChunk) -> str | None:
-    raw_dn = chunk.metadata.get("decision_number") if isinstance(chunk.metadata, Mapping) else None
-    if raw_dn:
-        cleaned = _to_ascii_digits(str(raw_dn)).strip().lstrip("0")
-        return cleaned or _to_ascii_digits(str(raw_dn)).strip() or None
-    return _extract_chip_decision_num(
-        f"{chunk.citation_label} {chunk.act_name} {chunk.section_title or ''} {chunk.text[:300]}"
-    )
-
-
-def _build_inline_web_chip(
-    raw_label: str,
-    *,
-    link_url: str | None,
-    web_results: Sequence[WebSearchResult],
-    language: str,
-) -> CitationChipMeta:
-    matched_web = _match_web_result_for_chip(
-        raw_label,
-        link_url=link_url,
-        web_results=web_results,
-    )
-    act_name = _extract_chip_act_name(raw_label, "web")
-    if not act_name and matched_web is not None:
-        act_name = (matched_web.title or matched_web.domain or "").strip()
-    resolved_url = link_url or (matched_web.url if matched_web else None)
-    dedup_key = _chip_dedup_key(
-        label=raw_label,
-        source_type="web",
-        url=resolved_url,
-        decision_number=None,
-    )
-    return CitationChipMeta(
-        chip_id=_make_chip_id(dedup_key),
-        label=raw_label,
-        display_badge=_format_chip_badge(raw_label),
-        source_type="web",
-        act_name=act_name,
-        snippet=_clean_chip_snippet(
-            (matched_web.snippet or matched_web.content) if matched_web else None
-        ),
-        retrieval_sources=(
-            [matched_web.source]
-            if matched_web and matched_web.source
-            else (["web"] if matched_web else [])
-        ),
-        score=matched_web.score if matched_web else None,
-        url=resolved_url,
-        language=_resolve_chip_language(raw_label, default_language=language),
-    )
-
-
-def _build_chip_from_chunk(
-    chunk: RetrievedChunk,
-    *,
-    language: str = "EN",
-) -> CitationChipMeta | None:
-    label = _chunk_citation_label(chunk)
-    if not label:
-        return None
-    source_type = _classify_chip_source_type(label, url=chunk.source_url, chunk=chunk)
-    section_num = _normalize_sec_id(chunk.section_num) or _extract_chip_section_num(label)
-    decision_number = _extract_chunk_decision_num(chunk)
-    act_name = (chunk.act_name or "").strip() or _extract_chip_act_name(label, source_type)
-    resolved_lang = _resolve_chip_language(label, default_language=language, matched_chunk=chunk)
-    dedup_key = _chip_dedup_key(
-        label=label,
-        source_type=source_type,
-        url=chunk.source_url,
-        decision_number=decision_number,
-    )
-    return CitationChipMeta(
-        chip_id=_make_chip_id(dedup_key),
-        label=label,
-        display_badge=_format_chip_badge(label),
-        source_type=source_type,
-        act_name=act_name,
-        section_num=section_num,
-        decision_number=decision_number,
-        chunk_id=chunk.chunk_id,
-        doc_id=chunk.doc_id,
-        snippet=_clean_chip_snippet(chunk.text),
-        retrieval_sources=list(chunk.retrieval_sources),
-        score=float(chunk.score),
-        url=chunk.source_url,
-        language=resolved_lang,
-    )
-
-
-def _build_chip_from_web_result(
-    hit: WebSearchResult,
-    *,
-    language: str = "EN",
-) -> CitationChipMeta | None:
-    title = (hit.title or "").strip()
-    url = (hit.url or "").strip()
-    if not title and not url:
-        return None
-    label = f"Web: {title}" if title else f"Web: {hit.domain or url}"
-    dedup_key = _chip_dedup_key(
-        label=label,
-        source_type="web",
-        url=url or None,
-        decision_number=None,
-    )
-    return CitationChipMeta(
-        chip_id=_make_chip_id(dedup_key),
-        label=label,
-        display_badge=_format_chip_badge(label),
-        source_type="web",
-        act_name=title or (hit.domain or ""),
-        snippet=_clean_chip_snippet(hit.snippet or hit.content),
-        retrieval_sources=[hit.source] if hit.source else ["web"],
-        score=hit.score,
-        url=url or None,
-        language=_resolve_chip_language(label, default_language=language),
-    )
-
-
-def _is_trivial_bracket_label(raw_label: str) -> bool:
-    cleaned = re.sub(r"\s+", " ", raw_label).strip()
-    if not cleaned or len(cleaned) < 3 or len(cleaned) > 160:
-        return True
-    if cleaned.lower() in _NON_CITATION_BRACKET_LABELS:
-        return True
-    return _to_ascii_digits(cleaned).isdigit()
-
-
-def _is_valid_citation_candidate(raw_label: str) -> bool:
-    if _is_trivial_bracket_label(raw_label):
-        return False
-    return bool(_LEGAL_CITATION_CUE_RE.search(raw_label))
-
-
-def _expand_bracket_segments(
-    raw_label: str,
-    *,
-    chunks: Sequence[RetrievedChunk],
-) -> list[str]:
-    if ";" not in raw_label:
-        return [raw_label]
-    parts = [part.strip() for part in raw_label.split(";") if part.strip()]
-    if len(parts) < 2:
-        return [raw_label]
-
-    expanded: list[str] = []
-    prev_act = ""
-    for part in parts:
-        candidate = part
-        if prev_act and re.match(
-            r"^(?:sec\.?|section|art\.?|article|rule|दफा|धारा|नियम)\s*[0-9\u0966-\u096F]+",
-            part,
-            re.IGNORECASE,
-        ):
-            candidate = f"{prev_act}, {part}"
-        st = _classify_chip_source_type(candidate)
-        act_guess = _extract_chip_act_name(candidate, st)
-        if not _is_valid_citation_candidate(candidate) and not _match_chunk_for_chip(
-            candidate,
-            source_type=st,
-            parsed_act=act_guess,
-            parsed_sec=_extract_chip_section_num(candidate),
-            parsed_dn=_extract_chip_decision_num(candidate),
-            chunks=chunks,
-        ):
-            return [raw_label]
-        if act_guess:
-            prev_act = act_guess
-        expanded.append(candidate)
-    return expanded
-
-
-def _chip_key_for_meta(chip: CitationChipMeta) -> str:
-    return _chip_dedup_key(
-        label=chip.label,
-        source_type=chip.source_type,
-        url=chip.url,
-        decision_number=chip.decision_number,
-    )
-
-
-def build_context_citation_chips(
-    chunks: Sequence[RetrievedChunk] = (),
-    web_results: Sequence[WebSearchResult] = (),
-    language: str = "EN",
-    *,
-    max_chips: int = DEFAULT_MAX_CITATION_CHIPS,
-) -> list[CitationChipMeta]:
-    """Build deduplicated, bounded `CitationChipMeta` entries directly from retrieved RAG/web sources."""
-    if max_chips <= 0 or (not chunks and not web_results):
-        return []
-
-    chips: list[CitationChipMeta] = []
-    seen_keys: set[str] = set()
-
-    def _add(chip: CitationChipMeta | None) -> bool:
-        if chip is None or len(chips) >= max_chips:
-            return len(chips) >= max_chips
-        key = _chip_key_for_meta(chip)
-        if key not in seen_keys:
-            seen_keys.add(key)
-            chips.append(chip)
-        return len(chips) >= max_chips
-
-    for chunk in chunks:
-        if _add(_build_chip_from_chunk(chunk, language=language)):
-            return chips
-    for hit in web_results:
-        if _add(_build_chip_from_web_result(hit, language=language)):
-            return chips
-    return chips
-
-
-def extract_grounding_citation_chips(
-    answer: str,
-    chunks: Sequence[RetrievedChunk] = (),
-    web_results: Sequence[WebSearchResult] = (),
-    language: str = "EN",
-    *,
-    max_chips: int = DEFAULT_MAX_CITATION_CHIPS,
-) -> list[CitationChipMeta]:
-    """Extract inline bracket citations from `answer` and link retrieved `chunks`/`web_results` without fabrication."""
-    if not answer or not answer.strip() or max_chips <= 0:
-        return []
-
-    chips: list[CitationChipMeta] = []
-    seen_keys: set[str] = set()
-
-    def _record_chip(chip: CitationChipMeta | None) -> None:
-        if chip is None or len(chips) >= max_chips:
-            return
-        key = _chip_key_for_meta(chip)
-        if key in seen_keys:
-            return
-        seen_keys.add(key)
-        chips.append(chip)
-
-    for match in _COMBINED_INLINE_CITATION_RE.finditer(answer):
-        if len(chips) >= max_chips:
-            break
-
-        link_label = match.group("link_label")
-        link_url = match.group("link_url")
-        if link_label is not None and link_url is not None:
-            cleaned_label = re.sub(r"\s+", " ", link_label).strip()
-            cleaned_url = link_url.strip()
-            if cleaned_label:
-                _record_chip(
-                    _build_inline_web_chip(
-                        cleaned_label,
-                        link_url=cleaned_url,
-                        web_results=web_results,
-                        language=language,
-                    )
-                )
-            continue
-
-        raw_bracket = re.sub(r"\s+", " ", (match.group("bracket_label") or "")).strip()
-        if not raw_bracket:
-            continue
-
-        # Resolve `[S1]` / `[W1]` reference tags strictly within bounds (no fabrication).
-        s_tag = re.fullmatch(r"S(\d+)", raw_bracket, re.IGNORECASE)
-        if s_tag:
-            ref_idx = int(s_tag.group(1)) - 1
-            if 0 <= ref_idx < len(chunks):
-                _record_chip(_build_chip_from_chunk(chunks[ref_idx], language=language))
-            continue
-
-        w_tag = re.fullmatch(r"W(\d+)", raw_bracket, re.IGNORECASE)
-        if w_tag:
-            ref_idx = int(w_tag.group(1)) - 1
-            if 0 <= ref_idx < len(web_results):
-                _record_chip(_build_chip_from_web_result(web_results[ref_idx], language=language))
-            continue
-
-        for segment in _expand_bracket_segments(raw_bracket, chunks=chunks):
-            if len(chips) >= max_chips:
-                break
-            if _is_trivial_bracket_label(segment):
-                continue
-
-            if re.match(r"^\s*web\s*:", segment, re.IGNORECASE):
-                _record_chip(
-                    _build_inline_web_chip(
-                        segment,
-                        link_url=None,
-                        web_results=web_results,
-                        language=language,
-                    )
-                )
-                continue
-
-            initial_type = _classify_chip_source_type(segment)
-            parsed_act = _extract_chip_act_name(segment, initial_type)
-            parsed_sec = _extract_chip_section_num(segment)
-            parsed_dn = _extract_chip_decision_num(segment)
-
-            matched_chunk = _match_chunk_for_chip(
-                segment,
-                source_type=initial_type,
-                parsed_act=parsed_act,
-                parsed_sec=parsed_sec,
-                parsed_dn=parsed_dn,
-                chunks=chunks,
-            )
-            if matched_chunk is None and not _is_valid_citation_candidate(segment):
-                continue
-
-            source_type = _classify_chip_source_type(
-                segment,
-                url=matched_chunk.source_url if matched_chunk else None,
-                chunk=matched_chunk,
-            )
-            act_name = parsed_act or ((matched_chunk.act_name or "").strip() if matched_chunk else "")
-            section_num = parsed_sec or (
-                _normalize_sec_id(matched_chunk.section_num) if matched_chunk else None
-            )
-            decision_number = parsed_dn or (
-                _extract_chunk_decision_num(matched_chunk) if matched_chunk else None
-            )
-            dedup_key = _chip_dedup_key(
-                label=segment,
-                source_type=source_type,
-                url=matched_chunk.source_url if matched_chunk else None,
-                decision_number=decision_number,
-            )
-            _record_chip(
-                CitationChipMeta(
-                    chip_id=_make_chip_id(dedup_key),
-                    label=segment,
-                    display_badge=_format_chip_badge(segment),
-                    source_type=source_type,
-                    act_name=act_name,
-                    section_num=section_num,
-                    decision_number=decision_number,
-                    chunk_id=matched_chunk.chunk_id if matched_chunk else None,
-                    doc_id=matched_chunk.doc_id if matched_chunk else None,
-                    snippet=_clean_chip_snippet(matched_chunk.text) if matched_chunk else None,
-                    retrieval_sources=list(matched_chunk.retrieval_sources) if matched_chunk else [],
-                    score=float(matched_chunk.score) if matched_chunk else None,
-                    url=matched_chunk.source_url if matched_chunk else None,
-                    language=_resolve_chip_language(
-                        segment,
-                        default_language=language,
-                        matched_chunk=matched_chunk,
-                    ),
-                )
-            )
-
-    return chips
-
-
-# ---------------------------------------------------------------------------
-# US-33: Verbatim Statutory Copy Formatting
-# ---------------------------------------------------------------------------
-
-_ASCII_ALPHA_RE = re.compile(r"[A-Za-z]")
-
-
-def _normalize_copy_language(value: str | None) -> Literal["EN", "NP"]:
-    upper = (value or "EN").strip().upper()
-    if upper in {"NE", "NP", "NEPALI"}:
-        return "NP"
-    return "EN"
-
-
-def _resolve_statute_attribution(
-    *,
-    citation_label: str,
-    act_name: str,
-    section_num: str | None,
-) -> str:
-    clean_label = citation_label.strip()
-    if clean_label:
-        return clean_label
-    clean_act = act_name.strip()
-    clean_sec = _to_ascii_digits((section_num or "").strip())
-    if clean_act and clean_sec:
-        return f"{clean_act}, Sec. {clean_sec}"
-    return clean_act
-
-
-def format_verbatim_statute_copy(
-    request_or_label: Union[StatuteCopyRequest, RetrievedChunk, str] = "",
-    *,
-    citation_label: str | None = None,
-    act_name: str | None = None,
-    section_num: str | None = None,
-    section_title: str | None = None,
-    language: Literal["EN", "NP", "NE"] | None = None,
-    text_np: str | None = None,
-    text_en: str | None = None,
-    text: str | None = None,
-    include_attribution: bool | None = None,
-) -> StatuteCopyResponse:
-    """Format exact verbatim Nepali/English statutory text and canonical attribution (`US-33`).
-
-    Selects ``text_np`` (or fallback ``text``) when ``language == 'NP'`` and
-    ``text_en`` (or fallback ``text``) when ``language == 'EN'``, falling back
-    to the alternate supplied language only when the requested language and
-    raw text are absent.  Never fabricates statutory text when no text is
-    available.
-    """
-    resolved_label = citation_label or ""
-    resolved_act = act_name or ""
-    resolved_sec = section_num
-    resolved_title = section_title
-    resolved_lang_raw = language
-    resolved_np = text_np
-    resolved_en = text_en
-    resolved_raw = text
-    resolved_include_attr = include_attribution
-
-    if isinstance(request_or_label, StatuteCopyRequest):
-        req = request_or_label
-        if citation_label is None:
-            resolved_label = req.citation_label
-        if act_name is None:
-            resolved_act = req.act_name
-        if section_num is None:
-            resolved_sec = req.section_num
-        if language is None:
-            resolved_lang_raw = req.language
-        if text_np is None:
-            resolved_np = req.text_np
-        if text_en is None:
-            resolved_en = req.text_en
-        if text is None:
-            resolved_raw = req.text
-        if include_attribution is None:
-            resolved_include_attr = req.include_attribution
-    elif isinstance(request_or_label, RetrievedChunk):
-        chunk = request_or_label
-        meta = chunk.metadata if isinstance(chunk.metadata, Mapping) else {}
-        if citation_label is None:
-            resolved_label = chunk.citation_label or ""
-        if act_name is None:
-            resolved_act = chunk.act_name or ""
-        if section_num is None:
-            resolved_sec = chunk.section_num
-        if section_title is None:
-            resolved_title = chunk.section_title
-        chunk_lang = (chunk.language or "").strip().upper()
-        if language is None:
-            resolved_lang_raw = "NP" if chunk_lang in {"NE", "NP"} else "EN"
-        if resolved_np is None:
-            meta_np = meta.get("text_np") or meta.get("text_ne")
-            if isinstance(meta_np, str) and meta_np.strip():
-                resolved_np = meta_np
-            elif chunk_lang in {"NE", "NP"} and _DEVANAGARI_RE.search(chunk.text or ""):
-                resolved_np = chunk.text
-        if resolved_en is None:
-            meta_en = meta.get("text_en")
-            if isinstance(meta_en, str) and meta_en.strip():
-                resolved_en = meta_en
-            elif chunk_lang == "EN" and _ASCII_ALPHA_RE.search(chunk.text or ""):
-                resolved_en = chunk.text
-        if resolved_raw is None:
-            resolved_raw = chunk.text
-    elif isinstance(request_or_label, str) and citation_label is None:
-        resolved_label = request_or_label
-
-    resolved_lang = _normalize_copy_language(resolved_lang_raw)
-    resolved_include = True if resolved_include_attr is None else bool(resolved_include_attr)
-    resolved_act_clean = (resolved_act or "").strip()
-    resolved_sec_clean = (
-        _to_ascii_digits(resolved_sec.strip()) or None
-        if isinstance(resolved_sec, str) and resolved_sec.strip()
-        else None
-    )
-    resolved_title_clean = (
-        resolved_title.strip() or None
-        if isinstance(resolved_title, str) and resolved_title.strip()
-        else None
-    )
-
-    clean_np = (resolved_np or "").strip()
-    clean_en = (resolved_en or "").strip()
-    clean_raw = (resolved_raw or "").strip()
-
-    has_nepali_text = bool(clean_np) or bool(_DEVANAGARI_RE.search(clean_raw))
-    has_english_text = bool(clean_en) or bool(_ASCII_ALPHA_RE.search(clean_raw))
-
-    if resolved_lang == "NP":
-        verbatim_text = clean_np or clean_raw or clean_en
-    else:
-        verbatim_text = clean_en or clean_raw or clean_np
-
-    resolved_citation = _resolve_statute_attribution(
-        citation_label=resolved_label,
-        act_name=resolved_act_clean,
-        section_num=resolved_sec_clean,
-    )
-
-    if not verbatim_text:
-        attribution = ""
-        formatted_copy_text = ""
-    elif resolved_include and resolved_citation:
-        attribution = resolved_citation
-        formatted_copy_text = f"{verbatim_text}\n— {attribution}"
-    else:
-        attribution = ""
-        formatted_copy_text = verbatim_text
-
-    return StatuteCopyResponse(
-        citation_label=resolved_citation,
-        language=resolved_lang,
-        verbatim_text=verbatim_text,
-        attribution=attribution,
-        formatted_copy_text=formatted_copy_text,
-        act_name=resolved_act_clean,
-        section_num=resolved_sec_clean,
-        section_title=resolved_title_clean,
-        has_nepali_text=has_nepali_text,
-        has_english_text=has_english_text,
-    )

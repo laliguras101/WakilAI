@@ -488,9 +488,32 @@ Key rules under Muluki Dewani Samhita 2074:
     );
 
     test(
-      'ChatHistoryService and PromptBackendService EN/NP fallbacks emit numbered 01./०१. takeaways',
+      'ChatHistoryService backend replies emit numbered 01./०१. takeaways',
       () async {
-        final chatService = ChatHistoryService.localFallback();
+        const enAnswer =
+            '**Residential Tenancy & House Rent (Gharbahal) under Nepal Law**:\n'
+            '01. **Written Agreement**: Leases exceeding NPR 20,000/month require a written contract [Muluki Civil Code 2074, Sec. 386].\n'
+            '02. **Rent & Security Deposit**: Tenants must pay agreed rent on time; landlords must refund deposits after lawful handover [Muluki Civil Code 2074, Sec. 391].\n'
+            '03. **35-Day Notice**: Early termination requires prior 35-day written notice and a 15-day cure window for rent arrears [Muluki Civil Code 2074, Sec. 394].\n\n'
+            'Note: This is general legal information under Nepalese statutes, not formal legal representation.';
+        const npAnswer =
+            'नेपालको प्रचलित **मुलुकी देवानी संहिता, २०७४ (भाग ४, परिच्छेद ९ — घरबहाल सम्बन्धी व्यवस्था)** अनुसार:\n'
+            '०१. **लिखित सम्झौता**: मासिक रु. २०,००० वा सोभन्दा बढी भाडा हुने आवासीय वा व्यावसायिक बहालमा लिखित सम्झौता अनिवार्य हुन्छ [मुलुकी देवानी संहिता, २०७४, दफा ३८६]।\n'
+            '०२. **बहाल भुक्तानी र धरौटी**: बहालवालाले समयमै भाडा बुझाउनुपर्छ र घर खाली गरेपछि धरौटी फिर्ता हुनुपर्छ [मुलुकी देवानी संहिता, २०७४, दफा ३९१]।\n'
+            '०३. **३५ दिनको लिखित सूचना**: कम्तीमा ३५ दिनको लिखित सूचना आवश्यक पर्छ [मुलुकी देवानी संहिता, २०७४, दफा ३९४]।\n\n'
+            'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।';
+        final chatService = ChatHistoryService.localFallback(
+          queryResponder: ({required query, required history, required language}) async {
+            final isNp = language == 'NP';
+            return (
+              answer: isNp ? npAnswer : enAnswer,
+              citations: isNp
+                  ? const <String>['मुलुकी देवानी संहिता, २०७४, दफा ३८६']
+                  : const <String>['Muluki Civil Code 2074, Sec. 386'],
+              language: isNp ? 'NP' : 'EN',
+            );
+          },
+        );
 
         final enTurn = await chatService.appendTurn(
           'uid_fallback_takeaways',
@@ -504,6 +527,14 @@ Key rules under Muluki Dewani Samhita 2074:
         expect(
           enTurn.assistantMessage.takeaways.map((t) => t.code).take(3),
           <String>['01', '02', '03'],
+        );
+        expect(
+          enTurn.assistantMessage.takeaways.any((t) => t.highlightTag == 'NPR 20,000'),
+          isTrue,
+        );
+        expect(
+          enTurn.assistantMessage.takeaways.any((t) => t.highlightTag == '35-day notice'),
+          isTrue,
         );
 
         final npTurn = await chatService.appendTurn(
@@ -519,42 +550,12 @@ Key rules under Muluki Dewani Samhita 2074:
           npTurn.assistantMessage.takeaways.map((t) => t.code).take(3),
           <String>['01', '02', '03'],
         );
-
-        final enPromptFallback = PromptBackendService.buildGroundedFallbackReply(
-          query: 'Explain residential tenancy deposit refund and notice period',
-          language: 'EN',
-        );
-        expect(enPromptFallback.isFallback, isTrue);
-        expect(enPromptFallback.answer, contains('01. **'));
-        expect(enPromptFallback.takeaways.length, greaterThanOrEqualTo(3));
         expect(
-          enPromptFallback.takeaways.any((t) => t.highlightTag == 'NPR 20,000'),
+          npTurn.assistantMessage.takeaways.any((t) => t.highlightTag == 'रु. २०,०००'),
           isTrue,
         );
         expect(
-          enPromptFallback.takeaways.any((t) => t.highlightTag == '35-day notice'),
-          isTrue,
-        );
-        expect(
-          enPromptFallback.takeaways.any(
-            (t) => t.highlightTag == '15-day cure window',
-          ),
-          isTrue,
-        );
-
-        final npPromptFallback = PromptBackendService.buildGroundedFallbackReply(
-          query: 'घरबहाल धरौटी र ३५ दिनको सूचना कानुन के छ?',
-          language: 'NP',
-        );
-        expect(npPromptFallback.isFallback, isTrue);
-        expect(npPromptFallback.answer, contains('०१. **'));
-        expect(npPromptFallback.takeaways.length, greaterThanOrEqualTo(3));
-        expect(
-          npPromptFallback.takeaways.any((t) => t.highlightTag == 'रु. २०,०००'),
-          isTrue,
-        );
-        expect(
-          npPromptFallback.takeaways.any((t) => t.highlightTag == '३५ दिन'),
+          npTurn.assistantMessage.takeaways.any((t) => t.highlightTag == '३५ दिन'),
           isTrue,
         );
       },

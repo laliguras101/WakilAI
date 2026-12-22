@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../constants/app_colors.dart';
-import '../../../models/grounding_citation.dart';
 import '../../../models/statutory_takeaway.dart';
-import 'grounding_citation_chip.dart';
 
 final RegExp _inlineMarkdownRegex = RegExp(
   r'\*\*(.+?)\*\*|(?<!\*)\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)',
@@ -30,7 +28,8 @@ Widget buildFormattedLegalText(
   final baseStyle =
       style ??
       const TextStyle(fontSize: 14, height: 1.5, color: AppColors.textPrimary);
-  final spans = _parseInlineLegalSpans(text, baseStyle);
+  final normalizedText = _normalizeMarkdownBulletsForDisplay(text);
+  final spans = _parseInlineLegalSpans(normalizedText, baseStyle);
 
   if (spans.length == 1 && spans.first.style == null) {
     return Text.rich(
@@ -47,6 +46,29 @@ Widget buildFormattedLegalText(
     overflow: overflow,
     textAlign: textAlign,
   );
+}
+
+String _normalizeMarkdownBulletsForDisplay(String raw) {
+  if (raw.isEmpty || !raw.contains('* ')) {
+    return raw;
+  }
+  final lines = raw.split('\n');
+  final out = <String>[];
+  for (final line in lines) {
+    final trimmedLeft = line.trimLeft();
+    if (trimmedLeft.startsWith('* ')) {
+      out.add('• ${trimmedLeft.substring(2)}');
+    } else {
+      out.add(line);
+    }
+  }
+  return out
+      .join('\n')
+      .replaceAllMapped(
+        RegExp(r'([.।!?])\s+\*\s+(?=[A-Za-z0-9\u0900-\u097F"“‘(\[])'),
+        (match) => '${match.group(1)}\n• ',
+      )
+      .replaceFirst(RegExp(r'^\*\s+'), '• ');
 }
 
 List<TextSpan> _parseInlineLegalSpans(String text, TextStyle baseStyle) {
@@ -117,18 +139,8 @@ class StatutoryTakeawaysSection extends StatelessWidget {
   /// Whether localized Nepali headings should be displayed.
   final bool isNepali;
 
-  /// Legacy tapped citation label handler (`US-32`); renders chips inert
-  /// when both this and [onCitationChipTap] are null.
+  /// Tapped citation label handler (`US-29`); renders chips inert when null.
   final ValueChanged<String>? onCitationTap;
-
-  /// Optional callback invoked when a takeaway's grounding citation chip is tapped (`US-29`).
-  final ValueChanged<GroundingCitationChip>? onCitationChipTap;
-
-  /// Normalized citation keys marked verified locally for visual check state.
-  final Set<String> verifiedCitationKeys;
-
-  /// Optional rich grounding chip metadata from the parent message for excerpt hydration.
-  final List<GroundingCitationChip> groundingChips;
 
   /// Creates a [StatutoryTakeawaysSection].
   const StatutoryTakeawaysSection({
@@ -137,9 +149,6 @@ class StatutoryTakeawaysSection extends StatelessWidget {
     required this.takeaways,
     this.isNepali = false,
     this.onCitationTap,
-    this.onCitationChipTap,
-    this.verifiedCitationKeys = const <String>{},
-    this.groundingChips = const <GroundingCitationChip>[],
   });
 
   @override
@@ -148,72 +157,17 @@ class StatutoryTakeawaysSection extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
-    final countLabel = StatutoryTakeaway.formatCode(takeaways.length);
-    final sectionTitle = isNepali
-        ? 'मुख्य कानुनी बुँदाहरू'
-        : 'KEY STATUTORY TAKEAWAYS';
-
     return Column(
       key: ValueKey<String>('statutory_takeaways_section_$messageId'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          children: [
-            const Icon(
-              Icons.format_list_numbered_rounded,
-              size: 14,
-              color: AppColors.textMuted,
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                sectionTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 11,
-                  height: 14 / 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.6,
-                  color: AppColors.textMuted,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Container(
-              key: ValueKey<String>('statutory_takeaways_count_$messageId'),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceContainer,
-                borderRadius: BorderRadius.circular(9999),
-                border: Border.all(color: AppColors.surfaceHighest),
-              ),
-              child: Text(
-                countLabel,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                  color: AppColors.textPrimary,
-                  fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
         for (var i = 0; i < takeaways.length; i++) ...[
           _StatutoryTakeawayCard(
             messageId: messageId,
             takeaway: takeaways[i],
-            isNepali: isNepali,
             onCitationTap: onCitationTap,
-            onCitationChipTap: onCitationChipTap,
-            verifiedCitationKeys: verifiedCitationKeys,
-            groundingChips: groundingChips,
           ),
-          if (i < takeaways.length - 1) const SizedBox(height: 8),
         ],
       ],
     );
@@ -223,57 +177,13 @@ class StatutoryTakeawaysSection extends StatelessWidget {
 class _StatutoryTakeawayCard extends StatelessWidget {
   final String messageId;
   final StatutoryTakeaway takeaway;
-  final bool isNepali;
   final ValueChanged<String>? onCitationTap;
-  final ValueChanged<GroundingCitationChip>? onCitationChipTap;
-  final Set<String> verifiedCitationKeys;
-  final List<GroundingCitationChip> groundingChips;
 
   const _StatutoryTakeawayCard({
     required this.messageId,
     required this.takeaway,
-    this.isNepali = false,
     this.onCitationTap,
-    this.onCitationChipTap,
-    this.verifiedCitationKeys = const <String>{},
-    this.groundingChips = const <GroundingCitationChip>[],
   });
-
-  GroundingCitationChip _resolveCitationChip(String rawCitation) {
-    final normalizedKey = GroundingCitationExtractor.normalizeKey(rawCitation);
-    GroundingCitationChip? matched;
-    for (final candidate in groundingChips) {
-      if (GroundingCitationExtractor.normalizeKey(candidate.label) ==
-          normalizedKey) {
-        matched = candidate;
-        break;
-      }
-    }
-    final classified = GroundingCitationExtractor.classifyLabel(rawCitation);
-    final baseChip = matched != null
-        ? matched.copyWith(
-            label: rawCitation,
-            actName: (matched.actName != null && matched.actName!.isNotEmpty)
-                ? matched.actName
-                : classified.actName,
-            sectionNum: (matched.sectionNum != null &&
-                    matched.sectionNum!.isNotEmpty)
-                ? matched.sectionNum
-                : classified.sectionNum,
-            decisionNumber: (matched.decisionNumber != null &&
-                    matched.decisionNumber!.isNotEmpty)
-                ? matched.decisionNumber
-                : classified.decisionNumber,
-          )
-        : classified;
-    final isVerified = baseChip.verified ||
-        verifiedCitationKeys.contains(
-          GroundingCitationExtractor.normalizeKey(baseChip.label),
-        );
-    return isVerified && !baseChip.verified
-        ? baseChip.copyWith(verified: true)
-        : baseChip;
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -288,16 +198,31 @@ class _StatutoryTakeawayCard extends StatelessWidget {
     final hasSummary = takeaway.summary.trim().isNotEmpty;
     final hasCitation = citation != null && citation.isNotEmpty;
 
+    var cleanTitle = titleText;
+    if (cleanTitle.contains(':')) {
+      final beforeColon = cleanTitle.split(':').first.trim();
+      if (beforeColon.isNotEmpty &&
+          (cleanTitle.contains('*') || cleanTitle.contains('•'))) {
+        cleanTitle = beforeColon;
+      }
+    }
+    var cleanSummary = takeaway.summary.trim();
+    if (cleanTitle.isNotEmpty && cleanSummary.startsWith('$cleanTitle:')) {
+      cleanSummary = cleanSummary.substring(cleanTitle.length + 1).trim();
+    } else if (cleanTitle.isNotEmpty &&
+        cleanSummary.startsWith('$cleanTitle\n')) {
+      cleanSummary = cleanSummary.substring(cleanTitle.length + 1).trim();
+    }
+
+    // Gemini-style open editorial takeaway item: NO heavy card border or shadow.
     return Container(
       key: ValueKey<String>(
         'statutory_takeaway_card_${messageId}_${takeaway.index}',
       ),
       width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.surfacePure,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.surfaceHighest, width: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 10),
+      decoration: const BoxDecoration(
+        border: Border(bottom: BorderSide(color: AppColors.hairline, width: 0.7)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -306,26 +231,27 @@ class _StatutoryTakeawayCard extends StatelessWidget {
             key: ValueKey<String>(
               'statutory_takeaway_code_${messageId}_${takeaway.code}',
             ),
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 24),
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            constraints: const BoxConstraints(minWidth: 26, minHeight: 22),
+            margin: const EdgeInsets.only(top: 1),
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
             decoration: BoxDecoration(
-              color: AppColors.primaryBlack,
+              color: AppColors.surfaceLow,
               borderRadius: BorderRadius.circular(9999),
             ),
             alignment: Alignment.center,
             child: Text(
               badgeCode,
               style: const TextStyle(
-                fontSize: 11,
+                fontSize: 10.5,
                 height: 1.1,
                 fontWeight: FontWeight.w700,
-                letterSpacing: 0.4,
-                color: AppColors.surfacePure,
+                letterSpacing: 0.3,
+                color: AppColors.textSecondary,
                 fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
               ),
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 11),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -334,29 +260,29 @@ class _StatutoryTakeawayCard extends StatelessWidget {
                 if (hasTitle || hasHighlight)
                   Wrap(
                     spacing: 6,
-                    runSpacing: 6,
+                    runSpacing: 4,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       if (hasTitle)
                         buildFormattedLegalText(
-                          titleText,
+                          cleanTitle,
                           style: const TextStyle(
-                            fontSize: 13.5,
-                            height: 1.35,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 15,
+                            height: 1.38,
+                            fontWeight: FontWeight.w600,
                             color: AppColors.textPrimary,
+                            letterSpacing: -0.15,
                           ),
                         ),
                       if (hasHighlight)
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
-                            vertical: 3,
+                            vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: AppColors.surfaceContainer,
+                            color: AppColors.surfaceLow,
                             borderRadius: BorderRadius.circular(9999),
-                            border: Border.all(color: AppColors.surfaceHighest),
                           ),
                           child: Text(
                             highlightTag,
@@ -364,54 +290,91 @@ class _StatutoryTakeawayCard extends StatelessWidget {
                               fontSize: 10.5,
                               height: 1.2,
                               fontWeight: FontWeight.w600,
-                              color: AppColors.textOnVariant,
+                              color: AppColors.textSecondary,
                             ),
                           ),
                         ),
                     ],
                   ),
-                if (hasSummary) ...[
-                  if (hasTitle || hasHighlight) const SizedBox(height: 5),
+                if (hasSummary && cleanSummary.isNotEmpty) ...[
+                  if (hasTitle || hasHighlight) const SizedBox(height: 4),
                   buildFormattedLegalText(
-                    takeaway.summary.trim(),
+                    cleanSummary,
                     style: const TextStyle(
-                      fontSize: 13.5,
-                      height: 1.48,
+                      fontSize: 14.5,
+                      height: 1.56,
                       fontWeight: FontWeight.w400,
-                      color: AppColors.textOnVariant,
+                      color: AppColors.textPrimary,
                     ),
                   ),
                 ],
                 if (hasCitation) ...[
                   const SizedBox(height: 8),
-                  Builder(
-                    builder: (_) {
-                      final citationChip = _resolveCitationChip(citation);
-                      return GroundingCitationChipWidget(
-                        key: ValueKey<String>(
-                          'statutory_takeaway_citation_${messageId}_${takeaway.index}',
-                        ),
-                        chip: citationChip,
-                        compact: true,
-                        isNepali: isNepali,
-                        isVerified: citationChip.verified,
-                        onTap: (onCitationChipTap == null &&
-                                onCitationTap == null)
-                            ? null
-                            : () {
-                                if (onCitationChipTap != null) {
-                                  onCitationChipTap!(citationChip);
-                                } else {
-                                  onCitationTap!(citationChip.label);
-                                }
-                              },
-                      );
-                    },
-                  ),
+                  _buildTakeawayCitationChips(citation),
                 ],
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTakeawayCitationChips(String rawCitation) {
+    final parts = rawCitation
+        .split(';')
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .toList(growable: false);
+    if (parts.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < parts.length; i++) ...[
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onCitationTap == null ? null : () => onCitationTap!(parts[i]),
+              child: Container(
+                key: ValueKey<String>(
+                  i == 0
+                      ? 'statutory_takeaway_citation_${messageId}_${takeaway.index}'
+                      : 'statutory_takeaway_citation_${messageId}_${takeaway.index}_$i',
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceLow,
+                  borderRadius: BorderRadius.circular(9999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.link_rounded,
+                      size: 12,
+                      color: AppColors.textSecondary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      parts[i],
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        height: 1.2,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (i < parts.length - 1) const SizedBox(width: 6),
+          ],
         ],
       ),
     );
@@ -451,9 +414,9 @@ class StatutoryDisclaimerCallout extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: AppColors.surfacePure,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.surfaceHighest),
+        color: AppColors.surfaceLow.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.hairline),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -463,7 +426,7 @@ class StatutoryDisclaimerCallout extends StatelessWidget {
             child: Icon(
               Icons.info_outline,
               size: 15,
-              color: AppColors.textMuted,
+              color: AppColors.accent,
             ),
           ),
           const SizedBox(width: 8),

@@ -54,7 +54,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('citizen_workspace_screen')), findsOneWidget);
-      expect(find.text('Main Legal Workspace'), findsOneWidget);
+      expect(find.text('Namaste, User'), findsOneWidget);
     });
 
     testWidgets('US-10: Verify OTP 2-Minute Timer & Resend Mechanism',
@@ -113,7 +113,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('citizen_workspace_screen')), findsOneWidget);
-      expect(find.text('Main Legal Workspace'), findsOneWidget);
+      expect(find.text('Namaste, User'), findsOneWidget);
     });
   });
 }

@@ -186,7 +186,7 @@ class StatutoryTakeawayParser {
   StatutoryTakeawayParser._();
 
   static final RegExp _numberedLineRegex = RegExp(
-    r'^(?:[-*]\s+)?(?:\(([0-9\u0966-\u096F]{1,2})\)|([0-9\u0966-\u096F]{1,2})[.)])\s+(.+)$',
+    r'^(?:#{1,4}\s+)?(?:\*{1,2})?(?:[-*]\s+)?(?:\(([0-9\u0966-\u096F]{1,2})\)|([0-9\u0966-\u096F]{1,2})[.)])\s+(?:\*{1,2})?(.+)$',
   );
 
   static final RegExp _inlineClauseMarkerRegex = RegExp(
@@ -234,7 +234,7 @@ class StatutoryTakeawayParser {
   );
 
   static final RegExp _englishNprPattern = RegExp(
-    r'(?:NPR|NRs\.?|Rs\.?)\s*([\d,]+(?:\.\d+)?)',
+    r'\b(?:NPR|NRs\.?|Rs\.?)\s*(\d[\d,]*(?:\.\d+)?)',
     caseSensitive: false,
   );
 
@@ -529,8 +529,12 @@ class StatutoryTakeawayParser {
             );
       }
 
-      final cleanTitle = _stripBoldMarkers(item.title).trim();
-      final cleanSummary = _stripBoldMarkers(summary).trim();
+      var cleanTitle = _stripBoldMarkers(item.title).trim();
+      var cleanSummary = _stripBoldMarkers(summary).trim();
+      cleanSummary = _normalizeInlineBullets(cleanSummary);
+      if (cleanTitle.endsWith(':') && cleanTitle.length > 1) {
+        cleanTitle = cleanTitle.substring(0, cleanTitle.length - 1).trim();
+      }
       final highlightTag = item.highlightTag?.trim().isNotEmpty == true
           ? item.highlightTag!.trim()
           : detectHighlightTag('$cleanTitle $cleanSummary');
@@ -775,7 +779,10 @@ class StatutoryTakeawayParser {
         title = _stripBoldMarkers(boldPrefix.group(1) ?? '').trim();
         summary = _stripBoldMarkers(boldPrefix.group(2) ?? '').trim();
       } else {
-        final plainHeadline = _plainHeadlineRegex.firstMatch(bodyNoCitation);
+        final normalizedForSplit = _normalizeInlineBullets(bodyNoCitation);
+        final plainHeadline = _plainHeadlineRegex.firstMatch(
+          normalizedForSplit,
+        );
         if (plainHeadline != null) {
           final candidate = (plainHeadline.group(1) ?? '').trim();
           final rest = (plainHeadline.group(2) ?? '').trim();
@@ -784,8 +791,9 @@ class StatutoryTakeawayParser {
             summary = _stripBoldMarkers(rest);
           }
         } else {
-          final dashHeadline =
-              _plainDashHeadlineRegex.firstMatch(bodyNoCitation);
+          final dashHeadline = _plainDashHeadlineRegex.firstMatch(
+            normalizedForSplit,
+          );
           if (dashHeadline != null) {
             final candidate = (dashHeadline.group(1) ?? '').trim();
             final rest = (dashHeadline.group(2) ?? '').trim();
@@ -798,7 +806,13 @@ class StatutoryTakeawayParser {
       }
     }
 
-    summary = _stripBoldMarkers(summary).trim();
+    summary = _normalizeInlineBullets(_stripBoldMarkers(summary)).trim();
+    if (title.endsWith(':') && title.length > 1) {
+      title = title.substring(0, title.length - 1).trim();
+    }
+    if (title.isNotEmpty && summary.startsWith('$title:')) {
+      summary = summary.substring(title.length + 1).trim();
+    }
     if (summary.isEmpty && title.isNotEmpty) {
       summary = title;
       title = _deriveFallbackTitle(summary, index);
@@ -853,14 +867,48 @@ class StatutoryTakeawayParser {
     return text.replaceAll('**', '');
   }
 
+  /// Converts flattened markdown bullet markers (`* ` / `- `) into clean
+  /// newline-separated `• ` bullets so literal asterisks never render in UI.
+  static String _normalizeInlineBullets(String text) {
+    if (text.isEmpty || (!text.contains('* ') && !text.contains('- '))) {
+      return text;
+    }
+    var normalized = text.trim();
+    if (normalized.startsWith('* ')) {
+      normalized = '• ${normalized.substring(2).trimLeft()}';
+    }
+    normalized = normalized.replaceAllMapped(
+      RegExp(r'(?:^|\n|\s)\*\s+(?=[A-Za-z0-9\u0900-\u097F"“‘(\[])'),
+      (match) {
+        final raw = match.group(0) ?? '';
+        if (raw.startsWith('\n')) {
+          return '\n• ';
+        }
+        return '\n• ';
+      },
+    );
+    return normalized.replaceFirst(RegExp(r'^\n+'), '').trim();
+  }
+
   static String _deriveFallbackTitle(String summary, int index) {
-    final clean = _stripBoldMarkers(summary).trim();
+    final clean = _stripBoldMarkers(summary)
+        .replaceAll(RegExp(r'^[•\-\*\s]+'), '')
+        .split('\n')
+        .first
+        .trim();
     if (clean.isEmpty) {
       return 'Provision ${StatutoryTakeaway.formatCode(index)}';
     }
+    final colonIdx = clean.indexOf(':');
+    if (colonIdx > 1 && colonIdx <= 44) {
+      final candidate = clean.substring(0, colonIdx).trim();
+      if (_isPlausibleHeadline(candidate)) {
+        return candidate;
+      }
+    }
     final words = clean
         .split(RegExp(r'\s+'))
-        .where((w) => w.isNotEmpty)
+        .where((w) => w.isNotEmpty && w != '*' && w != '•' && w != '-')
         .take(5)
         .toList();
     var phrase = words.join(' ').replaceFirst(RegExp(r'[,:;।.\-]+$'), '').trim();

@@ -848,13 +848,18 @@ class AuthService implements WakilAuthRepository {
     }
   }
 
+  /// Web OAuth client ID from `google-services.json` (public identifier, not a
+  /// secret). Supplying it explicitly guarantees Android returns an ID token.
+  static const String defaultGoogleServerClientId =
+      '764501338036-hst4862optee87ob9vrvd5pjcbppk9c9.apps.googleusercontent.com';
+
   static Future<void> _ensureGoogleSignInInitialized({
     String? clientId,
     String? serverClientId,
   }) {
     return _googleSignInInitFuture ??= GoogleSignIn.instance.initialize(
       clientId: clientId,
-      serverClientId: serverClientId,
+      serverClientId: serverClientId ?? defaultGoogleServerClientId,
     );
   }
 

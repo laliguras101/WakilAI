@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../constants/app_colors.dart';
 import '../../services/auth_service.dart';
+import '../../widgets/modern_ui.dart';
+import '../../widgets/wakil_logo.dart';
 
 /// US-08: Registration – User Account Sign-Up Screen (Swiss / Gemini Light Monochrome)
 class RegistrationScreen extends StatefulWidget {
@@ -138,8 +140,8 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     Widget? suffixIcon,
   }) {
     final pillBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(9999),
-      borderSide: BorderSide.none,
+      borderRadius: BorderRadius.circular(16),
+      borderSide: const BorderSide(color: AppColors.hairline),
     );
 
     return InputDecoration(
@@ -155,12 +157,12 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
       suffixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 0),
       filled: true,
       fillColor: AppColors.surfaceLow,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
       border: pillBorder,
       enabledBorder: pillBorder,
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(9999),
-        borderSide: const BorderSide(color: AppColors.primaryBlack, width: 1.5),
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: AppColors.accent, width: 1.6),
       ),
     );
   }
@@ -169,26 +171,29 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.surfacePure,
-      body: SafeArea(
+      body: AuroraBackground(
+        child: SafeArea(
         child: Column(
           children: [
-            // Custom Swiss top bar with circular back button & WAKIL pill badge
+            // Modern top bar with circular back button & WAKIL pill badge
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+              padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   SizedBox(
-                    width: 36,
-                    height: 36,
+                    width: 40,
+                    height: 40,
                     child: IconButton(
                       key: const Key('registration_back_button'),
                       onPressed: widget.onToSignIn,
                       padding: EdgeInsets.zero,
                       style: IconButton.styleFrom(
-                        backgroundColor: AppColors.surfaceLow,
+                        backgroundColor: AppColors.surfacePure,
                         foregroundColor: AppColors.textPrimary,
-                        shape: const CircleBorder(),
+                        shape: const CircleBorder(
+                          side: BorderSide(color: AppColors.hairline),
+                        ),
                       ),
                       icon: const Icon(Icons.arrow_back, size: 19),
                     ),
@@ -199,23 +204,20 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                       vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      color: AppColors.surfaceLow,
+                      color: AppColors.surfacePure.withValues(alpha: 0.85),
                       borderRadius: BorderRadius.circular(9999),
+                      border: Border.all(color: AppColors.hairline),
                     ),
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          Icons.balance,
-                          size: 14,
-                          color: AppColors.textSecondary,
-                        ),
+                        WakilLogo(size: 16),
                         SizedBox(width: 6),
                         Text(
                           'WAKIL',
                           style: TextStyle(
                             fontSize: 11,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w700,
                             letterSpacing: 0.55,
                             color: AppColors.textSecondary,
                           ),
@@ -230,25 +232,29 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
             // Scrollable Registration Form
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
                 child: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 480),
-                    child: Column(
+                    child: FadeSlideIn(
+                      child: GlassPanel(
+                        padding: const EdgeInsets.all(18),
+                        radius: 28,
+                        child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         const Text(
                           'Create Account',
                           key: Key('registration_title'),
                           style: TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: -0.6,
-                            height: 28 / 24,
-                            color: AppColors.primaryBlack,
+                            fontSize: 26,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.7,
+                            height: 30 / 26,
+                            color: AppColors.textPrimary,
                           ),
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 4),
                         const Text(
                           'Get instant legal reference and document guidance',
                           style: TextStyle(
@@ -258,7 +264,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                             height: 18 / 13,
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 14),
 
                         // Full Name
                         _buildFieldLabel('Full Name'),
@@ -428,29 +434,42 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                           ),
                         ],
 
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          height: 48,
-                          child: ElevatedButton(
-                            key: const Key('registration_submit_button'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.primaryBlack,
-                              foregroundColor: AppColors.surfacePure,
-                              elevation: 0,
-                              shape: const StadiumBorder(),
+                        const SizedBox(height: 14),
+                        PressableScale(
+                          onTap: _isSubmitting ? null : _validateAndSubmit,
+                          child: Container(
+                            height: 54,
+                            decoration: BoxDecoration(
+                              gradient: AppColors.brandGradient,
+                              borderRadius: BorderRadius.circular(999),
+                              boxShadow: AppColors.softShadow(
+                                alpha: 0.22,
+                                blur: 24,
+                                y: 10,
+                              ),
                             ),
-                            onPressed:
-                                _isSubmitting ? null : _validateAndSubmit,
-                            child: const Text(
-                              'Create Account',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
+                            child: ElevatedButton(
+                              key: const Key('registration_submit_button'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.transparent,
+                                foregroundColor: AppColors.surfacePure,
+                                shadowColor: Colors.transparent,
+                                elevation: 0,
+                                shape: const StadiumBorder(),
+                              ),
+                              onPressed:
+                                  _isSubmitting ? null : _validateAndSubmit,
+                              child: const Text(
+                                'Create Account',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 14),
 
                         Wrap(
                           alignment: WrapAlignment.center,
@@ -475,7 +494,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                                 child: Text(
                                   'Sign In',
                                   style: TextStyle(
-                                    color: AppColors.primaryBlack,
+                                    color: AppColors.accentDeep,
                                     fontWeight: FontWeight.w600,
                                     fontSize: 13,
                                   ),
@@ -485,6 +504,8 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                           ],
                         ),
                       ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -492,6 +513,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

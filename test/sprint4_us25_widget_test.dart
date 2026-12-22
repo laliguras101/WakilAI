@@ -354,7 +354,7 @@ Note: This summary is **general statutory guidance** under Nepalese law, not for
       );
 
       testWidgets(
-        'FloatingPromptBar offline fallback renders numbered 01/02/03 sub-cards and disclaimer (${vp.label})',
+        'FloatingPromptBar offline failure shows an error notice, restores the draft, and fabricates no reply (${vp.label})',
         (WidgetTester tester) async {
           configureViewport(tester, vp.size);
 
@@ -383,45 +383,35 @@ Note: This summary is **general statutory guidance** under Nepalese law, not for
           );
           await tester.pumpAndSettle();
 
+          const query =
+              'Explain residential tenancy deposit refund and notice period';
           await tester.enterText(
             find.byKey(const Key('us17_prompt_text_field')),
-            'Explain residential tenancy deposit refund and notice period',
+            query,
           );
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('us17_send_button')));
           await tester.pumpAndSettle();
 
           expect(tester.takeException(), isNull);
-          expect(backend.lastReply?.isFallback, isTrue);
-          expect(backend.messages.length, 2);
-
-          final assistantId = backend.messages[1].id;
+          expect(backend.lastReply, isNull);
+          expect(backend.messages, isEmpty);
+          expect(backend.lastError, isNotNull);
+          expect(backend.draft, query);
           expect(
-            find.byKey(Key('statutory_takeaways_section_$assistantId')),
+            find.byKey(const Key('us17_prompt_error_text')),
             findsOneWidget,
           );
           expect(
-            find.byKey(Key('statutory_takeaway_code_${assistantId}_01')),
-            findsOneWidget,
-          );
-          expect(
-            find.byKey(Key('statutory_takeaway_code_${assistantId}_02')),
-            findsOneWidget,
-          );
-          await scrollToAndExpectVisible(
-            tester,
-            find.byKey(Key('statutory_takeaway_code_${assistantId}_03')),
-          );
-          expect(
-            find.byKey(Key('statutory_disclaimer_card_$assistantId')),
-            findsOneWidget,
-          );
-          expect(find.textContaining('35-day notice'), findsWidgets);
-          expect(find.textContaining('NPR 20,000'), findsWidgets);
-          expect(
-            find.textContaining('**', skipOffstage: false),
+            find.byKey(const Key('statutory_takeaways_section_missing')),
             findsNothing,
           );
+          expect(find.textContaining('35-day notice'), findsNothing);
+          expect(find.textContaining('NPR 20,000'), findsNothing);
+          final field = tester.widget<TextField>(
+            find.byKey(const Key('us17_prompt_text_field')),
+          );
+          expect(field.controller?.text, query);
           expect(tester.takeException(), isNull);
         },
       );
@@ -432,8 +422,25 @@ Note: This summary is **general statutory guidance** under Nepalese law, not for
           configureViewport(tester, vp.size);
 
           final sharedStore = InMemoryKeyValueStore();
+          const tenancyAnswer =
+              '**Residential Tenancy & House Rent (Gharbahal) under Nepal Law**:\n'
+              '01. **Written Agreement**: Leases exceeding NPR 20,000/month require a written contract [Muluki Civil Code 2074, Sec. 386].\n'
+              '02. **Rent & Security Deposit**: Tenants must pay agreed rent on time; landlords must refund deposits after lawful handover [Muluki Civil Code 2074, Sec. 391].\n'
+              '03. **35-Day Notice**: Early termination requires prior 35-day written notice [Muluki Civil Code 2074, Sec. 394].';
+          ChatQueryResponder tenancyResponder = ({
+            required query,
+            required history,
+            required language,
+          }) async {
+            return (
+              answer: tenancyAnswer,
+              citations: const <String>['Muluki Civil Code 2074, Sec. 386'],
+              language: 'EN',
+            );
+          };
           final chatService1 = ChatHistoryService.localFallback(
             localStore: sharedStore,
+            queryResponder: tenancyResponder,
           );
           const uid = 'uid_reload_us25';
 
@@ -503,6 +510,7 @@ Note: This summary is **general statutory guidance** under Nepalese law, not for
           // Reload a brand-new MainWorkspaceScreen backed by fresh ChatHistoryService & same store
           final chatService2 = ChatHistoryService.localFallback(
             localStore: sharedStore,
+            queryResponder: tenancyResponder,
           );
           await tester.pumpWidget(
             MaterialApp(

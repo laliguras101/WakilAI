@@ -6,6 +6,7 @@ import json
 import os
 import pickle
 import threading
+import time
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -23,6 +24,18 @@ from app.schemas import SearchFilter
 
 def _enum_str(value: Any) -> str:
     return str(getattr(value, "value", value))
+
+
+def _replace_with_retry(src: Path, dst: Path, attempts: int = 12, delay: float = 0.5) -> None:
+    """os.replace with retries: on Windows a just-written index file can be briefly locked by OneDrive / antivirus."""
+    for i in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            time.sleep(delay)
 
 
 def _matches_filter(chunk: dict[str, Any], sf: SearchFilter | None) -> bool:
@@ -146,7 +159,7 @@ class BM25Store:
             else:
                 with tmp_path.open("w", encoding="utf-8") as fh:
                     json.dump(payload, fh, ensure_ascii=False)
-            os.replace(tmp_path, self.index_path)
+            _replace_with_retry(tmp_path, self.index_path)
 
     def upsert_chunks(self, chunks: Sequence[dict[str, Any]]) -> int:
         """Idempotently upsert chunks into the BM25 index and persist atomically."""

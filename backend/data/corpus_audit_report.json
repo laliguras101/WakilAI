@@ -1,0 +1,30 @@
+{
+  "manifest": {
+    "total_documents": 748,
+    "categories": {
+      "CODES": 414,
+      "DIRECTIVES": 330,
+      "CONSTITUTION": 4
+    },
+    "languages": {
+      "BILINGUAL": 604,
+      "NE": 88,
+      "EN": 56
+    },
+    "empty_documents": [],
+    "very_small_documents": [],
+    "duplicate_title_groups": []
+  },
+  "markdown": {
+    "scanned_files": 744,
+    "avg_quality_score": 1.0,
+    "low_quality_count": 0,
+    "low_quality_files": [],
+    "tiny_files_count": 0,
+    "tiny_files": [],
+    "missing_section_headers_count": 1,
+    "missing_section_headers": [
+      "Rules\\अदालती-दण्ड-जरिवाना-असुल-तहसिल-नियमहरू-२०२६-लाई-खारेज-गर्ने-नियमहरू-२०२८.md"
+    ]
+  }
+}
