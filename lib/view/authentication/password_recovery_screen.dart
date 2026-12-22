@@ -250,9 +250,9 @@ class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
                 onPressed: widget.onBack,
               ),
               const SizedBox(width: 4),
-              Container(
+              const SizedBox(
                 width: 28,
-                child: const WakilLogo(size: 26),
+                child: WakilLogo(size: 26),
               ),
               const SizedBox(width: 10),
               const Expanded(
