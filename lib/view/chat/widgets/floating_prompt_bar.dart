@@ -1,12 +1,15 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../constants/app_colors.dart';
 import '../../../models/prompt_models.dart';
 import '../../../services/dictation_service.dart';
+import '../../../services/gemini_live_service.dart';
+import '../../../services/interaction_feedback.dart';
 import '../../../services/prompt_backend_service.dart';
-import 'live_voice_sheet.dart';
+import '../../widgets/bouncy_press.dart';
 
 /// Optional speech-to-text capture hook returning a spoken transcript string.
 typedef PromptDictationCallback = Future<String?> Function();
@@ -49,9 +52,34 @@ class FloatingPromptBar extends StatefulWidget {
   /// Active UI language code (`'EN'` or `'NP'`).
   final String preferredLanguage;
 
+  /// Optional user identifier forwarded to Gemini Live for per-user memory.
+  final String? userId;
+
+  /// Active chat thread identifier forwarded to Gemini Live for memory indexing.
+  final String? chatId;
+
+  /// When true, Live sessions skip reading/writing memory and past-chat indexing.
+  final bool temporaryChat;
+
+  /// Invoked when Gemini Live saves/replaces/removes a memory (for Undo pill).
+  final ValueChanged<Map<String, dynamic>>? onMemoryEvent;
+
+  /// Invoked after each completed Gemini Live voice/video turn so it appears
+  /// directly inside the normal chat conversation thread & Recent Chats.
+  final void Function(String userText, String assistantText)? onLiveTurnCompleted;
+
+  /// Invoked when the user chooses "Create document (Canvas)" inside `+`.
+  final VoidCallback? onCreateDocument;
+
+  /// Invoked when the user taps "Extract" on a text-mode attachment chip.
+  final ValueChanged<LiveAttachment>? onExtractAttachment;
+
+  /// Invoked whenever text-mode attachments change (images, PDFs, files).
+  final ValueChanged<List<LiveAttachment>>? onAttachmentsChanged;
+
   static const String _defaultHintEn = 'Ask Wakil...';
   static const String _defaultDisclaimerEn =
-      'Wakil provides statutory legal reference under\nNepalese law, not certified legal advocacy.';
+      'Wakil can make mistakes. Verify important legal facts.';
 
   /// Creates a [FloatingPromptBar].
   const FloatingPromptBar({
@@ -65,61 +93,152 @@ class FloatingPromptBar extends StatefulWidget {
     this.hintText = _defaultHintEn,
     this.disclaimerText = _defaultDisclaimerEn,
     this.preferredLanguage = 'EN',
+    this.userId,
+    this.chatId,
+    this.temporaryChat = false,
+    this.onMemoryEvent,
+    this.onLiveTurnCompleted,
+    this.onCreateDocument,
+    this.onExtractAttachment,
+    this.onAttachmentsChanged,
   });
 
   @override
-  State<FloatingPromptBar> createState() => _FloatingPromptBarState();
+  State<FloatingPromptBar> createState() => FloatingPromptBarState();
 }
 
-class _FloatingPromptBarState extends State<FloatingPromptBar> {
-  String get _defaultDictationFallbackTranscript => _tr(
-    'Explain residential tenant security deposit rights in Nepal',
-    'घरबहाल धरौटी फिर्ता कानून के छ?',
-  );
-
-  static const List<({String label, String transcript})> _liveVoicePresetsEn = [
-    (
-      label: 'Tenant deposit refund law',
-      transcript:
-          'What are tenant rights for security deposit refund in Nepal?',
-    ),
-    (
-      label: 'घरबहाल धरौटी नियम',
-      transcript: 'घरबहाल धरौटी फिर्ता सम्बन्धी कानून के छ?',
-    ),
-    (
-      label: 'Gharbahal dafa 391',
-      transcript: 'Gharbahal dafa 391 ra dharauti barema kanun ke chha?',
-    ),
-  ];
-
-  static const List<({String label, String transcript})> _liveVoicePresetsNp = [
-    (
-      label: 'घरबहाल धरौटी नियम',
-      transcript: 'घरबहाल धरौटी फिर्ता सम्बन्धी कानून के छ?',
-    ),
-    (
-      label: 'भाडावाल धरौटी फिर्ता कानुन',
-      transcript: 'नेपालमा घरबहाल धरौटी फिर्तासम्बन्धी भाडावालको हक के छ?',
-    ),
-    (
-      label: 'मुलुकी देवानी दफा ३९१',
-      transcript: 'घरबहाल दफा ३९१ र धरौटीबारे कानुनी व्यवस्था के छ?',
-    ),
-  ];
-
+class FloatingPromptBarState extends State<FloatingPromptBar>
+    with SingleTickerProviderStateMixin {
   late String _lastBackendDraft;
   bool _isSyncingFromBackend = false;
   String _preDictationDraft = '';
+  bool _isLiveMode = false;
+  final List<LiveAttachment> _textAttachments = <LiveAttachment>[];
+  late final GeminiLiveService _liveService;
+  late final AnimationController _livePulseController;
+
+  /// Public hook to enter inline Live mode (used by starter quick chips).
+  Future<void> enterLiveMode() => _enterInlineLiveMode();
+
+  /// Public hook to pick a file/image/PDF directly into the prompt bar.
+  Future<void> pickAttachment({List<String>? mimeTypes}) async {
+    final picked = await GeminiLiveService.pickFile(mimeTypes: mimeTypes);
+    if (picked == null || !mounted) return;
+    setState(() {
+      _textAttachments.add(picked);
+    });
+    widget.onAttachmentsChanged?.call(
+      List<LiveAttachment>.unmodifiable(_textAttachments),
+    );
+  }
+
+  /// Opens the clean minimal Gemini-style attachment picker sheet.
+  Future<void> openAttachmentSheet({
+    bool sendToLive = false,
+    BuildContext? sheetContext,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: sheetContext ?? context,
+      backgroundColor: AppColors.surfacePure,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetCtx) {
+        void choose(List<String>? mimes) {
+          Navigator.of(sheetCtx).pop();
+          if (sendToLive) {
+            unawaited(_liveService.pickAndSendFile(mimeTypes: mimes));
+          } else {
+            unawaited(pickAttachment(mimeTypes: mimes));
+          }
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  key: const Key('attach_option_image'),
+                  leading: const Icon(
+                    Icons.image_outlined,
+                    color: AppColors.textPrimary,
+                  ),
+                  title: Text(
+                    _tr('Image or photo', 'फोटो वा छवि'),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  onTap: () => choose(const ['image/*']),
+                ),
+                ListTile(
+                  key: const Key('attach_option_pdf'),
+                  leading: const Icon(
+                    Icons.picture_as_pdf_outlined,
+                    color: AppColors.textPrimary,
+                  ),
+                  title: Text(
+                    _tr('PDF document', 'PDF कागजात'),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  onTap: () => choose(const ['application/pdf', 'text/*']),
+                ),
+                ListTile(
+                  key: const Key('attach_option_file'),
+                  leading: const Icon(
+                    Icons.insert_drive_file_outlined,
+                    color: AppColors.textPrimary,
+                  ),
+                  title: Text(
+                    _tr('Any file or video', 'कुनै फाइल वा भिडियो'),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  onTap: () => choose(null),
+                ),
+                if (!sendToLive && widget.onCreateDocument != null) ...[
+                  const Divider(color: AppColors.hairline, height: 8),
+                  ListTile(
+                    key: const Key('attach_option_canvas'),
+                    leading: const Icon(
+                      Icons.description_outlined,
+                      color: AppColors.textPrimary,
+                    ),
+                    title: Text(
+                      _tr('Create document (Canvas)', 'कागजात बनाउनुहोस् (क्यान्भास)'),
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.of(sheetCtx).pop();
+                      widget.onCreateDocument!();
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 
   bool get _isNepali =>
       PromptBackendService.normalizeLanguageCode(widget.preferredLanguage) ==
       'NP';
 
   String _tr(String en, String np) => _isNepali ? np : en;
-
-  List<({String label, String transcript})> get _liveVoicePresets =>
-      _isNepali ? _liveVoicePresetsNp : _liveVoicePresetsEn;
 
   String get _effectiveHintText =>
       (_isNepali && widget.hintText == FloatingPromptBar._defaultHintEn)
@@ -129,7 +248,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
   String get _effectiveDisclaimerText =>
       (_isNepali &&
               widget.disclaimerText == FloatingPromptBar._defaultDisclaimerEn)
-          ? 'वकिलले नेपाली कानुनअन्तर्गत वैधानिक सन्दर्भ प्रदान गर्दछ,\nयो प्रमाणित कानुनी वकालत होइन।'
+          ? 'वकिलले गल्ती गर्न सक्छ। मुख्य कानुनी तथ्य जाँच्नुहोस्।'
           : widget.disclaimerText;
 
   String _localizeError(String rawError) {
@@ -146,6 +265,14 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
   void initState() {
     super.initState();
     _lastBackendDraft = widget.backendService.draft;
+    _liveService = GeminiLiveService();
+    _liveService.onMemoryEvent = widget.onMemoryEvent;
+    _liveService.onTurnCompleted = widget.onLiveTurnCompleted;
+    _liveService.addListener(_onLiveChanged);
+    _livePulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
     widget.backendService.setPreferredLanguage(
       widget.preferredLanguage,
       notify: false,
@@ -185,6 +312,12 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
         notify: false,
       );
     }
+    if (oldWidget.onMemoryEvent != widget.onMemoryEvent) {
+      _liveService.onMemoryEvent = widget.onMemoryEvent;
+    }
+    if (oldWidget.onLiveTurnCompleted != widget.onLiveTurnCompleted) {
+      _liveService.onTurnCompleted = widget.onLiveTurnCompleted;
+    }
     if (oldWidget.dictationService != widget.dictationService) {
       oldWidget.dictationService?.removeListener(_onDictationChanged);
       widget.dictationService?.addListener(_onDictationChanged);
@@ -193,6 +326,9 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
 
   @override
   void dispose() {
+    _liveService.removeListener(_onLiveChanged);
+    _liveService.dispose();
+    _livePulseController.dispose();
     _detachListeners(
       widget.focusNode,
       widget.controller,
@@ -200,6 +336,20 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
       widget.dictationService,
     );
     super.dispose();
+  }
+
+  void _onLiveChanged() {
+    if (!mounted) {
+      return;
+    }
+    final active = _liveService.isActive;
+    if (active && !_livePulseController.isAnimating) {
+      _livePulseController.repeat(reverse: true);
+    } else if (!active && _livePulseController.isAnimating) {
+      _livePulseController.stop();
+      _livePulseController.value = 0;
+    }
+    setState(() {});
   }
 
   void _attachListeners(
@@ -316,10 +466,17 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
         );
       }
       widget.onSubmit?.call();
+      if (_textAttachments.isNotEmpty && mounted) {
+        setState(() {
+          _textAttachments.clear();
+        });
+        widget.onAttachmentsChanged?.call(const <LiveAttachment>[]);
+      }
     }
   }
 
   void _handleMicToggle() {
+    InteractionFeedback.toggle();
     widget.backendService.toggleMicDictation();
     final dictation = widget.dictationService;
     if (widget.backendService.isDictating) {
@@ -393,27 +550,834 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
         }
       }
     }
-    final transcript = (spoken != null && spoken.trim().isNotEmpty)
-        ? spoken.trim()
-        : _defaultDictationFallbackTranscript;
-    await _insertDictationPhrase(transcript);
+    final transcript = spoken?.trim();
+    if (transcript != null && transcript.isNotEmpty) {
+      await _insertDictationPhrase(transcript);
+    }
   }
 
-  Future<void> _openLiveVoiceSheet() async {
-    if (widget.backendService.isSending) {
+  Future<void> _enterInlineLiveMode() async {
+    if (widget.backendService.isSending || _isLiveMode) {
       return;
     }
+    InteractionFeedback.liveStart();
+    widget.focusNode.unfocus();
     widget.backendService.startLiveVoice();
-    await showLiveVoiceSheet(
-      context: context,
-      backendService: widget.backendService,
-      preferredLanguage: widget.preferredLanguage,
-      presets: _liveVoicePresets,
-      onSubmit: widget.onSubmit,
+    setState(() {
+      _isLiveMode = true;
+    });
+    await _liveService.start(
+      language: widget.preferredLanguage,
+      userId: widget.userId,
+      chatId: widget.chatId,
+      temporaryChat: widget.temporaryChat,
     );
-    if (mounted) {
-      widget.backendService.stopLiveVoice();
+  }
+
+  Future<void> _exitInlineLiveMode() async {
+    InteractionFeedback.liveEnd();
+    await _liveService.stop();
+    if (!mounted) {
+      return;
     }
+    setState(() {
+      _isLiveMode = false;
+    });
+    widget.backendService.stopLiveVoice();
+  }
+
+  Future<void> _retryInlineLive() async {
+    _liveService.clearError();
+    await _liveService.start(
+      language: widget.preferredLanguage,
+      userId: widget.userId,
+      chatId: widget.chatId,
+      temporaryChat: widget.temporaryChat,
+    );
+  }
+
+  bool _videoFullScreenOpen = false;
+
+  Future<void> _openFullScreenVideo() async {
+    if (_videoFullScreenOpen || !_liveService.isVideoActive) {
+      return;
+    }
+    _videoFullScreenOpen = true;
+    await Navigator.of(context).push<void>(
+      PageRouteBuilder<void>(
+        opaque: true,
+        transitionDuration: const Duration(milliseconds: 260),
+        reverseTransitionDuration: const Duration(milliseconds: 210),
+        pageBuilder: (routeCtx, _, _) {
+          return _FullScreenLiveVideoPage(
+            liveService: _liveService,
+            isNepali: _isNepali,
+            onAttach: (ctx) => unawaited(
+              openAttachmentSheet(sendToLive: true, sheetContext: ctx),
+            ),
+            onEndLive: () => unawaited(_exitInlineLiveMode()),
+          );
+        },
+        transitionsBuilder: (_, animation, _, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+              child: child,
+            ),
+          );
+        },
+      ),
+    );
+    _videoFullScreenOpen = false;
+  }
+
+  /// Renders the Gemini-style inline Live mode directly inside the prompt bar:
+  /// no modal sheet, live camera preview, file attachments, transcript pill,
+  /// audio-reactive waveform orb, mute, video, attach, and end controls.
+  Widget _buildInlineLivePromptBar() {
+    final status = _liveService.status;
+    final isError = status == GeminiLiveStatus.error;
+    final isConnecting = status == GeminiLiveStatus.connecting;
+    final isSpeaking = status == GeminiLiveStatus.speaking;
+    final isMuted = _liveService.isMuted;
+    final isVideoOn = _liveService.isVideoActive;
+    final videoTextureId = _liveService.videoTextureId;
+    final videoQuarterTurns = (_liveService.videoRotationDegrees ~/ 90) % 4;
+    final videoMirrored = _liveService.videoMirrored;
+    final videoWidth = _liveService.videoWidth.toDouble();
+    final videoHeight = _liveService.videoHeight.toDouble();
+    final attachments = _liveService.attachments;
+    final userText = _liveService.userTranscript.trim();
+    final assistantText = _liveService.assistantTranscript.trim();
+
+    final String statusLabel = switch (status) {
+      GeminiLiveStatus.connecting => _tr('Connecting…', 'जडान हुँदैछ…'),
+      GeminiLiveStatus.listening =>
+        isMuted
+            ? _tr('Mic muted', 'माइक म्युट छ')
+            : _tr('Listening…', 'सुनिँदैछ…'),
+      GeminiLiveStatus.speaking => _tr('Wakil speaking…', 'वकिल बोल्दैछ…'),
+      GeminiLiveStatus.error =>
+        _liveService.errorMessage ??
+            _tr('Live unavailable', 'लाइभ उपलब्ध छैन'),
+      GeminiLiveStatus.idle => _tr('Live ready', 'लाइभ तयार छ'),
+    };
+
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final isCompactHeight = screenHeight < 520;
+    final previewWidth = isCompactHeight ? 96.0 : 140.0;
+    final previewHeight = isCompactHeight ? 116.0 : 186.0;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        isCompactHeight ? 4 : 8,
+        16,
+        isCompactHeight ? 6 : 12,
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(
+            key: const Key('us17_live_inline_bar'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Live camera mini preview pill (appears only when video is active).
+              if (isVideoOn) ...[
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: GestureDetector(
+                    onTap: _openFullScreenVideo,
+                    child: Container(
+                      key: const Key('us17_live_video_preview'),
+                      width: previewWidth,
+                      height: previewHeight,
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0E0F14),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: const Color(0x33FFFFFF)),
+                        boxShadow: const <BoxShadow>[
+                          BoxShadow(
+                            color: Color(0x40000000),
+                            blurRadius: 20,
+                            offset: Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (videoTextureId != null)
+                            _buildCameraTextureView(
+                              textureId: videoTextureId,
+                              quarterTurns: videoQuarterTurns,
+                              mirrored: videoMirrored,
+                              width: videoWidth,
+                              height: videoHeight,
+                            )
+                          else
+                            const Center(
+                              child: SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white70,
+                                ),
+                              ),
+                            ),
+                          Positioned(
+                            top: 8,
+                            left: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.62),
+                                borderRadius: BorderRadius.circular(9999),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.fiber_manual_record,
+                                    size: 8,
+                                    color: Color(0xFFFF4D4F),
+                                  ),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'LIVE',
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                      letterSpacing: 0.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            bottom: 6,
+                            left: 6,
+                            child: Material(
+                              color: Colors.black.withValues(alpha: 0.58),
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                key: const Key('us17_live_video_expand_button'),
+                                customBorder: const CircleBorder(),
+                                onTap: _openFullScreenVideo,
+                                child: const Padding(
+                                  padding: EdgeInsets.all(6),
+                                  child: Icon(
+                                    Icons.open_in_full_rounded,
+                                    size: 14,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            bottom: 6,
+                            right: 6,
+                            child: Material(
+                              color: Colors.black.withValues(alpha: 0.58),
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: () =>
+                                    unawaited(_liveService.switchCamera()),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(6),
+                                  child: Icon(
+                                    Icons.flip_camera_android_rounded,
+                                    size: 16,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: Material(
+                              color: Colors.black.withValues(alpha: 0.58),
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: () =>
+                                    unawaited(_liveService.stopVideo()),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(5),
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 14,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+              // Attached files strip (images, PDFs, videos, docs).
+              if (attachments.isNotEmpty) ...[
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (int i = 0; i < attachments.length; i++) ...[
+                        _buildLiveAttachmentChip(attachments[i], i),
+                        if (i < attachments.length - 1) const SizedBox(width: 6),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+              // Compact live transcript & status pill floating above the bar.
+              Container(
+                key: const Key('us17_live_status_pill'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: isError
+                      ? const Color(0xFF2B1214)
+                      : const Color(0xFF14161D),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: isError
+                        ? const Color(0x66FF4D4F)
+                        : const Color(0x26FFFFFF),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: isError
+                                ? const Color(0xFFFF4D4F)
+                                : (isSpeaking
+                                      ? const Color(0xFF60A5FA)
+                                      : (isConnecting
+                                            ? Colors.amberAccent
+                                            : Colors.white)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            statusLabel,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFFF5F5F7),
+                            ),
+                          ),
+                        ),
+                        if (isError)
+                          TextButton(
+                            onPressed: () => unawaited(_retryInlineLive()),
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 2,
+                              ),
+                              minimumSize: const Size(0, 26),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: Text(
+                              _tr('Retry', 'पुनः प्रयास'),
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (userText.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 40),
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          physics: const BouncingScrollPhysics(),
+                          child: Text(
+                            userText,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              height: 1.32,
+                              color: Color(0xB3F5F5F7),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (assistantText.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 68),
+                        child: SingleChildScrollView(
+                          reverse: true,
+                          physics: const BouncingScrollPhysics(),
+                          child: Text(
+                            assistantText,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              height: 1.35,
+                              color: Colors.white,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              // Main Gemini-style dark Live capsule (inline replacement for prompt bar).
+              AnimatedBuilder(
+                animation: _livePulseController,
+                builder: (context, _) {
+                  final level = _liveService.level.clamp(0.0, 1.0);
+                  final pulse = _liveService.isActive
+                      ? _livePulseController.value
+                      : 0.0;
+                  final glowAlpha =
+                      (0.18 + 0.14 * pulse + 0.28 * level).clamp(0.0, 0.65);
+                  return Container(
+                    key: const Key('us17_floating_prompt_capsule'),
+                    height: 60,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0E0F14),
+                      borderRadius: BorderRadius.circular(9999),
+                      border: Border.all(
+                        color: isError
+                            ? const Color(0x99FF4D4F)
+                            : Colors.white.withValues(alpha: glowAlpha),
+                        width: 1.4,
+                      ),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.28),
+                          blurRadius: 24,
+                          offset: const Offset(0, 10),
+                        ),
+                        if (!isError && _liveService.isActive)
+                          BoxShadow(
+                            color: const Color(0xFF60A5FA)
+                                .withValues(alpha: 0.14 + 0.18 * level),
+                            blurRadius: 22,
+                            spreadRadius: 0,
+                          ),
+                      ],
+                    ),
+                    child: Row(
+                      children: [
+                        // Reactive mini waveform orb on the left.
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Colors.white.withValues(
+                              alpha: isSpeaking ? 0.22 : 0.12,
+                            ),
+                          ),
+                          child: Center(
+                            child: isConnecting
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : _buildLiveEqualizerBars(
+                                    level: level,
+                                    speaking: isSpeaking,
+                                    muted: isMuted,
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            _tr('Wakil Live', 'वकिल लाइभ'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                        ),
+                        // All uploads (image, PDF, video, file) inside one clean + button.
+                        _buildLiveActionIcon(
+                          key: const Key('us17_live_attach_button'),
+                          icon: Icons.add_rounded,
+                          tooltip: _tr(
+                            'Add image, PDF or file',
+                            'फोटो, PDF वा फाइल थप्नुहोस्',
+                          ),
+                          active: false,
+                          onTap: () => unawaited(
+                            openAttachmentSheet(sendToLive: true),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        // Toggle live camera video streaming.
+                        _buildLiveActionIcon(
+                          key: const Key('us17_live_video_button'),
+                          icon: isVideoOn
+                              ? Icons.videocam_rounded
+                              : Icons.videocam_outlined,
+                          tooltip: isVideoOn
+                              ? _tr('Stop live camera', 'क्यामेरा रोक्नुहोस्')
+                              : _tr('Share live camera', 'लाइभ क्यामेरा'),
+                          active: isVideoOn,
+                          onTap: () => unawaited(_liveService.toggleVideo()),
+                        ),
+                        const SizedBox(width: 6),
+                        // Mute / unmute mic.
+                        _buildLiveActionIcon(
+                          key: const Key('us17_live_mute_button'),
+                          icon: isMuted
+                              ? Icons.mic_off_rounded
+                              : Icons.mic_rounded,
+                          tooltip: isMuted
+                              ? _tr('Unmute mic', 'माइक खोल्नुहोस्')
+                              : _tr('Mute mic', 'माइक म्युट गर्नुहोस्'),
+                          active: isMuted,
+                          activeColor: const Color(0xFF3A3D4A),
+                          onTap: () =>
+                              unawaited(_liveService.setMuted(!isMuted)),
+                        ),
+                        const SizedBox(width: 6),
+                        // Exit inline Live mode back to text prompt bar.
+                        Tooltip(
+                          message: _tr('End Live mode', 'लाइभ मोड बन्द गर्नुहोस्'),
+                          child: BouncyPress(
+                            child: Material(
+                              key: const Key('us17_live_voice_close_button'),
+                              color: const Color(0xFFE53935),
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: () => unawaited(_exitInlineLiveMode()),
+                                child: const SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 20,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  _effectiveDisclaimerText,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    height: 14 / 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textMuted,
+                    letterSpacing: 0.44,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLiveActionIcon({
+    required Key key,
+    required IconData icon,
+    required String tooltip,
+    required bool active,
+    Color? activeColor,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: BouncyPress(
+        child: Material(
+          key: key,
+          color: active
+              ? (activeColor ?? Colors.white)
+              : Colors.white.withValues(alpha: 0.12),
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: () {
+              InteractionFeedback.toggle();
+              onTap();
+            },
+            child: SizedBox(
+              width: 38,
+              height: 38,
+              child: Icon(
+                icon,
+                size: 19,
+                color: active && activeColor == null
+                    ? const Color(0xFF0E0F14)
+                    : Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLiveEqualizerBars({
+    required double level,
+    required bool speaking,
+    required bool muted,
+  }) {
+    final boost = muted ? 0.0 : (speaking ? 0.65 : level);
+    final heights = <double>[
+      6.0 + 10.0 * boost,
+      9.0 + 13.0 * boost,
+      7.0 + 11.0 * boost,
+      5.0 + 8.0 * boost,
+    ];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        for (int i = 0; i < heights.length; i++) ...[
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 90),
+            width: 2.5,
+            height: heights[i].clamp(5.0, 22.0),
+            decoration: BoxDecoration(
+              color: muted ? Colors.white38 : Colors.white,
+              borderRadius: BorderRadius.circular(9999),
+            ),
+          ),
+          if (i < heights.length - 1) const SizedBox(width: 2.5),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildTextAttachmentChip(LiveAttachment attachment, int index) {
+    final IconData icon = attachment.isVideo
+        ? Icons.videocam_rounded
+        : (attachment.isPdf
+              ? Icons.picture_as_pdf_rounded
+              : (attachment.isImage
+                    ? Icons.image_rounded
+                    : Icons.insert_drive_file_rounded));
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 5, 4, 5),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceLow,
+        borderRadius: BorderRadius.circular(9999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (attachment.previewBytes != null)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Image.memory(
+                attachment.previewBytes!,
+                width: 22,
+                height: 22,
+                fit: BoxFit.cover,
+              ),
+            )
+          else
+            Icon(icon, size: 15, color: AppColors.textSecondary),
+          const SizedBox(width: 6),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 130),
+            child: Text(
+              attachment.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: AppColors.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            attachment.formattedSize,
+            style: const TextStyle(fontSize: 10, color: AppColors.textMuted),
+          ),
+          if (widget.onExtractAttachment != null &&
+              (attachment.isPdf ||
+                  attachment.isImage ||
+                  attachment.name.toLowerCase().endsWith('.docx') ||
+                  attachment.mimeType.startsWith('text/'))) ...[
+            const SizedBox(width: 4),
+            GestureDetector(
+              onTap: () {
+                InteractionFeedback.tap();
+                final picked = attachment;
+                setState(() {
+                  _textAttachments.removeAt(index);
+                });
+                widget.onAttachmentsChanged?.call(
+                  List<LiveAttachment>.unmodifiable(_textAttachments),
+                );
+                widget.onExtractAttachment!(picked);
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppColors.ink,
+                  borderRadius: BorderRadius.circular(9999),
+                ),
+                child: Text(
+                  _tr('Extract', 'निकाल्नुहोस्'),
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.surfacePure,
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(width: 2),
+          InkWell(
+            customBorder: const CircleBorder(),
+            onTap: () {
+              setState(() {
+                _textAttachments.removeAt(index);
+              });
+              widget.onAttachmentsChanged?.call(
+                List<LiveAttachment>.unmodifiable(_textAttachments),
+              );
+            },
+            child: const Padding(
+              padding: EdgeInsets.all(3),
+              child: Icon(Icons.close, size: 13, color: AppColors.textMuted),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLiveAttachmentChip(LiveAttachment attachment, int index) {
+    final IconData icon = attachment.isVideo
+        ? Icons.videocam_rounded
+        : (attachment.isPdf
+              ? Icons.picture_as_pdf_rounded
+              : (attachment.isImage
+                    ? Icons.image_rounded
+                    : Icons.insert_drive_file_rounded));
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 5, 4, 5),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1A1C24),
+        borderRadius: BorderRadius.circular(9999),
+        border: Border.all(color: const Color(0x33FFFFFF)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (attachment.previewBytes != null)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Image.memory(
+                attachment.previewBytes!,
+                width: 22,
+                height: 22,
+                fit: BoxFit.cover,
+              ),
+            )
+          else
+            Icon(icon, size: 15, color: Colors.white70),
+          const SizedBox(width: 6),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 130),
+            child: Text(
+              attachment.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: Colors.white,
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            attachment.formattedSize,
+            style: const TextStyle(fontSize: 10, color: Colors.white54),
+          ),
+          const SizedBox(width: 2),
+          InkWell(
+            customBorder: const CircleBorder(),
+            onTap: () => _liveService.removeAttachment(index),
+            child: const Padding(
+              padding: EdgeInsets.all(3),
+              child: Icon(Icons.close, size: 13, color: Colors.white70),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   /// Figma 4-bar white waveform graphic `[8, 14, 16, 10]` used inside the
@@ -441,6 +1405,48 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
 
   @override
   Widget build(BuildContext context) {
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      alignment: Alignment.bottomCenter,
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 280),
+        reverseDuration: const Duration(milliseconds: 200),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (child, animation) {
+          final fade = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOut,
+          );
+          final slide = Tween<Offset>(
+            begin: const Offset(0, 0.08),
+            end: Offset.zero,
+          ).animate(
+            CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+          );
+          final scale = Tween<double>(begin: 0.96, end: 1.0).animate(
+            CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+          );
+          return FadeTransition(
+            opacity: fade,
+            child: SlideTransition(
+              position: slide,
+              child: ScaleTransition(scale: scale, child: child),
+            ),
+          );
+        },
+        child: KeyedSubtree(
+          key: ValueKey<bool>(_isLiveMode),
+          child: _isLiveMode
+              ? _buildInlineLivePromptBar()
+              : _buildStandardPromptBar(context),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStandardPromptBar(BuildContext context) {
     final hasFocus = widget.focusNode.hasFocus;
     final trimmedText = widget.controller.text.trim();
     final hasText = trimmedText.isNotEmpty;
@@ -469,6 +1475,21 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                 _buildDictationBanner(),
                 const SizedBox(height: 8),
               ],
+              if (_textAttachments.isNotEmpty) ...[
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (int i = 0; i < _textAttachments.length; i++) ...[
+                        _buildTextAttachmentChip(_textAttachments[i], i),
+                        if (i < _textAttachments.length - 1)
+                          const SizedBox(width: 6),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
               GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTap: () => widget.focusNode.requestFocus(),
@@ -477,7 +1498,7 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                   duration: const Duration(milliseconds: 180),
                   curve: Curves.easeOutCubic,
                   constraints: const BoxConstraints(minHeight: 52),
-                  padding: const EdgeInsets.fromLTRB(16, 6, 6, 6),
+                  padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
                   decoration: BoxDecoration(
                     color: hasFocus
                         ? AppColors.surfacePure
@@ -528,14 +1549,33 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Icon(
-                        Icons.search,
-                        size: 18,
-                        color: hasFocus
-                            ? AppColors.accent
-                            : AppColors.textSecondary,
+                      Tooltip(
+                        message: _tr(
+                          'Add image, PDF or file',
+                          'फोटो, PDF वा फाइल थप्नुहोस्',
+                        ),
+                        child: Material(
+                          color: Colors.transparent,
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            key: const Key('prompt_attach_button'),
+                            customBorder: const CircleBorder(),
+                            onTap: () => unawaited(openAttachmentSheet()),
+                            child: SizedBox(
+                              width: 38,
+                              height: 38,
+                              child: Icon(
+                                Icons.add_rounded,
+                                size: 22,
+                                color: hasFocus
+                                    ? AppColors.accent
+                                    : AppColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 4),
                       Expanded(
                         child: TextField(
                           key: const Key('us17_prompt_text_field'),
@@ -941,32 +1981,40 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
     if (hasText) {
       return Tooltip(
         message: _tr('Send prompt', 'प्रश्न पठाउनुहोस्'),
-        child: Material(
-          key: const Key('us17_send_button'),
-          color: AppColors.accent,
-          shape: const CircleBorder(),
-          elevation: 0,
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: isSending ? null : () => unawaited(_handleSubmit()),
-            child: SizedBox(
-              width: 40,
-              height: 40,
-              child: Center(
-                child: isSending
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
+        child: BouncyPress(
+          pressedScale: 0.90,
+          child: Material(
+            key: const Key('us17_send_button'),
+            color: AppColors.accent,
+            shape: const CircleBorder(),
+            elevation: 0,
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: isSending
+                  ? null
+                  : () {
+                      InteractionFeedback.send();
+                      unawaited(_handleSubmit());
+                    },
+              child: SizedBox(
+                width: 40,
+                height: 40,
+                child: Center(
+                  child: isSending
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.surfacePure,
+                          ),
+                        )
+                      : const Icon(
+                          Icons.arrow_upward_rounded,
+                          size: 19,
                           color: AppColors.surfacePure,
                         ),
-                      )
-                    : const Icon(
-                        Icons.arrow_upward_rounded,
-                        size: 19,
-                        color: AppColors.surfacePure,
-                      ),
+                ),
               ),
             ),
           ),
@@ -981,28 +2029,31 @@ class _FloatingPromptBarState extends State<FloatingPromptBar> {
               'नेपाली कानुन विश्लेषण गरिँदै...',
             )
           : _tr('Live Voice Consultation', 'प्रत्यक्ष आवाज परामर्श'),
-      child: Material(
-        key: const Key('us17_live_voice_button'),
-        color: AppColors.ink,
-        shape: const CircleBorder(),
-        elevation: 0,
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: isSending ? null : () => unawaited(_openLiveVoiceSheet()),
-          child: SizedBox(
-            width: 40,
-            height: 40,
-            child: Center(
-              child: isSending
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: AppColors.surfacePure,
-                      ),
-                    )
-                  : buildWaveformGraphic(),
+      child: BouncyPress(
+        pressedScale: 0.90,
+        child: Material(
+          key: const Key('us17_live_voice_button'),
+          color: AppColors.ink,
+          shape: const CircleBorder(),
+          elevation: 0,
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: isSending ? null : () => unawaited(_enterInlineLiveMode()),
+            child: SizedBox(
+              width: 40,
+              height: 40,
+              child: Center(
+                child: isSending
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.surfacePure,
+                        ),
+                      )
+                    : buildWaveformGraphic(),
+              ),
             ),
           ),
         ),
@@ -1038,6 +2089,499 @@ class _ScriptBadgePill extends StatelessWidget {
           color: isEnglish ? AppColors.accentDeep : AppColors.surfacePure,
           letterSpacing: 0.25,
         ),
+      ),
+    );
+  }
+}
+
+Widget _buildCameraTextureView({
+  required int textureId,
+  required int quarterTurns,
+  required bool mirrored,
+  required double width,
+  required double height,
+}) {
+  final safeW = width > 0 ? width : 3.0;
+  final safeH = height > 0 ? height : 4.0;
+  return ClipRect(
+    child: FittedBox(
+      fit: BoxFit.cover,
+      child: SizedBox(
+        width: safeW,
+        height: safeH,
+        child: Transform.flip(
+          flipX: mirrored,
+          child: RotatedBox(
+            quarterTurns: quarterTurns,
+            child: Texture(textureId: textureId),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _FullScreenLiveVideoPage extends StatefulWidget {
+  final GeminiLiveService liveService;
+  final bool isNepali;
+  final ValueChanged<BuildContext> onAttach;
+  final VoidCallback onEndLive;
+
+  const _FullScreenLiveVideoPage({
+    required this.liveService,
+    required this.isNepali,
+    required this.onAttach,
+    required this.onEndLive,
+  });
+
+  @override
+  State<_FullScreenLiveVideoPage> createState() =>
+      _FullScreenLiveVideoPageState();
+}
+
+class _FullScreenLiveVideoPageState extends State<_FullScreenLiveVideoPage> {
+  bool _popped = false;
+
+  String _tr(String en, String np) => widget.isNepali ? np : en;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.liveService.addListener(_handleServiceChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.liveService.removeListener(_handleServiceChanged);
+    super.dispose();
+  }
+
+  void _handleServiceChanged() {
+    if (!mounted) return;
+    if ((!widget.liveService.isVideoActive || !widget.liveService.isActive) &&
+        !_popped) {
+      _popped = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          Navigator.of(context).maybePop();
+        }
+      });
+      return;
+    }
+    setState(() {});
+  }
+
+  void _closePage() {
+    if (_popped) return;
+    _popped = true;
+    Navigator.of(context).pop();
+  }
+
+  Widget _buildFrostedCircleButton({
+    Key? key,
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+    Color? background,
+    Color iconColor = Colors.white,
+    double size = 44,
+    double iconSize = 21,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: BouncyPress(
+        child: Material(
+          key: key,
+          color: background ?? Colors.black.withValues(alpha: 0.42),
+          shape: const CircleBorder(
+            side: BorderSide(color: Color(0x2EFFFFFF), width: 0.9),
+          ),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: () {
+              InteractionFeedback.tap();
+              onTap();
+            },
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Icon(icon, size: iconSize, color: iconColor),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final service = widget.liveService;
+    final videoTextureId = service.videoTextureId;
+    final quarterTurns = (service.videoRotationDegrees ~/ 90) % 4;
+    final mirrored = service.videoMirrored;
+    final videoWidth = service.videoWidth.toDouble();
+    final videoHeight = service.videoHeight.toDouble();
+    final isMuted = service.isMuted;
+    final isSpeaking = service.isSpeaking;
+    final isConnecting = service.status == GeminiLiveStatus.connecting;
+    final userText = service.userTranscript.trim();
+    final assistantText = service.assistantTranscript.trim();
+
+    final String statusLabel = switch (service.status) {
+      GeminiLiveStatus.connecting => _tr('Connecting…', 'जडान हुँदैछ…'),
+      GeminiLiveStatus.listening =>
+        isMuted
+            ? _tr('Mic muted', 'माइक म्युट छ')
+            : _tr('Listening…', 'सुनिँदैछ…'),
+      GeminiLiveStatus.speaking => _tr('Wakil speaking…', 'वकिल बोल्दैछ…'),
+      GeminiLiveStatus.error =>
+        service.errorMessage ?? _tr('Live unavailable', 'लाइभ उपलब्ध छैन'),
+      GeminiLiveStatus.idle => _tr('Live ready', 'लाइभ तयार छ'),
+    };
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+      key: const Key('us17_live_video_fullscreen'),
+      backgroundColor: Colors.black,
+      body: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragEnd: (details) {
+          if ((details.primaryVelocity ?? 0) > 280) {
+            _closePage();
+          }
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Edge-to-edge live GPU camera feed (shares active Texture ID).
+            if (videoTextureId != null)
+              _buildCameraTextureView(
+                textureId: videoTextureId,
+                quarterTurns: quarterTurns,
+                mirrored: mirrored,
+                width: videoWidth,
+                height: videoHeight,
+              )
+            else
+              const Center(
+                child: SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.2,
+                    color: Colors.white70,
+                  ),
+                ),
+              ),
+            // Subtle top scrim for floating controls legibility.
+            const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: 132,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: <Color>[Color(0x8A000000), Colors.transparent],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Soft minimal bottom gradient scrim (Gemini Live style, no heavy box).
+            const Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              height: 220,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.bottomCenter,
+                      end: Alignment.topCenter,
+                      stops: <double>[0.0, 0.52, 1.0],
+                      colors: <Color>[
+                        Color(0xB8000000),
+                        Color(0x52000000),
+                        Colors.transparent,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Top floating minimal header: LIVE badge + Flip + Minimize.
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.42),
+                          borderRadius: BorderRadius.circular(9999),
+                          border: Border.all(
+                            color: const Color(0x2EFFFFFF),
+                            width: 0.9,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFFFF4D4F),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            const Text(
+                              'LIVE',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Spacer(),
+                      _buildFrostedCircleButton(
+                        key: const Key('us17_fullscreen_flip_button'),
+                        icon: Icons.flip_camera_android_rounded,
+                        tooltip: _tr('Switch camera', 'क्यामेरा फेर्नुहोस्'),
+                        onTap: () => unawaited(service.switchCamera()),
+                      ),
+                      const SizedBox(width: 10),
+                      _buildFrostedCircleButton(
+                        key: const Key('us17_fullscreen_minimize_button'),
+                        icon: Icons.close_fullscreen_rounded,
+                        tooltip: _tr('Minimize', 'सानो बनाउनुहोस्'),
+                        onTap: _closePage,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            // Bottom floating captions + minimal Gemini Live control dock.
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      if (userText.isNotEmpty || assistantText.isNotEmpty) ...[
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.42),
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              if (userText.isNotEmpty) ...[
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxHeight: 42,
+                                  ),
+                                  child: SingleChildScrollView(
+                                    reverse: true,
+                                    physics: const BouncingScrollPhysics(),
+                                    child: Text(
+                                      userText,
+                                      key: const Key(
+                                        'us17_fullscreen_user_caption',
+                                      ),
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        height: 1.32,
+                                        fontWeight: FontWeight.w400,
+                                        color: Color(0xCCFFFFFF),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (assistantText.isNotEmpty)
+                                  const SizedBox(height: 6),
+                              ],
+                              if (assistantText.isNotEmpty)
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxHeight: 112,
+                                  ),
+                                  child: SingleChildScrollView(
+                                    reverse: true,
+                                    physics: const BouncingScrollPhysics(),
+                                    child: Text(
+                                      assistantText,
+                                      key: const Key(
+                                        'us17_fullscreen_assistant_caption',
+                                      ),
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        fontSize: 17.5,
+                                        height: 1.38,
+                                        fontWeight: FontWeight.w400,
+                                        letterSpacing: -0.1,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 6.5,
+                            height: 6.5,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: isSpeaking
+                                  ? const Color(0xFF60A5FA)
+                                  : (isConnecting
+                                        ? Colors.amberAccent
+                                        : Colors.white),
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            statusLabel,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: Color(0xD9FFFFFF),
+                              shadows: <Shadow>[
+                                Shadow(color: Colors.black45, blurRadius: 8),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                      // Minimal pill dock: + | Video off | Mute | End Live
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.56),
+                          borderRadius: BorderRadius.circular(9999),
+                          border: Border.all(
+                            color: const Color(0x2EFFFFFF),
+                            width: 0.9,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _buildFrostedCircleButton(
+                              key: const Key('us17_fullscreen_attach_button'),
+                              icon: Icons.add_rounded,
+                              tooltip: _tr(
+                                'Add image, PDF or file',
+                                'फोटो, PDF वा फाइल थप्नुहोस्',
+                              ),
+                              background: Colors.white.withValues(alpha: 0.14),
+                              size: 48,
+                              iconSize: 22,
+                              onTap: () => widget.onAttach(context),
+                            ),
+                            const SizedBox(width: 12),
+                            _buildFrostedCircleButton(
+                              key: const Key('us17_fullscreen_video_button'),
+                              icon: Icons.videocam_rounded,
+                              tooltip: _tr(
+                                'Stop live camera',
+                                'क्यामेरा रोक्नुहोस्',
+                              ),
+                              background: Colors.white,
+                              iconColor: const Color(0xFF0E0F14),
+                              size: 48,
+                              iconSize: 22,
+                              onTap: () => unawaited(service.stopVideo()),
+                            ),
+                            const SizedBox(width: 12),
+                            _buildFrostedCircleButton(
+                              key: const Key('us17_fullscreen_mute_button'),
+                              icon: isMuted
+                                  ? Icons.mic_off_rounded
+                                  : Icons.mic_rounded,
+                              tooltip: isMuted
+                                  ? _tr('Unmute mic', 'माइक खोल्नुहोस्')
+                                  : _tr('Mute mic', 'माइक म्युट गर्नुहोस्'),
+                              background: isMuted
+                                  ? const Color(0xFF3A3D4A)
+                                  : Colors.white.withValues(alpha: 0.14),
+                              size: 48,
+                              iconSize: 22,
+                              onTap: () =>
+                                  unawaited(service.setMuted(!isMuted)),
+                            ),
+                            const SizedBox(width: 12),
+                            _buildFrostedCircleButton(
+                              key: const Key('us17_fullscreen_end_button'),
+                              icon: Icons.close_rounded,
+                              tooltip: _tr(
+                                'End Live mode',
+                                'लाइभ मोड बन्द गर्नुहोस्',
+                              ),
+                              background: const Color(0xFFE53935),
+                              size: 48,
+                              iconSize: 22,
+                              onTap: () {
+                                widget.onEndLive();
+                                _closePage();
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
       ),
     );
   }

@@ -283,9 +283,9 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
               Expanded(
                 child: Row(
                   children: [
-                    Container(
+                    const SizedBox(
                       width: 30,
-                      child: const WakilLogo(size: 30),
+                      child: WakilLogo(size: 30),
                     ),
                     const SizedBox(width: 10),
                     const Flexible(

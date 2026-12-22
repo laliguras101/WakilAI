@@ -1,0 +1,381 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../../constants/app_colors.dart';
+import '../../services/user_memory_service.dart';
+
+/// Clean, minimal Gemini-style Personalization & Saved Info screen.
+class MemoryPersonalizationScreen extends StatefulWidget {
+  final UserMemoryService memoryService;
+  final bool isNepali;
+
+  const MemoryPersonalizationScreen({
+    super.key,
+    required this.memoryService,
+    this.isNepali = false,
+  });
+
+  @override
+  State<MemoryPersonalizationScreen> createState() =>
+      _MemoryPersonalizationScreenState();
+}
+
+class _MemoryPersonalizationScreenState
+    extends State<MemoryPersonalizationScreen> {
+  String _tr(String en, String np) => widget.isNepali ? np : en;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.memoryService.addListener(_onChanged);
+    unawaited(
+      widget.memoryService.refreshMemory(),
+    );
+  }
+
+  @override
+  void dispose() {
+    widget.memoryService.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _showAddDialog(String bucket) async {
+    final controller = TextEditingController();
+    String? error;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          backgroundColor: AppColors.surfacePure,
+          title: Text(
+            bucket == 'user'
+                ? _tr('About you', 'तपाईंको बारेमा')
+                : _tr('Save info', 'जानकारी राख्नुहोस्'),
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+          ),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            maxLines: 3,
+            maxLength: 600,
+            decoration: InputDecoration(
+              hintText: bucket == 'user'
+                  ? _tr('e.g., I prefer short answers in Nepali', 'जस्तै: मलाई छोटो उत्तर मन पर्छ')
+                  : _tr('e.g., I live in Lalitpur', 'जस्तै: म ललितपुरमा बस्छु'),
+              errorText: error,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: const BorderSide(color: AppColors.hairline),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(_tr('Cancel', 'रद्द')),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final text = controller.text.trim();
+                if (text.isEmpty) return;
+                final ok = await widget.memoryService.addEntry(bucket, text);
+                if (!ctx.mounted) return;
+                if (ok) {
+                  Navigator.of(ctx).pop(true);
+                } else {
+                  setLocal(() {
+                    error =
+                        widget.memoryService.lastError ??
+                        _tr('Could not save.', 'सुरक्षित गर्न सकिएन।');
+                  });
+                }
+              },
+              child: Text(_tr('Save', 'सुरक्षित')),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (saved == true && mounted) setState(() {});
+  }
+
+  Future<void> _confirmClearAll() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surfacePure,
+        title: Text(_tr('Clear all saved info?', 'सबै सुरक्षित जानकारी मेटाउने?')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(_tr('Cancel', 'रद्द')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: TextButton.styleFrom(
+              foregroundColor: AppColors.crimsonError,
+            ),
+            child: Text(_tr('Clear all', 'सबै मेटाउनुहोस्')),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      await widget.memoryService.clearAll();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = widget.memoryService.prefs;
+    final userEntries = widget.memoryService.userEntries;
+    final memEntries = widget.memoryService.memoryEntries;
+    final lang = widget.isNepali ? 'NP' : 'EN';
+
+    return Scaffold(
+      key: const Key('memory_personalization_screen'),
+      backgroundColor: AppColors.surfacePure,
+      appBar: AppBar(
+        backgroundColor: AppColors.surfacePure,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        title: Text(
+          _tr('Personalization', 'निजीकरण'),
+          style: const TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+            color: AppColors.textPrimary,
+          ),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+        children: [
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              _tr('Memory', 'मेमोरी'),
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+            ),
+            value: !prefs.memoryPaused,
+            onChanged: (enabled) => unawaited(
+              widget.memoryService.updatePrefs(
+                prefs.copyWith(memoryPaused: !enabled),
+                language: lang,
+              ),
+            ),
+          ),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              _tr('Suggested topics', 'सुझाव विषयहरू'),
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+            ),
+            value: !prefs.hideSuggestedTopics,
+            onChanged: (show) => unawaited(
+              widget.memoryService.setHideSuggestedTopics(
+                !show,
+                language: lang,
+              ),
+            ),
+          ),
+          if (prefs.dismissedTopicKeys.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => unawaited(
+                  widget.memoryService.restoreDismissedTopics(language: lang),
+                ),
+                style: TextButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(0, 32),
+                ),
+                child: Text(
+                  _tr('Restore dismissed topics', 'हटाइएका विषय फिर्ता'),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+          const SizedBox(height: 16),
+          _sectionLabel(_tr('Style', 'शैली')),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final opt in const [
+                ('concise', 'Concise', 'छोटो'),
+                ('balanced', 'Balanced', 'सन्तुलित'),
+                ('detailed', 'Detailed', 'विस्तृत'),
+              ])
+                ChoiceChip(
+                  showCheckmark: false,
+                  selectedColor: AppColors.ink,
+                  backgroundColor: AppColors.surfaceLow,
+                  side: BorderSide.none,
+                  label: Text(
+                    _tr(opt.$2, opt.$3),
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: prefs.responseStyle == opt.$1
+                          ? AppColors.surfacePure
+                          : AppColors.textPrimary,
+                    ),
+                  ),
+                  selected: prefs.responseStyle == opt.$1,
+                  onSelected: (_) => unawaited(
+                    widget.memoryService.updatePrefs(
+                      prefs.copyWith(responseStyle: opt.$1),
+                      language: lang,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _sectionLabel(_tr('Script', 'लिपि')),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final opt in const [
+                ('auto', 'Auto'),
+                ('EN', 'EN'),
+                ('NP', 'नेपाली'),
+                ('NEPGLISH', 'Nepglish'),
+              ])
+                ChoiceChip(
+                  showCheckmark: false,
+                  selectedColor: AppColors.ink,
+                  backgroundColor: AppColors.surfaceLow,
+                  side: BorderSide.none,
+                  label: Text(
+                    opt.$2,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: prefs.preferredScript == opt.$1
+                          ? AppColors.surfacePure
+                          : AppColors.textPrimary,
+                    ),
+                  ),
+                  selected: prefs.preferredScript == opt.$1,
+                  onSelected: (_) => unawaited(
+                    widget.memoryService.updatePrefs(
+                      prefs.copyWith(preferredScript: opt.$1),
+                      language: lang,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          _bucketHeader(
+            _tr('About you', 'तपाईंको बारेमा'),
+            () => unawaited(_showAddDialog('user')),
+          ),
+          const SizedBox(height: 6),
+          for (final entry in userEntries) _entryRow(entry),
+          const SizedBox(height: 20),
+          _bucketHeader(
+            _tr('Saved info', 'सुरक्षित जानकारी'),
+            () => unawaited(_showAddDialog('memory')),
+          ),
+          const SizedBox(height: 6),
+          for (final entry in memEntries) _entryRow(entry),
+          if (userEntries.isNotEmpty || memEntries.isNotEmpty) ...[
+            const SizedBox(height: 28),
+            Center(
+              child: TextButton(
+                onPressed: _confirmClearAll,
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.crimsonError,
+                ),
+                child: Text(_tr('Clear all', 'सबै मेटाउनुहोस्')),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionLabel(String text) {
+    return Text(
+      text,
+      style: const TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+        color: AppColors.textSecondary,
+      ),
+    );
+  }
+
+  Widget _bucketHeader(String title, VoidCallback onAdd) {
+    return Row(
+      children: [
+        Expanded(child: _sectionLabel(title)),
+        IconButton(
+          onPressed: onAdd,
+          icon: const Icon(Icons.add_rounded, size: 20),
+          tooltip: _tr('Add', 'थप्नुहोस्'),
+        ),
+      ],
+    );
+  }
+
+  Widget _entryRow(MemoryEntry entry) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceLow,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              entry.content,
+              style: const TextStyle(
+                fontSize: 14,
+                height: 1.4,
+                color: AppColors.textPrimary,
+              ),
+            ),
+          ),
+          IconButton(
+            onPressed: () => unawaited(widget.memoryService.togglePin(entry)),
+            icon: Icon(
+              entry.pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+              size: 16,
+              color: entry.pinned
+                  ? AppColors.textPrimary
+                  : AppColors.textMuted,
+            ),
+            tooltip: _tr('Pin', 'पिन'),
+          ),
+          IconButton(
+            onPressed: () =>
+                unawaited(widget.memoryService.deleteEntry(entry.id)),
+            icon: const Icon(
+              Icons.close_rounded,
+              size: 17,
+              color: AppColors.textSecondary,
+            ),
+            tooltip: _tr('Delete', 'मेटाउनुहोस्'),
+          ),
+        ],
+      ),
+    );
+  }
+}

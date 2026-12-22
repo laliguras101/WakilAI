@@ -25,6 +25,35 @@ enum GeminiLiveStatus {
   error,
 }
 
+/// An attachment (image, video, PDF, or text file) shared into a Live session.
+class LiveAttachment {
+  final String name;
+  final String mimeType;
+  final int sizeBytes;
+  final String base64Data;
+  final Uint8List? previewBytes;
+
+  const LiveAttachment({
+    required this.name,
+    required this.mimeType,
+    required this.sizeBytes,
+    required this.base64Data,
+    this.previewBytes,
+  });
+
+  bool get isImage => mimeType.startsWith('image/');
+  bool get isVideo => mimeType.startsWith('video/');
+  bool get isPdf => mimeType == 'application/pdf';
+
+  String get formattedSize {
+    if (sizeBytes < 1024) return '$sizeBytes B';
+    if (sizeBytes < 1024 * 1024) {
+      return '${(sizeBytes / 1024).toStringAsFixed(0)} KB';
+    }
+    return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+}
+
 /// Realtime voice conversation with Gemini Live (`gemini-4-live`), relayed
 /// through the Wakil backend WebSocket (`/api/v1/live/ws`) so the Gemini API
 /// key stays server-side.
@@ -45,10 +74,23 @@ class GeminiLiveService extends ChangeNotifier {
   GeminiLiveStatus _status = GeminiLiveStatus.idle;
   String _userTranscript = '';
   String _assistantTranscript = '';
+  String _turnUserBuffer = '';
+  String _turnAssistantBuffer = '';
+  bool _userTurnFinished = false;
+  bool _assistantTurnFinished = false;
+  Timer? _captionClearTimer;
   String? _errorMessage;
   String? _modelName;
   double _level = 0;
   bool _muted = false;
+  bool _videoActive = false;
+  int? _videoTextureId;
+  int _videoRotationDegrees = 0;
+  bool _videoMirrored = false;
+  int _videoWidth = 1080;
+  int _videoHeight = 1440;
+  bool _videoFrontCamera = false;
+  final List<LiveAttachment> _attachments = <LiveAttachment>[];
 
   WebSocket? _socket;
   StreamSubscription<dynamic>? _socketSubscription;
@@ -62,14 +104,41 @@ class GeminiLiveService extends ChangeNotifier {
   String? get modelName => _modelName;
   double get level => _level;
   bool get isMuted => _muted;
+  bool get isVideoActive => _videoActive;
+  int? get videoTextureId => _videoTextureId;
+  int get videoRotationDegrees => _videoRotationDegrees;
+  bool get videoMirrored => _videoMirrored;
+  int get videoWidth => _videoWidth;
+  int get videoHeight => _videoHeight;
+  bool get videoFrontCamera => _videoFrontCamera;
+  List<LiveAttachment> get attachments =>
+      List<LiveAttachment>.unmodifiable(_attachments);
   bool get isActive =>
       _status == GeminiLiveStatus.connecting ||
       _status == GeminiLiveStatus.listening ||
       _status == GeminiLiveStatus.speaking;
   bool get isSpeaking => _status == GeminiLiveStatus.speaking;
 
+  void Function(Map<String, dynamic> event)? onMemoryEvent;
+  void Function(String userText, String assistantText)? onTurnCompleted;
+
+  void _emitTurnIfPresent({bool resetUser = true, bool resetAssistant = true}) {
+    final u = _turnUserBuffer.trim();
+    final a = _turnAssistantBuffer.trim();
+    if (resetUser) _turnUserBuffer = '';
+    if (resetAssistant) _turnAssistantBuffer = '';
+    if (u.isNotEmpty || a.isNotEmpty) {
+      onTurnCompleted?.call(u, a);
+    }
+  }
+
   /// Starts a live voice session. Returns `true` when the session is open.
-  Future<bool> start({String language = 'EN'}) async {
+  Future<bool> start({
+    String language = 'EN',
+    String? userId,
+    String? chatId,
+    bool temporaryChat = false,
+  }) async {
     if (isActive) {
       return true;
     }
@@ -77,6 +146,8 @@ class GeminiLiveService extends ChangeNotifier {
     _errorMessage = null;
     _userTranscript = '';
     _assistantTranscript = '';
+    _turnUserBuffer = '';
+    _turnAssistantBuffer = '';
     _level = 0;
     _muted = false;
     _setStatus(GeminiLiveStatus.connecting);
@@ -115,7 +186,13 @@ class GeminiLiveService extends ChangeNotifier {
       WebSocket socket;
       try {
         socket = await WebSocket.connect(
-          _liveUriFor(base, language).toString(),
+          _liveUriFor(
+            base,
+            language,
+            userId: userId,
+            chatId: chatId,
+            temporaryChat: temporaryChat,
+          ).toString(),
         ).timeout(_connectTimeout);
       } catch (_) {
         // The saved backend URL may be stale; refresh discovery and retry once.
@@ -127,7 +204,13 @@ class GeminiLiveService extends ChangeNotifier {
         }
         base = refreshed;
         socket = await WebSocket.connect(
-          _liveUriFor(base, language).toString(),
+          _liveUriFor(
+            base,
+            language,
+            userId: userId,
+            chatId: chatId,
+            temporaryChat: temporaryChat,
+          ).toString(),
         ).timeout(_connectTimeout);
       }
       if (!_sessionWanted) {
@@ -167,8 +250,212 @@ class GeminiLiveService extends ChangeNotifier {
       return;
     }
     _userTranscript = trimmed;
+    _turnUserBuffer = trimmed;
     _assistantTranscript = '';
+    _turnAssistantBuffer = '';
     _sendFrame({'type': 'text', 'text': trimmed});
+    notifyListeners();
+  }
+
+  /// Toggles live camera video streaming to Gemini Live.
+  Future<bool> toggleVideo() async {
+    if (_videoActive) {
+      await stopVideo();
+      return false;
+    }
+    if (!isActive) {
+      return false;
+    }
+    if (kIsWeb || !Platform.isAndroid) {
+      _errorMessage = 'Live camera is available on Android devices only.';
+      notifyListeners();
+      return false;
+    }
+    bool granted;
+    try {
+      granted =
+          await audioChannel.invokeMethod<bool>('hasCameraPermission') ?? false;
+    } on MissingPluginException {
+      _errorMessage = 'Camera capture is not available in this build.';
+      notifyListeners();
+      return false;
+    } catch (_) {
+      _errorMessage = 'Camera permission is required for Live video.';
+      notifyListeners();
+      return false;
+    }
+    if (!granted) {
+      _errorMessage = 'Camera permission is required for Live video.';
+      notifyListeners();
+      return false;
+    }
+    try {
+      final result = await audioChannel.invokeMapMethod<String, dynamic>(
+        'startVideoCapture',
+      );
+      if (result != null && result['textureId'] is num) {
+        _videoTextureId = (result['textureId'] as num).toInt();
+        _videoRotationDegrees = (result['rotation'] is num)
+            ? (result['rotation'] as num).toInt()
+            : 0;
+        _videoMirrored = result['mirror'] == true;
+        _videoWidth = (result['width'] is num)
+            ? (result['width'] as num).toInt()
+            : 1080;
+        _videoHeight = (result['height'] is num)
+            ? (result['height'] as num).toInt()
+            : 1440;
+        _videoFrontCamera = result['front'] == true;
+        _videoActive = true;
+        _errorMessage = null;
+        notifyListeners();
+        return true;
+      }
+      _errorMessage = 'Could not start camera preview.';
+      notifyListeners();
+      return false;
+    } catch (_) {
+      _errorMessage = 'Could not start camera preview.';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Switches between rear and front cameras while video is active.
+  Future<void> switchCamera() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      final result = await audioChannel.invokeMapMethod<String, dynamic>(
+        'switchCamera',
+      );
+      if (result != null && result['textureId'] is num) {
+        _videoTextureId = (result['textureId'] as num).toInt();
+        _videoRotationDegrees = (result['rotation'] is num)
+            ? (result['rotation'] as num).toInt()
+            : 0;
+        _videoMirrored = result['mirror'] == true;
+        _videoWidth = (result['width'] is num)
+            ? (result['width'] as num).toInt()
+            : 1080;
+        _videoHeight = (result['height'] is num)
+            ? (result['height'] as num).toInt()
+            : 1440;
+        _videoFrontCamera = result['front'] == true;
+        notifyListeners();
+      }
+    } catch (_) {
+      // Ignore camera flip errors.
+    }
+  }
+
+  /// Stops live camera streaming and releases the hardware preview texture.
+  Future<void> stopVideo() async {
+    if (!_videoActive && _videoTextureId == null) {
+      return;
+    }
+    _videoActive = false;
+    _videoTextureId = null;
+    notifyListeners();
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        await audioChannel.invokeMethod<void>('stopVideoCapture');
+      } catch (_) {
+        // Ignore native stop errors.
+      }
+    }
+  }
+
+  /// Opens the native Android picker for images, videos, PDFs, or text files
+  /// without requiring an active Live session (reusable in normal text chat).
+  static Future<LiveAttachment?> pickFile({List<String>? mimeTypes}) async {
+    if (kIsWeb || !Platform.isAndroid) {
+      return null;
+    }
+    try {
+      final result = await audioChannel.invokeMapMethod<String, dynamic>(
+        'pickFile',
+        mimeTypes == null ? null : <String, dynamic>{'mimeTypes': mimeTypes},
+      );
+      if (result == null) {
+        return null;
+      }
+      final name = (result['name'] ?? 'attachment').toString();
+      final mimeType = (result['mimeType'] ?? 'application/octet-stream')
+          .toString();
+      final sizeBytes = (result['size'] is num)
+          ? (result['size'] as num).toInt()
+          : 0;
+      final data = (result['data'] ?? '').toString();
+      if (data.isEmpty) {
+        return null;
+      }
+      Uint8List? previewBytes;
+      if (mimeType.startsWith('image/')) {
+        try {
+          previewBytes = base64Decode(data);
+        } catch (_) {
+          previewBytes = null;
+        }
+      }
+      return LiveAttachment(
+        name: name,
+        mimeType: mimeType,
+        sizeBytes: sizeBytes,
+        base64Data: data,
+        previewBytes: previewBytes,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Opens the native Android picker for images, videos, PDFs, or text files
+  /// and sends the selected file straight into the active Live session.
+  Future<LiveAttachment?> pickAndSendFile({List<String>? mimeTypes}) async {
+    if (kIsWeb || !Platform.isAndroid) {
+      _errorMessage = 'File picking is available on Android devices only.';
+      notifyListeners();
+      return null;
+    }
+    try {
+      final attachment = await pickFile(mimeTypes: mimeTypes);
+      if (attachment == null) {
+        return null;
+      }
+      _attachments.add(attachment);
+      _errorMessage = null;
+      if (isActive) {
+        _sendFrame({
+          'type': 'file',
+          'name': attachment.name,
+          'mimeType': attachment.mimeType,
+          'data': attachment.base64Data,
+        });
+      }
+      notifyListeners();
+      return attachment;
+    } on PlatformException catch (e) {
+      _errorMessage = e.message ?? 'Could not attach file.';
+      notifyListeners();
+      return null;
+    } catch (_) {
+      _errorMessage = 'Could not attach file.';
+      notifyListeners();
+      return null;
+    }
+  }
+
+  /// Removes an attachment chip from the inline live strip.
+  void removeAttachment(int index) {
+    if (index < 0 || index >= _attachments.length) return;
+    _attachments.removeAt(index);
+    notifyListeners();
+  }
+
+  /// Clears any pending non-fatal media error message.
+  void clearError() {
+    if (_errorMessage == null) return;
+    _errorMessage = null;
     notifyListeners();
   }
 
@@ -213,7 +500,19 @@ class GeminiLiveService extends ChangeNotifier {
         // Best effort.
       }
     }
+    _captionClearTimer?.cancel();
+    _captionClearTimer = null;
+    _emitTurnIfPresent();
     await _releaseAudio();
+    _videoActive = false;
+    _videoTextureId = null;
+    _userTranscript = '';
+    _assistantTranscript = '';
+    _turnUserBuffer = '';
+    _turnAssistantBuffer = '';
+    _userTurnFinished = false;
+    _assistantTurnFinished = false;
+    _attachments.clear();
     if (_status != GeminiLiveStatus.idle) {
       _status = GeminiLiveStatus.idle;
       _level = 0;
@@ -244,6 +543,17 @@ class GeminiLiveService extends ChangeNotifier {
           if (args['level'] is num) {
             _level = (args['level'] as num).toDouble().clamp(0.0, 1.0);
             notifyListeners();
+          }
+        }
+      } else if (call.method == 'onVideoFrame') {
+        final args = call.arguments;
+        if (args is Map && args['data'] is String) {
+          if (_videoActive && _socket != null) {
+            _sendFrame({
+              'type': 'video',
+              'data': args['data'] as String,
+              'mimeType': (args['mimeType'] as String?) ?? 'image/jpeg',
+            });
           }
         }
       }
@@ -287,6 +597,8 @@ class GeminiLiveService extends ChangeNotifier {
         // Audio is forwarded straight to the native AudioTrack.
         final data = frame['data'];
         if (data is String && data.isNotEmpty) {
+          _captionClearTimer?.cancel();
+          _userTurnFinished = true;
           if (_status != GeminiLiveStatus.speaking) {
             _setStatus(GeminiLiveStatus.speaking);
           }
@@ -294,35 +606,100 @@ class GeminiLiveService extends ChangeNotifier {
         }
         break;
       case 'userTranscript':
-        final text = frame['text'];
-        if (text is String && text.isNotEmpty) {
-          _userTranscript = _appendTranscript(_userTranscript, text);
+        final rawText = frame['text'];
+        if (rawText is String && rawText.isNotEmpty) {
+          final text = _normalizeWakilBrandText(rawText);
+          _captionClearTimer?.cancel();
+          if (_userTurnFinished) {
+            _userTranscript = text.trimLeft();
+            _turnUserBuffer = text.trimLeft();
+            _assistantTranscript = '';
+            _turnAssistantBuffer = '';
+            _userTurnFinished = false;
+            _assistantTurnFinished = false;
+          } else {
+            _userTranscript = _appendTranscript(_userTranscript, text);
+            _turnUserBuffer = _appendTranscript(_turnUserBuffer, text);
+          }
+          if (frame['finished'] == true) {
+            _userTurnFinished = true;
+          }
           notifyListeners();
         }
         break;
       case 'assistantTranscript':
         final text = frame['text'];
         if (text is String && text.isNotEmpty) {
-          _assistantTranscript = _appendTranscript(_assistantTranscript, text);
+          _captionClearTimer?.cancel();
+          _userTurnFinished = true;
+          if (_assistantTurnFinished) {
+            _assistantTranscript = text.trimLeft();
+            _turnAssistantBuffer = text.trimLeft();
+            _assistantTurnFinished = false;
+          } else {
+            _assistantTranscript = _appendTranscript(
+              _assistantTranscript,
+              text,
+            );
+            _turnAssistantBuffer = _appendTranscript(
+              _turnAssistantBuffer,
+              text,
+            );
+          }
+          if (frame['finished'] == true) {
+            _assistantTurnFinished = true;
+          }
           notifyListeners();
         }
         break;
       case 'assistantText':
         final text = frame['text'];
         if (text is String && text.isNotEmpty) {
-          _assistantTranscript = _appendTranscript(_assistantTranscript, text);
+          _captionClearTimer?.cancel();
+          _userTurnFinished = true;
+          if (_assistantTurnFinished) {
+            _assistantTranscript = text.trimLeft();
+            _turnAssistantBuffer = text.trimLeft();
+            _assistantTurnFinished = false;
+          } else {
+            _assistantTranscript = _appendTranscript(
+              _assistantTranscript,
+              text,
+            );
+            _turnAssistantBuffer = _appendTranscript(
+              _turnAssistantBuffer,
+              text,
+            );
+          }
           notifyListeners();
         }
         break;
       case 'turnComplete':
         if (isActive) {
+          _emitTurnIfPresent();
           _status = GeminiLiveStatus.listening;
           _level = 0;
+          _userTurnFinished = true;
+          _assistantTurnFinished = true;
+          // Clear previous user caption right away so turns never stack up.
+          _userTranscript = '';
+          _captionClearTimer?.cancel();
+          _captionClearTimer = Timer(const Duration(seconds: 3), () {
+            if (_assistantTurnFinished && _status == GeminiLiveStatus.listening) {
+              _assistantTranscript = '';
+              notifyListeners();
+            }
+          });
           notifyListeners();
         }
         break;
       case 'interrupted':
+        _emitTurnIfPresent();
+        _captionClearTimer?.cancel();
         _assistantTranscript = '';
+        _userTurnFinished = true;
+        _assistantTurnFinished = true;
+        unawaited(audioChannel.invokeMethod<void>('flushPlayback'));
         if (isActive) {
           _status = GeminiLiveStatus.listening;
           notifyListeners();
@@ -332,6 +709,12 @@ class GeminiLiveService extends ChangeNotifier {
         _fail(
           (frame['message'] as String?) ?? 'Gemini Live reported an error.',
         );
+        break;
+      case 'memoryUpdated':
+        final ev = frame['event'];
+        if (ev is Map) {
+          onMemoryEvent?.call(Map<String, dynamic>.from(ev));
+        }
         break;
       default:
         break;
@@ -420,7 +803,13 @@ class GeminiLiveService extends ChangeNotifier {
     return base ?? BackendDiscovery.platformFallback;
   }
 
-  Uri _liveUriFor(String baseUrl, String language) {
+  Uri _liveUriFor(
+    String baseUrl,
+    String language, {
+    String? userId,
+    String? chatId,
+    bool temporaryChat = false,
+  }) {
     final lang = language.trim().toUpperCase() == 'NP' ? 'NP' : 'EN';
     var raw = baseUrl.trim();
     if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
@@ -428,15 +817,35 @@ class GeminiLiveService extends ChangeNotifier {
     }
     final parsed = Uri.parse(raw);
     final scheme = parsed.scheme == 'https' ? 'wss' : 'ws';
+    final params = <String, String>{
+      'language': lang,
+      if (userId != null && userId.trim().isNotEmpty) 'userId': userId.trim(),
+      if (chatId != null && chatId.trim().isNotEmpty) 'chatId': chatId.trim(),
+      if (temporaryChat) 'temporaryChat': 'true',
+    };
     return parsed.replace(
       scheme: scheme,
       path: '/api/v1/live/ws',
-      queryParameters: {'language': lang},
+      queryParameters: params,
     );
+  }
+
+  static final RegExp _wakilPhoneticEnRe = RegExp(
+    r'\b(?:vakil|bakil|vakeel|bakeel|wakeel|wakell|waqil|vaquil|baqil|'
+    r'wakhil|vakhil|bakhil|wekil|vekil|bekil|vakheel|bakheel|wakheel|wacil|vacil)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _wakilPhoneticNeRe = RegExp(r'(?:वाकील|बकिल|भकिल|बाकिल|भाकिल)');
+
+  static String _normalizeWakilBrandText(String raw) {
+    return raw
+        .replaceAll(_wakilPhoneticEnRe, 'Wakil')
+        .replaceAll(_wakilPhoneticNeRe, 'वाकिल');
   }
 
   @override
   void dispose() {
+    _captionClearTimer?.cancel();
     _sessionWanted = false;
     unawaited(stop());
     audioChannel.setMethodCallHandler(null);

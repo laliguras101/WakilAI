@@ -278,6 +278,12 @@ class WakilTheme {
           fontWeight: FontWeight.w600,
           color: AppColors.textPrimary,
         ),
+        secondaryLabelStyle: const TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: AppColors.surfacePure,
+        ),
+        checkmarkColor: AppColors.surfacePure,
         shape: const StadiumBorder(),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       ),

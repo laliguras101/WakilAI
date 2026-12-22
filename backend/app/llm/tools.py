@@ -17,6 +17,8 @@ from app.schemas import CategoryEnum, RetrievedChunk, WebSearchResult
 
 TOOL_SEARCH_LAW = "search_nepal_law"
 TOOL_SEARCH_WEB = "search_web"
+TOOL_MEMORY = "memory"
+TOOL_SESSION_SEARCH = "session_search"
 
 _CATEGORY_VALUES = [c.value for c in CategoryEnum]
 
@@ -70,10 +72,55 @@ _SEARCH_WEB_PARAMETERS: dict[str, Any] = {
 }
 
 
+_MEMORY_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": ["add", "replace", "remove"],
+            "description": "Whether to add a new fact, replace an outdated one, or remove a fact.",
+        },
+        "bucket": {
+            "type": "string",
+            "enum": ["user", "memory"],
+            "description": (
+                "'user' for identity/preferences (name, language, style, district/province); "
+                "'memory' for durable legal context or recurring topics."
+            ),
+        },
+        "content": {
+            "type": "string",
+            "description": "Short single-sentence fact to save or replacement text. Never store IDs, passwords, OTPs, or bank numbers.",
+        },
+        "old_text": {
+            "type": "string",
+            "description": "Short substring matching the existing entry to replace or remove.",
+        },
+    },
+    "required": ["action", "bucket"],
+}
+
+_SESSION_SEARCH_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "query": {
+            "type": "string",
+            "description": "Keywords to search in the user's past non-temporary conversations.",
+        },
+        "limit": {
+            "type": "integer",
+            "description": "Max excerpts to return (1-8). Default 5.",
+        },
+    },
+    "required": ["query"],
+}
+
+
 def gemini_function_declarations(
     *,
     include_rag: bool = True,
     include_web: bool = True,
+    include_memory: bool = False,
 ) -> list[dict[str, Any]]:
     """Return Gemini-style function declarations (`name`, `description`, `parameters`)."""
     declarations: list[dict[str, Any]] = []
@@ -97,12 +144,37 @@ def gemini_function_declarations(
             {
                 "name": TOOL_SEARCH_WEB,
                 "description": (
-                    "Search the live web through SearXNG for current or external information: "
-                    "recent legal amendments, ordinances, bills, gazette notices, news, recent "
-                    "Supreme Court judgments, or any general topic not covered by the local "
-                    "law database."
+                    "Search the live web for current or external information: "
+                    "recent legal amendments, ordinances, bills, gazette notices, news, current "
+                    "officeholders, recent Supreme Court judgments, or topics not covered by the "
+                    "local law database. For existing Nepal statutes/codes/sections, call "
+                    "`search_nepal_law` FIRST instead of `search_web`."
                 ),
                 "parameters": copy.deepcopy(_SEARCH_WEB_PARAMETERS),
+            }
+        )
+    if include_memory:
+        declarations.append(
+            {
+                "name": TOOL_MEMORY,
+                "description": (
+                    "Save, replace, or remove a concise durable fact about this user in their "
+                    "bounded personal memory (`user` profile or `memory` facts). Use sparingly "
+                    "only for genuinely helpful facts, explicit 'remember this' requests, or "
+                    "corrections to outdated info. NEVER store citizenship/passport/license/bank "
+                    "numbers, OTPs, or passwords."
+                ),
+                "parameters": copy.deepcopy(_MEMORY_PARAMETERS),
+            }
+        )
+        declarations.append(
+            {
+                "name": TOOL_SESSION_SEARCH,
+                "description": (
+                    "Search the user's own past conversations when they refer to something "
+                    "discussed earlier or when prior context would make your answer more accurate."
+                ),
+                "parameters": copy.deepcopy(_SESSION_SEARCH_PARAMETERS),
             }
         )
     return declarations
@@ -112,10 +184,15 @@ def openai_tool_specs(
     *,
     include_rag: bool = True,
     include_web: bool = True,
+    include_memory: bool = False,
 ) -> list[dict[str, Any]]:
     """Return OpenAI-compatible `tools` entries built from the same declarations."""
     specs: list[dict[str, Any]] = []
-    for decl in gemini_function_declarations(include_rag=include_rag, include_web=include_web):
+    for decl in gemini_function_declarations(
+        include_rag=include_rag,
+        include_web=include_web,
+        include_memory=include_memory,
+    ):
         specs.append(
             {
                 "type": "function",
@@ -144,9 +221,27 @@ class ToolRunState:
 
     citations: list[RetrievedChunk] = field(default_factory=list)
     web_results: list[WebSearchResult] = field(default_factory=list)
+    nkp_precedents: list[dict[str, Any]] = field(default_factory=list)
     rag_called: bool = False
     web_called: bool = False
+    nkp_called: bool = False
     calls: list[dict[str, Any]] = field(default_factory=list)
+    tool_steps: list[str] = field(default_factory=list)
+    memory_events: list[dict[str, Any]] = field(default_factory=list)
+
+    def add_step(self, label: str) -> None:
+        clean = (label or "").strip()
+        if clean and (not self.tool_steps or self.tool_steps[-1] != clean):
+            self.tool_steps.append(clean)
+
+    def add_nkp_precedents(self, items: Sequence[Mapping[str, Any]]) -> None:
+        seen = {(p.get("url") or "").strip().lower() for p in self.nkp_precedents}
+        for item in items:
+            url = str(item.get("url") or "").strip().lower()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            self.nkp_precedents.append(dict(item))
 
     def add_citations(self, chunks: Sequence[RetrievedChunk]) -> None:
         seen = {c.chunk_id for c in self.citations}

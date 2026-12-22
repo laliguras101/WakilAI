@@ -30,15 +30,27 @@ typedef PromptRagStreamTransport = Stream<PromptStreamEvent> Function(
 @immutable
 class PromptStreamEvent {
   final String? tokenDelta;
+  final String? thinkingDelta;
+  final String? thinkingKind; // 'thought' | 'step'
   final List<String>? citations;
   final List<StatuteCitationDetail>? citationDetails;
+  final List<NkpPrecedentItem>? nkpPrecedents;
+  final bool? usedRag;
+  final bool? usedNkp;
+  final List<String>? toolSteps;
   final String? language;
   final PromptRagReply? finalReply;
 
   const PromptStreamEvent({
     this.tokenDelta,
+    this.thinkingDelta,
+    this.thinkingKind,
     this.citations,
     this.citationDetails,
+    this.nkpPrecedents,
+    this.usedRag,
+    this.usedNkp,
+    this.toolSteps,
     this.language,
     this.finalReply,
   });
@@ -497,10 +509,43 @@ class PromptBackendService extends ChangeNotifier {
 
     Future<void> handleStream(PromptRagStreamTransport streamFn) async {
       final buffer = StringBuffer();
+      final thinkingBuffer = StringBuffer();
+      final toolSteps = <String>[];
       List<String> metaCitations = const <String>[];
       List<StatuteCitationDetail> metaCitationDetails =
           const <StatuteCitationDetail>[];
+      List<NkpPrecedentItem> metaNkpPrecedents = const <NkpPrecedentItem>[];
+      bool metaUsedRag = false;
+      bool metaUsedNkp = false;
       String streamLanguage = language;
+
+      void emitStreamingSnapshot() {
+        final streamingRecord = PromptMessageRecord(
+          id: assistantId,
+          userId: _userId,
+          chatId: _chatId,
+          sender: 'ASSISTANT',
+          content: buffer.toString(),
+          modality: activeModality,
+          detectedScript: PromptScriptDetector.detect(buffer.toString()),
+          citations: metaCitations,
+          citationDetails: metaCitationDetails,
+          thinking: thinkingBuffer.toString(),
+          toolSteps: List<String>.from(toolSteps),
+          usedRag: metaUsedRag,
+          usedNkp: metaUsedNkp,
+          nkpPrecedents: metaNkpPrecedents,
+          isStreaming: true,
+          createdAt: assistantTimestamp,
+        );
+        if (streamingIndex == -1) {
+          streamingIndex = _messages.length;
+          _messages.add(streamingRecord);
+        } else {
+          _messages[streamingIndex] = streamingRecord;
+        }
+        _notifySafe();
+      }
 
       await for (final event in streamFn(
         rawText,
@@ -508,37 +553,55 @@ class PromptBackendService extends ChangeNotifier {
         activeModality,
         priorHistory,
       )) {
+        var changed = false;
         if (event.citations != null) {
           metaCitations = event.citations!;
+          changed = true;
         }
         if (event.citationDetails != null) {
           metaCitationDetails = event.citationDetails!;
+          changed = true;
+        }
+        if (event.usedRag != null) {
+          metaUsedRag = event.usedRag!;
+          changed = true;
+        }
+        if (event.usedNkp != null) {
+          metaUsedNkp = event.usedNkp!;
+          changed = true;
+        }
+        if (event.nkpPrecedents != null) {
+          metaNkpPrecedents = event.nkpPrecedents!;
+          changed = true;
+        }
+        if (event.toolSteps != null) {
+          for (final step in event.toolSteps!) {
+            if (step.trim().isNotEmpty && !toolSteps.contains(step.trim())) {
+              toolSteps.add(step.trim());
+              changed = true;
+            }
+          }
         }
         if (event.language != null) {
           streamLanguage = event.language!;
         }
+        if (event.thinkingDelta != null && event.thinkingDelta!.isNotEmpty) {
+          if (event.thinkingKind == 'step') {
+            final clean = event.thinkingDelta!.trim();
+            if (clean.isNotEmpty && !toolSteps.contains(clean)) {
+              toolSteps.add(clean);
+            }
+          } else {
+            thinkingBuffer.write(event.thinkingDelta);
+          }
+          changed = true;
+        }
         if (event.tokenDelta != null && event.tokenDelta!.isNotEmpty) {
           buffer.write(event.tokenDelta);
-          final streamingRecord = PromptMessageRecord(
-            id: assistantId,
-            userId: _userId,
-            chatId: _chatId,
-            sender: 'ASSISTANT',
-            content: buffer.toString(),
-            modality: activeModality,
-            detectedScript: PromptScriptDetector.detect(buffer.toString()),
-            citations: metaCitations,
-            citationDetails: metaCitationDetails,
-            isStreaming: true,
-            createdAt: assistantTimestamp,
-          );
-          if (streamingIndex == -1) {
-            streamingIndex = _messages.length;
-            _messages.add(streamingRecord);
-          } else {
-            _messages[streamingIndex] = streamingRecord;
-          }
-          _notifySafe();
+          changed = true;
+        }
+        if (changed) {
+          emitStreamingSnapshot();
         }
         if (event.finalReply != null) {
           reply = event.finalReply;
@@ -552,7 +615,11 @@ class PromptBackendService extends ChangeNotifier {
           citations: metaCitations,
           citationDetails: metaCitationDetails,
           provider: 'fastapi-rag-stream',
-          usedRag: metaCitations.isNotEmpty,
+          usedRag: metaUsedRag && metaCitations.isNotEmpty,
+          usedNkp: metaUsedNkp && metaNkpPrecedents.isNotEmpty,
+          nkpPrecedents: metaNkpPrecedents,
+          thinking: thinkingBuffer.toString().trim(),
+          toolSteps: toolSteps,
         );
       }
     }
@@ -602,15 +669,24 @@ class PromptBackendService extends ChangeNotifier {
     }
 
     final resolvedReply = reply!;
-    final inlineTakeaways = StatutoryTakeawayParser.parse(
-      resolvedReply.answer,
-      citations: resolvedReply.citations,
-    );
-    final resolvedTakeaways = resolvedReply.takeaways.isNotEmpty
-        ? resolvedReply.takeaways
-        : inlineTakeaways;
+    final hasCanvasTag =
+        resolvedReply.answer.toLowerCase().contains('<canvas-doc') ||
+        resolvedReply.answer.toLowerCase().contains('</canvas-doc');
+    final inlineTakeaways = hasCanvasTag
+        ? const <StatutoryTakeaway>[]
+        : StatutoryTakeawayParser.parse(
+            resolvedReply.answer,
+            citations: resolvedReply.citations,
+          );
+    final resolvedTakeaways = hasCanvasTag
+        ? const <StatutoryTakeaway>[]
+        : (resolvedReply.takeaways.isNotEmpty
+              ? resolvedReply.takeaways
+              : inlineTakeaways);
     var resolvedAnswer = resolvedReply.answer;
-    if (resolvedTakeaways.isNotEmpty && inlineTakeaways.isEmpty) {
+    if (!hasCanvasTag &&
+        resolvedTakeaways.isNotEmpty &&
+        inlineTakeaways.isEmpty) {
       final split = StatutoryTakeawayParser.splitContent(
         resolvedReply.answer,
         citations: resolvedReply.citations,
@@ -640,6 +716,11 @@ class PromptBackendService extends ChangeNotifier {
       citations: effectiveReply.citations,
       takeaways: effectiveReply.takeaways,
       citationDetails: effectiveReply.citationDetails,
+      thinking: effectiveReply.thinking,
+      toolSteps: effectiveReply.toolSteps,
+      usedRag: effectiveReply.usedRag,
+      usedNkp: effectiveReply.usedNkp,
+      nkpPrecedents: effectiveReply.nkpPrecedents,
       hasCanvasDoc: false,
       canvasDocId: '',
       flagged: false,
@@ -945,7 +1026,31 @@ class PromptBackendService extends ChangeNotifier {
                 yield PromptStreamEvent(
                   citations: citations,
                   citationDetails: parseStatuteCitationDetails(rawCitations),
+                  nkpPrecedents: parseNkpPrecedents(decoded['nkp_precedents']),
+                  usedRag: decoded['used_rag'] == true,
+                  usedNkp: decoded['used_nkp'] == true,
+                  toolSteps: decoded['tool_steps'] is List
+                      ? (decoded['tool_steps'] as List)
+                            .map((e) => e.toString())
+                            .toList()
+                      : null,
                   language: decoded['language'] as String?,
+                );
+              } else if (currentEvent == 'thinking') {
+                final delta = decoded['delta'] as String? ?? '';
+                if (delta.isNotEmpty) {
+                  yield PromptStreamEvent(
+                    thinkingDelta: delta,
+                    thinkingKind: decoded['kind'] as String? ?? 'thought',
+                  );
+                }
+              } else if (currentEvent == 'nkp') {
+                final step = decoded['step'] as String?;
+                yield PromptStreamEvent(
+                  usedNkp: decoded['used_nkp'] == true,
+                  nkpPrecedents: parseNkpPrecedents(decoded['nkp_precedents']),
+                  thinkingDelta: (step != null && step.isNotEmpty) ? step : null,
+                  thinkingKind: (step != null && step.isNotEmpty) ? 'step' : null,
                 );
               } else if (currentEvent == 'token') {
                 final delta = decoded['delta'] as String? ?? '';
