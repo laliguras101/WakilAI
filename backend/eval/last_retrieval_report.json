@@ -1,0 +1,77 @@
+{
+  "mode": "retrieval",
+  "top_k": 6,
+  "total_rag_items": 95,
+  "overall_act_recall": 0.9895,
+  "overall_section_recall": 1.0,
+  "by_category": {
+    "civil_tenancy": {
+      "total": 12,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1043.2
+    },
+    "companies_tax": {
+      "total": 10,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1290.4
+    },
+    "constitution": {
+      "total": 12,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1115.5
+    },
+    "consumer_traffic": {
+      "total": 10,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1101.2
+    },
+    "criminal_penal": {
+      "total": 12,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 990.9
+    },
+    "cyber_eta": {
+      "total": 10,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1613.1
+    },
+    "family_property": {
+      "total": 10,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1299.5
+    },
+    "labour": {
+      "total": 10,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1230.2
+    },
+    "multilingual_edge": {
+      "total": 9,
+      "act_recall": 0.889,
+      "section_recall": 1.0,
+      "avg_ms": 1288.2
+    }
+  },
+  "failures": [
+    {
+      "id": "multi-09",
+      "category": "multilingual_edge",
+      "query": "cheque bounce bhaye kasari firyad garne nepal ma?",
+      "act_hit": false,
+      "section_hit": true,
+      "top_hits": [
+        "मुलुकी देवानी कार्यविधि नियमावली२०७५ sec=9 (0.0337)",
+        "मुलुकी देवानी कार्यविधि ऐन २०७४ sec=1 (0.0310)",
+        "मुलुकी फौजदारी कार्यविधि नियमावली २०७५ sec=17 (0.0276)"
+      ]
+    }
+  ]
+}

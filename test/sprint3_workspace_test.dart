@@ -1165,7 +1165,7 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(notifiedLanguage, 'NP');
-          expect(find.text('+ नयाँ कानुनी जिज्ञासा'), findsOneWidget);
+          expect(find.text('नयाँ कानुनी जिज्ञासा'), findsOneWidget);
           expect(find.text('साइन आउट'), findsOneWidget);
 
           // Close drawer and check main workspace labels switched to Nepali.

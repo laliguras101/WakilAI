@@ -18,6 +18,7 @@ from app.schemas import RetrievedChunk, WebSearchMode, WebSearchResponse, WebSea
 logger = logging.getLogger(__name__)
 
 NEPAL_LEGAL_DOMAINS: tuple[str, ...] = (
+    "nkp.gov.np",
     "lawcommission.gov.np",
     "supremecourt.gov.np",
     "rajpatra.dop.gov.np",
@@ -268,7 +269,7 @@ class LiveWebSearchService:
         from ddgs import DDGS
 
         candidate_queries: list[str] = []
-        if domains and len(domains) <= 5:
+        if domains and len(domains) <= 5 and "site:" not in query.lower():
             site_clause = " OR ".join(f"site:{d}" for d in domains)
             candidate_queries.append(f"{query} ({site_clause})")
         if nepal_legal_only and "nepal" not in query.lower():

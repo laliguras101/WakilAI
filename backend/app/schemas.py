@@ -339,6 +339,14 @@ class ChatMessageItem(BaseModel):
     content: str = Field(..., description="Message text content.")
 
 
+class ChatAttachmentItem(BaseModel):
+    """Inline file/image/PDF attachment sent with a chat query."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    mime_type: str = Field(default="application/octet-stream", max_length=120)
+    data: str = Field(..., min_length=1, description="Base64-encoded file bytes.")
+
+
 class ChatRequest(BaseModel):
     """Native WakilAI legal chat request supporting hybrid RAG, web search, and any LLM."""
 
@@ -372,6 +380,22 @@ class ChatRequest(BaseModel):
         description="Client prompt input modality: `text`, `mic_dictation`, or `live_voice`.",
     )
     stream: bool = Field(default=False, description="Whether streaming SSE is requested.")
+    user_id: Optional[str] = Field(
+        default=None,
+        description="Optional caller user identifier for per-user Hermes memory isolation (overridden by verified Firebase sub when auth is required).",
+    )
+    chat_id: Optional[str] = Field(
+        default=None,
+        description="Optional chat session ID for FTS5 episodic recall indexing.",
+    )
+    temporary_chat: bool = Field(
+        default=False,
+        description="When true, skips reading/writing memory and past-chat indexing.",
+    )
+    attachments: list[ChatAttachmentItem] = Field(
+        default_factory=list,
+        description="Optional images, PDFs, or text documents attached to this turn.",
+    )
 
 
 _DEVANAGARI_DIGITS_MAP = str.maketrans("०१२३४५६७८९", "0123456789")
@@ -442,6 +466,18 @@ class StatutoryTakeaway(BaseModel):
         return self
 
 
+class NkpPrecedentRecord(BaseModel):
+    """Real NKP / Supreme Court precedent discovered from server web search or cache."""
+
+    id: str = Field(default="", description="Stable cache record ID.")
+    decision_id: str = Field(default="", description="Extracted NKP decision number if present.")
+    title: str = Field(..., description="Decision or page title.")
+    snippet: str = Field(default="", description="Short relevant excerpt from the ruling.")
+    url: str = Field(..., description="Source URL on nkp.gov.np or supremecourt.gov.np.")
+    domain: str = Field(default="nkp.gov.np", description="Source hostname.")
+    source: str = Field(default="nkp_web", description="`nkp_web` or `nkp_cache`.")
+
+
 class ChatResponse(BaseModel):
     """Structured WakilAI legal RAG chat response with grounded statutory and web citations."""
 
@@ -449,8 +485,9 @@ class ChatResponse(BaseModel):
     language: str = Field(default="EN", description="Resolved output language (`EN` or `NP`).")
     provider: str = Field(default="", description="Resolved LLM provider used.")
     model: str = Field(default="", description="Resolved LLM model ID used.")
-    used_rag: bool = Field(default=False, description="Whether hybrid RAG retrieval was executed.")
+    used_rag: bool = Field(default=False, description="Whether hybrid RAG retrieval returned real sources.")
     used_web_search: bool = Field(default=False, description="Whether live web search was executed.")
+    used_nkp: bool = Field(default=False, description="Whether real NKP / Supreme Court precedents were matched.")
     citations: list[RetrievedChunk] = Field(
         default_factory=list,
         description="Retrieved statutory chunks provided as grounding context.",
@@ -459,13 +496,33 @@ class ChatResponse(BaseModel):
         default_factory=list,
         description="Live web search results provided as supplementary context.",
     )
+    nkp_precedents: list[NkpPrecedentRecord] = Field(
+        default_factory=list,
+        description="Real NKP / Supreme Court precedents discovered from cache or live web lookup.",
+    )
     takeaways: list[StatutoryTakeaway] = Field(
         default_factory=list,
         description="Numbered statutory takeaways extracted from the grounded answer.",
     )
+    thinking: str = Field(
+        default="",
+        description="Real Gemini reasoning/thought summary text emitted during generation.",
+    )
+    tool_steps: list[str] = Field(
+        default_factory=list,
+        description="Ordered log of real retrieval/search steps executed for this turn.",
+    )
+    grounding_report: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="Lightweight deterministic claim verification summary (sections, deadlines, amounts).",
+    )
     usage: dict[str, Any] = Field(
         default_factory=dict,
         description="Token usage stats if reported by the upstream provider.",
+    )
+    memory_events: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Audit events for memories saved/updated/removed during this turn (supports Undo pill).",
     )
     latency_ms: Optional[float] = Field(default=None, description="End-to-end request duration in milliseconds.")
 

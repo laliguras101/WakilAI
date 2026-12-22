@@ -225,8 +225,51 @@ class _LiveVoiceSheetState extends State<LiveVoiceSheet>
         _live.status == GeminiLiveStatus.speaking;
     final maxHeight = MediaQuery.sizeOf(context).height * 0.94;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final darkSheetTheme = Theme.of(context).copyWith(
+      brightness: Brightness.dark,
+      colorScheme: Theme.of(context).colorScheme.copyWith(
+        brightness: Brightness.dark,
+        surface: const Color(0xFF181920),
+        onSurface: _liveTextPrimary,
+        surfaceContainerLowest: const Color(0xFF0E0F14),
+        surfaceContainerLow: const Color(0xFF1A1C24),
+        surfaceContainer: const Color(0xFF222530),
+        primary: _liveTextPrimary,
+        onPrimary: _liveBgTop,
+      ),
+      inputDecorationTheme: const InputDecorationTheme(
+        filled: false,
+        fillColor: Colors.transparent,
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        disabledBorder: InputBorder.none,
+        errorBorder: InputBorder.none,
+        focusedErrorBorder: InputBorder.none,
+        hintStyle: TextStyle(fontSize: 12.5, color: _liveTextMuted),
+      ),
+      chipTheme: Theme.of(context).chipTheme.copyWith(
+        backgroundColor: _liveSurface,
+        selectedColor: _liveTextPrimary,
+        disabledColor: _liveSurface,
+        side: const BorderSide(color: _liveHairline),
+        shape: const StadiumBorder(),
+        labelStyle: const TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          color: _liveTextPrimary,
+        ),
+        secondaryLabelStyle: const TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: _liveBgTop,
+        ),
+      ),
+    );
 
-    return Padding(
+    return Theme(
+      data: darkSheetTheme,
+      child: Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
       child: Container(
         key: const Key('us17_live_voice_sheet'),
@@ -380,6 +423,7 @@ class _LiveVoiceSheetState extends State<LiveVoiceSheet>
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -672,22 +716,36 @@ class _LiveVoiceSheetState extends State<LiveVoiceSheet>
   Widget _buildPresetChip(({String label, String transcript}) preset) {
     final selected = _selectedTranscript == preset.transcript;
     return ChoiceChip(
-      label: Text(preset.label),
+      label: Text(
+        preset.label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+          color: selected ? _liveBgTop : _liveTextPrimary,
+        ),
+      ),
       selected: selected,
       onSelected: (_) {
         setState(() {
           _selectedTranscript = preset.transcript;
         });
       },
+      color: WidgetStateProperty.resolveWith<Color>(
+        (states) => states.contains(WidgetState.selected)
+            ? _liveTextPrimary
+            : const Color(0x1FFFFFFF),
+      ),
       selectedColor: _liveTextPrimary,
-      backgroundColor: _liveSurface,
+      backgroundColor: const Color(0x1FFFFFFF),
       labelStyle: TextStyle(
         fontSize: 12,
-        fontWeight: FontWeight.w500,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
         color: selected ? _liveBgTop : _liveTextPrimary,
       ),
       showCheckmark: false,
-      side: BorderSide(color: selected ? _liveTextPrimary : _liveHairline),
+      side: BorderSide(
+        color: selected ? _liveTextPrimary : const Color(0x33FFFFFF),
+      ),
       shape: const StadiumBorder(),
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       visualDensity: VisualDensity.compact,
@@ -781,7 +839,18 @@ class _LiveVoiceSheetState extends State<LiveVoiceSheet>
               cursorColor: _liveTextPrimary,
               decoration: InputDecoration(
                 isDense: true,
+                filled: false,
+                fillColor: Colors.transparent,
+                contentPadding: const EdgeInsets.symmetric(
+                  vertical: 10,
+                  horizontal: 2,
+                ),
                 border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                disabledBorder: InputBorder.none,
+                errorBorder: InputBorder.none,
+                focusedErrorBorder: InputBorder.none,
                 hintText: canType
                     ? _tr('Ask Wakil anything…', 'वकिललाई सोध्नुहोस्…')
                     : _tr(

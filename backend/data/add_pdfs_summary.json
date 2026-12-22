@@ -1,0 +1,37 @@
+{
+ "source": "C:\\Users\\bhugo\\Downloads\\law_commission_pdfs-20261216T024839Z-1-001\\law_commission_pdfs",
+ "out": "C:\\Users\\bhugo\\OneDrive\\Documents\\Wakil\\WakilAI\\backend\\data",
+ "files_total": 744,
+ "skipped_existing_sha": 10,
+ "skipped_md_title": 4,
+ "processed_candidates": 730,
+ "docs_indexed": 730,
+ "duplicates_in_batch": [],
+ "errors": [],
+ "backfilled_docs": 0,
+ "backfilled_chunks": 0,
+ "new_chunks_indexed": 47422,
+ "chunks_dropped_low_quality": 1,
+ "extract_seconds": 2653.2,
+ "index_seconds": 1953.3,
+ "manifest_documents": 748,
+ "bm25_chunks": 53598,
+ "qdrant_points": 53598,
+ "embedding_provider": "fastembed",
+ "categories_new": {
+  "CODES": 398,
+  "CONSTITUTION": 2,
+  "DIRECTIVES": 330
+ },
+ "languages_new": {
+  "EN": 45,
+  "NE": 684,
+  "BILINGUAL": 1
+ },
+ "skip_md_title_files": [
+  "Acts\\The-Consumer-Protection-Act-2075-2018.pdf",
+  "Acts\\The-Labor-Act-2017-2074.pdf",
+  "Acts\\कम्पनी-ऐन-२०६३.pdf",
+  "Constitution\\Constitution-of-Nepal.pdf"
+ ]
+}

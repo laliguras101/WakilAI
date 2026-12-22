@@ -153,7 +153,9 @@ class LLMStreamChunk:
     model: str
     finish_reason: Optional[str] = None
     usage: Optional[dict[str, int]] = None
-    # Set on agentic streams after a tool round completes: {"type": "tool_result", "name": ...}
+    # Real Gemini reasoning/thought summary delta (when emitted by model).
+    thought_delta: str = ""
+    # Set on agentic streams around tool rounds: {"type": "tool_start"|"tool_result", "name": ...}
     tool_event: Optional[dict[str, Any]] = None
 
 
@@ -340,6 +342,7 @@ class _AgentRoundResult:
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish_reason: str = "stop"
     usage: dict[str, int] = field(default_factory=dict)
+    gemini_raw_parts: list[Any] = field(default_factory=list)
 
 
 def _safe_json_loads(raw: Any) -> Any:
@@ -463,6 +466,10 @@ def _build_gemini_agent_contents(
 
         flush_tool_parts()
         if role == "assistant":
+            raw_gemini_parts = msg.get("_gemini_raw_parts")
+            if raw_gemini_parts:
+                contents.append(types.Content(role="model", parts=list(raw_gemini_parts)))
+                continue
             parts: list[types.Part] = []
             content_text = msg.get("content")
             if isinstance(content_text, str) and content_text.strip():
@@ -482,12 +489,20 @@ def _build_gemini_agent_contents(
                 parts.append(types.Part.from_text(text=" "))
             contents.append(types.Content(role="model", parts=parts))
         else:
-            contents.append(
-                types.Content(
-                    role="user",
-                    parts=[types.Part.from_text(text=str(msg.get("content") or " "))],
-                )
-            )
+            user_parts: list[types.Part] = [
+                types.Part.from_text(text=str(msg.get("content") or " "))
+            ]
+            for bp in msg.get("_gemini_binary_parts") or []:
+                if isinstance(bp, Mapping) and bp.get("data") and bp.get("mime_type"):
+                    raw_bytes = bp["data"]
+                    if isinstance(raw_bytes, (bytes, bytearray)):
+                        user_parts.append(
+                            types.Part.from_bytes(
+                                data=bytes(raw_bytes),
+                                mime_type=str(bp["mime_type"]),
+                            )
+                        )
+            contents.append(types.Content(role="user", parts=user_parts))
 
     flush_tool_parts()
     if not contents:
@@ -754,8 +769,10 @@ class LLMRouter:
         if self.settings.gemini_api_key:
             for gm in (
                 self.settings.default_gemini_model,
-                "gemini-3.5-flash-lite",
+                "gemini-2.5-flash",
+                "gemini-3.5-flash",
                 "gemini-3.8-flash",
+                "gemini-3.5-flash-lite",
             ):
                 _push(
                     ResolvedLLMRoute(
@@ -1019,7 +1036,14 @@ class LLMRouter:
             )
             stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
             last_usage: Optional[dict[str, int]] = None
+            raw_gemini_parts: list[Any] = []
             async for chunk in stream_iter:
+                for cand in getattr(chunk, "candidates", None) or []:
+                    cand_content = getattr(cand, "content", None)
+                    for part in getattr(cand_content, "parts", None) or []:
+                        # Keep raw parts (including thought_signature) for multi-round tool calls.
+                        if getattr(part, "function_call", None) is not None or getattr(part, "thought_signature", None) is not None or getattr(part, "text", None):
+                            raw_gemini_parts.append(part)
                 usage_meta = getattr(chunk, "usage_metadata", None)
                 if usage_meta is not None:
                     last_usage = {
@@ -1105,6 +1129,7 @@ class LLMRouter:
         total_usage: dict[str, int] = {}
         last_content = ""
         last_finish = "stop"
+        did_empty_retry = False
 
         total_rounds = max(1, max_tool_rounds + 1)
         for round_idx in range(total_rounds):
@@ -1122,6 +1147,40 @@ class LLMRouter:
             last_finish = result.finish_reason
 
             if not result.tool_calls or not allow_tools:
+                if not (last_content or "").strip() and not did_empty_retry:
+                    did_empty_retry = True
+                    retry_messages = list(working)
+                    retry_messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Using only the tool results already provided above, write a "
+                                "clear, concise, grounded final answer now with exact inline "
+                                "citations. Do not request any more tools."
+                            ),
+                        }
+                    )
+                    retry_route = ResolvedLLMRoute(
+                        provider=route.provider,
+                        model=route.model,
+                        base_url=route.base_url,
+                        api_key=route.api_key,
+                        temperature=route.temperature,
+                        max_tokens=max(route.max_tokens, 4096),
+                    )
+                    retry_result = await self._complete_route_agent_round(
+                        retry_route,
+                        retry_messages,
+                        tools=None,
+                        secrets=secrets,
+                        top_p=top_p,
+                        stop=stop,
+                        disable_thinking=True,
+                    )
+                    total_usage = _sum_usage(total_usage, retry_result.usage)
+                    if (retry_result.content or "").strip():
+                        last_content = retry_result.content
+                        last_finish = retry_result.finish_reason
                 return LLMCompletionResult(
                     content=last_content,
                     provider=route.provider,
@@ -1130,23 +1189,24 @@ class LLMRouter:
                     finish_reason=last_finish if last_finish != "tool_calls" else "stop",
                 )
 
-            working.append(
-                {
-                    "role": "assistant",
-                    "content": result.content or "",
-                    "tool_calls": [
-                        {
-                            "id": call.id,
-                            "type": "function",
-                            "function": {
-                                "name": call.name,
-                                "arguments": json.dumps(call.arguments, ensure_ascii=False),
-                            },
-                        }
-                        for call in result.tool_calls
-                    ],
-                }
-            )
+            assistant_msg: dict[str, Any] = {
+                "role": "assistant",
+                "content": result.content or "",
+                "tool_calls": [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                        },
+                    }
+                    for call in result.tool_calls
+                ],
+            }
+            if result.gemini_raw_parts:
+                assistant_msg["_gemini_raw_parts"] = result.gemini_raw_parts
+            working.append(assistant_msg)
             for call in result.tool_calls:
                 tool_result = await _safe_execute_tool(tool_executor, call)
                 working.append(
@@ -1175,6 +1235,7 @@ class LLMRouter:
         secrets: Sequence[Optional[str]],
         top_p: Optional[float],
         stop: Optional[Union[str, list[str]]],
+        disable_thinking: bool = False,
     ) -> _AgentRoundResult:
         api_key = self._validate_route_credentials(route)
 
@@ -1237,6 +1298,8 @@ class LLMRouter:
         gemini_tools = _gemini_tools_from_openai_specs(tools)
         if gemini_tools:
             config_kwargs["tools"] = gemini_tools
+        if disable_thinking and hasattr(types, "ThinkingConfig") and "2.5" in route.model.lower():
+            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
         config = types.GenerateContentConfig(**config_kwargs)
         try:
             client = genai.Client(
@@ -1247,11 +1310,23 @@ class LLMRouter:
                     retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=2.0),
                 ),
             )
-            response = await client.aio.models.generate_content(
-                model=route.model,
-                contents=contents,
-                config=config,
-            )
+            try:
+                response = await client.aio.models.generate_content(
+                    model=route.model,
+                    contents=contents,
+                    config=config,
+                )
+            except Exception as inner_exc:
+                if "thinking" in str(inner_exc).lower() and "thinking_config" in config_kwargs:
+                    config_kwargs.pop("thinking_config", None)
+                    config = types.GenerateContentConfig(**config_kwargs)
+                    response = await client.aio.models.generate_content(
+                        model=route.model,
+                        contents=contents,
+                        config=config,
+                    )
+                else:
+                    raise
         except Exception as exc:
             safe_msg = sanitize_error_message(exc, secrets)
             raise LLMProviderError(f"gemini completion failed: {safe_msg}") from exc
@@ -1263,11 +1338,22 @@ class LLMRouter:
             "total_tokens": int(getattr(usage_meta, "total_token_count", 0) or 0),
         }
         tool_calls = _gemini_tool_calls_from(response)
+        raw_parts: list[Any] = []
+        raw_finish = "stop"
+        candidates = getattr(response, "candidates", None) or []
+        if candidates:
+            cand_finish = getattr(candidates[0], "finish_reason", None)
+            if cand_finish is not None:
+                raw_finish = str(getattr(cand_finish, "name", cand_finish) or "stop").lower()
+            content = getattr(candidates[0], "content", None)
+            if content is not None and getattr(content, "parts", None):
+                raw_parts = list(content.parts)
         return _AgentRoundResult(
             content=_extract_gemini_text(response),
             tool_calls=tool_calls,
-            finish_reason="tool_calls" if tool_calls else "stop",
+            finish_reason="tool_calls" if tool_calls else raw_finish,
             usage=usage,
+            gemini_raw_parts=raw_parts,
         )
 
     async def stream_with_tools(
@@ -1332,6 +1418,7 @@ class LLMRouter:
     ) -> AsyncIterator[LLMStreamChunk]:
         working = [dict(m) for m in messages]
         total_usage: dict[str, int] = {}
+        emitted_text_any = False
 
         total_rounds = max(1, max_tool_rounds + 1)
         for round_idx in range(total_rounds):
@@ -1351,6 +1438,8 @@ class LLMRouter:
                 stop=stop,
                 state=state,
             ):
+                if chunk.delta:
+                    emitted_text_any = True
                 yield chunk
 
             total_usage = _sum_usage(total_usage, state.get("usage") or {})
@@ -1359,24 +1448,36 @@ class LLMRouter:
 
             if tool_calls and allow_tools:
                 assistant_content = "".join(state.get("content_parts") or [])
-                working.append(
-                    {
-                        "role": "assistant",
-                        "content": assistant_content,
-                        "tool_calls": [
-                            {
-                                "id": call.id,
-                                "type": "function",
-                                "function": {
-                                    "name": call.name,
-                                    "arguments": json.dumps(call.arguments, ensure_ascii=False),
-                                },
-                            }
-                            for call in tool_calls
-                        ],
-                    }
-                )
+                assistant_msg = {
+                    "role": "assistant",
+                    "content": assistant_content,
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                            },
+                        }
+                        for call in tool_calls
+                    ],
+                }
+                if state.get("gemini_raw_parts"):
+                    assistant_msg["_gemini_raw_parts"] = state["gemini_raw_parts"]
+                working.append(assistant_msg)
                 for call in tool_calls:
+                    yield LLMStreamChunk(
+                        delta="",
+                        provider=route.provider,
+                        model=route.model,
+                        tool_event={
+                            "type": "tool_start",
+                            "name": call.name,
+                            "call_id": call.id,
+                            "arguments": dict(call.arguments or {}),
+                        },
+                    )
                     tool_result = await _safe_execute_tool(tool_executor, call)
                     working.append(
                         {
@@ -1393,6 +1494,46 @@ class LLMRouter:
                         tool_event={"type": "tool_result", "name": call.name, "call_id": call.id},
                     )
                 continue
+
+            if not emitted_text_any and not "".join(state.get("content_parts") or []).strip():
+                retry_messages = list(working)
+                retry_messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Using only the tool results already provided above, write a "
+                            "clear, concise, grounded final answer now with exact inline "
+                            "citations. Do not request any more tools."
+                        ),
+                    }
+                )
+                retry_route = ResolvedLLMRoute(
+                    provider=route.provider,
+                    model=route.model,
+                    base_url=route.base_url,
+                    api_key=route.api_key,
+                    temperature=route.temperature,
+                    max_tokens=max(route.max_tokens, 4096),
+                )
+                retry_state: dict[str, Any] = {
+                    "tool_calls": [],
+                    "content_parts": [],
+                    "finish_reason": "stop",
+                    "usage": {},
+                }
+                async for chunk in self._stream_route_agent_round(
+                    retry_route,
+                    retry_messages,
+                    tools=None,
+                    secrets=secrets,
+                    top_p=top_p,
+                    stop=stop,
+                    state=retry_state,
+                    disable_thinking=True,
+                ):
+                    yield chunk
+                total_usage = _sum_usage(total_usage, retry_state.get("usage") or {})
+                finish_reason = str(retry_state.get("finish_reason") or finish_reason)
 
             yield LLMStreamChunk(
                 delta="",
@@ -1413,6 +1554,7 @@ class LLMRouter:
         top_p: Optional[float],
         stop: Optional[Union[str, list[str]]],
         state: dict[str, Any],
+        disable_thinking: bool = False,
     ) -> AsyncIterator[LLMStreamChunk]:
         api_key = self._validate_route_credentials(route)
 
@@ -1509,6 +1651,13 @@ class LLMRouter:
         gemini_tools = _gemini_tools_from_openai_specs(tools)
         if gemini_tools:
             config_kwargs["tools"] = gemini_tools
+        supports_thoughts = hasattr(types, "ThinkingConfig") and any(
+            token in route.model.lower() for token in ("2.5", "gemini-3", "gemini-4")
+        )
+        if disable_thinking and hasattr(types, "ThinkingConfig") and "2.5" in route.model.lower():
+            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        elif supports_thoughts:
+            config_kwargs["thinking_config"] = types.ThinkingConfig(include_thoughts=True)
         config = types.GenerateContentConfig(**config_kwargs)
         accumulated_calls: list[ToolCall] = []
         try:
@@ -1520,13 +1669,33 @@ class LLMRouter:
                     retry_options=types.HttpRetryOptions(attempts=2, initial_delay=0.5, max_delay=2.0),
                 ),
             )
-            stream_call = client.aio.models.generate_content_stream(
-                model=route.model,
-                contents=contents,
-                config=config,
-            )
-            stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
+            try:
+                stream_call = client.aio.models.generate_content_stream(
+                    model=route.model,
+                    contents=contents,
+                    config=config,
+                )
+                stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
+            except Exception as exc:
+                if "thinking" in str(exc).lower() and "thinking_config" in config_kwargs:
+                    config_kwargs.pop("thinking_config", None)
+                    config = types.GenerateContentConfig(**config_kwargs)
+                    stream_call = client.aio.models.generate_content_stream(
+                        model=route.model,
+                        contents=contents,
+                        config=config,
+                    )
+                    stream_iter = await stream_call if inspect.isawaitable(stream_call) else stream_call
+                else:
+                    raise
+            raw_gemini_parts: list[Any] = []
             async for chunk in stream_iter:
+                for cand in getattr(chunk, "candidates", None) or []:
+                    cand_content = getattr(cand, "content", None)
+                    for part in getattr(cand_content, "parts", None) or []:
+                        # Keep raw parts (including thought_signature) for multi-round tool calls.
+                        if getattr(part, "function_call", None) is not None or getattr(part, "thought_signature", None) is not None or getattr(part, "text", None):
+                            raw_gemini_parts.append(part)
                 usage_meta = getattr(chunk, "usage_metadata", None)
                 if usage_meta is not None:
                     state["usage"] = {
@@ -1534,6 +1703,14 @@ class LLMRouter:
                         "completion_tokens": int(getattr(usage_meta, "candidates_token_count", 0) or 0),
                         "total_tokens": int(getattr(usage_meta, "total_token_count", 0) or 0),
                     }
+                thought_delta = _extract_gemini_thoughts(chunk)
+                if thought_delta:
+                    yield LLMStreamChunk(
+                        delta="",
+                        thought_delta=thought_delta,
+                        provider="gemini",
+                        model=route.model,
+                    )
                 delta_text = _extract_gemini_text(chunk)
                 if delta_text:
                     state["content_parts"].append(delta_text)
@@ -1566,6 +1743,8 @@ class LLMRouter:
         if accumulated_calls:
             state["tool_calls"] = accumulated_calls
             state["finish_reason"] = "tool_calls"
+            if raw_gemini_parts:
+                state["gemini_raw_parts"] = raw_gemini_parts
 
     async def _list_openai_compatible_models(self) -> list[ModelInfo]:
         """Discover models from configured `OPENAI_BASE_URL` if set, with fallback to default."""
@@ -1696,6 +1875,21 @@ class LLMRouter:
             "latency_ms": latency_ms,
             "usage": result.usage,
         }
+
+
+def _extract_gemini_thoughts(response: Any) -> str:
+    """Extract real reasoning/thought summary text emitted by Gemini thinking models."""
+    candidates = getattr(response, "candidates", None) or []
+    parts_out: list[str] = []
+    for cand in candidates:
+        content = getattr(cand, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            if not getattr(part, "thought", False):
+                continue
+            part_text = getattr(part, "text", None)
+            if isinstance(part_text, str) and part_text:
+                parts_out.append(part_text)
+    return "".join(parts_out)
 
 
 def _extract_gemini_text(response: Any) -> str:
