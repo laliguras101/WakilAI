@@ -18,6 +18,7 @@ from app.api.routes_memory import router as memory_router
 from app.api.routes_models import router as models_router
 from app.api.routes_openai import router as openai_router
 from app.api.routes_rag import router as rag_router
+from app.api.routes_templates import router as templates_router
 from app.config import Settings, get_settings
 from app.firebase_auth import verify_firebase_if_required
 from app.pipeline import WakilRAGPipeline
@@ -97,6 +98,7 @@ def create_app(
     fastapi_app.include_router(rag_router, dependencies=auth_deps)
     fastapi_app.include_router(chat_router, dependencies=auth_deps)
     fastapi_app.include_router(canvas_router, dependencies=auth_deps)
+    fastapi_app.include_router(templates_router, dependencies=auth_deps)
     fastapi_app.include_router(dictation_router, dependencies=auth_deps)
     fastapi_app.include_router(memory_router, dependencies=auth_deps)
     fastapi_app.include_router(models_router, dependencies=auth_deps)
