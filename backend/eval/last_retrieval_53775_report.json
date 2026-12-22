@@ -1,0 +1,64 @@
+{
+  "index_points": 53775,
+  "top_k": 6,
+  "total_rag_items": 95,
+  "overall_act_recall": 1.0,
+  "overall_section_recall": 1.0,
+  "by_category": {
+    "civil_tenancy": {
+      "total": 12,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1174.4
+    },
+    "companies_tax": {
+      "total": 10,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1426.0
+    },
+    "constitution": {
+      "total": 12,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1291.4
+    },
+    "consumer_traffic": {
+      "total": 10,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1332.4
+    },
+    "criminal_penal": {
+      "total": 12,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1112.2
+    },
+    "cyber_eta": {
+      "total": 10,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1386.2
+    },
+    "family_property": {
+      "total": 10,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1192.3
+    },
+    "labour": {
+      "total": 10,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1318.1
+    },
+    "multilingual_edge": {
+      "total": 9,
+      "act_recall": 1.0,
+      "section_recall": 1.0,
+      "avg_ms": 1467.1
+    }
+  },
+  "failures": []
+}

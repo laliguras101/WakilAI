@@ -19,6 +19,17 @@ router = APIRouter(prefix="/api/v1/dictation", tags=["Legal Chat"])
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
 _WHITESPACE_RE = re.compile(r"\s+")
+_WAKIL_PHONETIC_EN_RE = re.compile(
+    r"\b(?:vakil|bakil|vakeel|bakeel|wakeel|wakell|waqil|vaquil|baqil|"
+    r"wakhil|vakhil|bakhil|wekil|vekil|bekil|vakheel|bakheel|wakheel|wacil|vacil)\b",
+    flags=re.IGNORECASE,
+)
+_WAKIL_PHONETIC_NE_RE = re.compile(r"(?:वाकील|बकिल|भकिल|बाकिल|भाकिल)")
+
+
+def normalize_wakil_name(text: str) -> str:
+    """Normalize common STT mishearings (Vakil/Bakil/Vakeel/etc.) to Wakil."""
+    return _WAKIL_PHONETIC_NE_RE.sub("वाकिल", _WAKIL_PHONETIC_EN_RE.sub("Wakil", text))
 
 
 def normalize_dictation_transcript(
@@ -29,6 +40,7 @@ def normalize_dictation_transcript(
     cleaned = unicodedata.normalize("NFC", transcript)
     cleaned = _ZERO_WIDTH_RE.sub("", cleaned)
     cleaned = normalize_nepali_digits(cleaned)
+    cleaned = normalize_wakil_name(cleaned)
     cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
     if not cleaned:
         raise ValueError("Transcript cannot be empty after normalization.")

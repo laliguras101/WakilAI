@@ -32,11 +32,25 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        // Pinned project keystore so the signing certificate (and therefore the
+        // Google Sign-In SHA-1 fingerprint) stays identical on every machine and
+        // after every cleanup. This is a shared development/demo key; switch to a
+        // private keystore before publishing to a store.
+        create("wakil") {
+            storeFile = file("wakil-signing.jks")
+            storePassword = "wakil2026"
+            keyAlias = "wakil"
+            keyPassword = "wakil2026"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("wakil")
+        }
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("wakil")
         }
     }
 }

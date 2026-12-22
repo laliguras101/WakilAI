@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../models/prompt_models.dart';
-import 'canvas_database_service.dart';
+import 'backend_discovery.dart';
 import 'prompt_database_service.dart';
 
 /// Injectable transport hook for dispatching legal queries to FastAPI
@@ -30,33 +30,54 @@ typedef PromptRagStreamTransport = Stream<PromptStreamEvent> Function(
 @immutable
 class PromptStreamEvent {
   final String? tokenDelta;
+  final String? thinkingDelta;
+  final String? thinkingKind; // 'thought' | 'step'
   final List<String>? citations;
+  final List<StatuteCitationDetail>? citationDetails;
+  final List<NkpPrecedentItem>? nkpPrecedents;
+  final bool? usedRag;
+  final bool? usedNkp;
+  final List<String>? toolSteps;
   final String? language;
   final PromptRagReply? finalReply;
 
   const PromptStreamEvent({
     this.tokenDelta,
+    this.thinkingDelta,
+    this.thinkingKind,
     this.citations,
+    this.citationDetails,
+    this.nkpPrecedents,
+    this.usedRag,
+    this.usedNkp,
+    this.toolSteps,
     this.language,
     this.finalReply,
   });
 }
 
 /// Coordinates prompt bar state, multilingual script detection, microphone
-/// dictation, live voice sessions, FastAPI RAG dispatch with offline Nepal Law
-/// fallback, and [PromptDatabaseService] persistence (`US-17`).
+/// dictation, live voice sessions, FastAPI RAG dispatch, and
+/// [PromptDatabaseService] persistence (`US-17`).
 class PromptBackendService extends ChangeNotifier {
-  /// Default request timeout when calling the local FastAPI RAG backend.
-  static const Duration defaultRequestTimeout = Duration(seconds: 2);
+  /// Default total timeout when calling the local FastAPI RAG backend.
+  /// Grounded answers wait on retrieval plus the LLM (often 10–60 s).
+  static const Duration defaultRequestTimeout = Duration(seconds: 120);
+
+  /// Default timeout for establishing the connection to the backend.
+  static const Duration defaultConnectTimeout = Duration(seconds: 8);
 
   final PromptDatabaseService _databaseService;
   final PromptRagTransport? _customTransport;
   final PromptRagStreamTransport? _customStreamTransport;
   final String _userId;
-  final String _baseUrl;
+  final String? _explicitBaseUrl;
 
-  /// Timeout applied to FastAPI `/api/v1/chat` requests.
+  /// Timeout applied to the response of FastAPI `/api/v1/chat` requests.
   final Duration requestTimeout;
+
+  /// Timeout applied to opening the HTTP connection to the backend.
+  final Duration connectTimeout;
 
   static const List<String> _englishDictationSamples = <String>[
     'Explain residential tenant security deposit rights in Nepal',
@@ -96,20 +117,22 @@ class PromptBackendService extends ChangeNotifier {
     String userId = 'local_citizen_user',
     String? baseUrl,
     this.requestTimeout = defaultRequestTimeout,
+    this.connectTimeout = defaultConnectTimeout,
     String? initialChatId,
     String initialLanguage = 'EN',
   })  : _userId = userId.trim().isEmpty ? 'local_citizen_user' : userId.trim(),
-        _databaseService = databaseService ??
+       _databaseService =
+           databaseService ??
             PromptDatabaseService(
-              defaultUserId:
-                  userId.trim().isEmpty ? 'local_citizen_user' : userId.trim(),
+             defaultUserId: userId.trim().isEmpty
+                 ? 'local_citizen_user'
+                 : userId.trim(),
             ),
         _customTransport = transport,
         _customStreamTransport = streamTransport,
-        _baseUrl = (baseUrl ?? defaultBackendBaseUrl()).replaceAll(
-          RegExp(r'/+$'),
-          '',
-        ),
+        _explicitBaseUrl = baseUrl?.trim().isNotEmpty == true
+            ? baseUrl!.trim().replaceAll(RegExp(r'/+$'), '')
+            : null,
         _chatId = (initialChatId != null && initialChatId.trim().isNotEmpty)
             ? initialChatId.trim()
             : 'chat_${DateTime.now().microsecondsSinceEpoch}',
@@ -137,14 +160,25 @@ class PromptBackendService extends ChangeNotifier {
       ? 'प्रत्यक्ष आवाज परामर्श सक्रिय छ। नेपाली वा अंग्रेजीमा बोल्नुहोस्।'
       : 'Live Voice active. Speak in English, Nepali, or Nepglish.';
 
-  /// Resolves the platform-aware FastAPI base URL (`10.0.2.2:8000` on Android
-  /// emulators, `127.0.0.1:8000` on desktop/iOS/test VMs).
+  /// Resolves the FastAPI base URL. Uses the `WAKIL_API_BASE_URL` dart-define
+  /// when provided, then the URL discovered by [BackendDiscovery] (persisted
+  /// across launches), and finally the platform fallback (`10.0.2.2:8000` on
+  /// Android emulators, `127.0.0.1:8000` elsewhere).
   static String defaultBackendBaseUrl() {
-    if (!kIsWeb && Platform.isAndroid) {
-      return 'http://10.0.2.2:8000';
+    final override = BackendDiscovery.configuredOverride;
+    if (override != null) {
+      return override;
     }
-    return 'http://127.0.0.1:8000';
+    final active = BackendDiscovery.active;
+    if (active != null && active.isNotEmpty) {
+      return active;
+    }
+    return BackendDiscovery.platformFallback;
   }
+
+  /// Effective backend base URL: explicit constructor override, otherwise the
+  /// URL discovered at runtime (falls back to the platform default).
+  String get _baseUrl => _explicitBaseUrl ?? defaultBackendBaseUrl();
 
   /// Active user identifier owning sessions and drafts.
   String get userId => _userId;
@@ -206,7 +240,7 @@ class PromptBackendService extends ChangeNotifier {
   /// Last validation or unexpected error message, or `null` when healthy.
   String? get lastError => _lastError;
 
-  /// Most recent [PromptRagReply] returned by backend or local statutory fallback.
+  /// Most recent [PromptRagReply] returned by the legal backend, or `null`.
   PromptRagReply? get lastReply => _lastReply;
 
   /// Recent submitted prompts restored from [PromptDatabaseService].
@@ -259,8 +293,9 @@ class PromptBackendService extends ChangeNotifier {
   /// [PromptDatabaseService].
   Future<void> restoreDraft() async {
     final savedDraft = await _databaseService.loadDraft(userId: _userId);
-    final savedHistory =
-        await _databaseService.loadPromptHistory(userId: _userId);
+    final savedHistory = await _databaseService.loadPromptHistory(
+      userId: _userId,
+    );
     _promptHistory = savedHistory;
     if (savedDraft != null && savedDraft.isNotEmpty) {
       _draft = savedDraft;
@@ -272,7 +307,8 @@ class PromptBackendService extends ChangeNotifier {
   /// Updates the active [draft], recalculates [detectedScript], notifies
   /// listeners immediately, and persists to [PromptDatabaseService].
   Future<void> updateDraft(String text) async {
-    if (_draft == text && _detectedScript == PromptScriptDetector.detect(text)) {
+    if (_draft == text &&
+        _detectedScript == PromptScriptDetector.detect(text)) {
       return;
     }
     _draft = text;
@@ -328,8 +364,7 @@ class PromptBackendService extends ChangeNotifier {
     final samples = resolvedLang == 'NP'
         ? _nepaliDictationSamples
         : _englishDictationSamples;
-    final cleanTranscript =
-        (transcript != null && transcript.trim().isNotEmpty)
+    final cleanTranscript = (transcript != null && transcript.trim().isNotEmpty)
             ? transcript.trim()
             : samples[sampleIndex.abs() % samples.length];
 
@@ -399,8 +434,9 @@ class PromptBackendService extends ChangeNotifier {
   }
 
   /// Submits [overrideText] (or the current [draft]) to FastAPI `/api/v1/chat`
-  /// with automatic offline fallback to grounded Nepal Law intelligence, and
-  /// persists both turns + session state into [PromptDatabaseService].
+  /// and persists both turns + session state into [PromptDatabaseService].
+  /// When the backend is unreachable, [lastError] is set, the draft is
+  /// restored, and `null` is returned without adding a fabricated reply.
   Future<PromptMessageRecord?> submitPrompt([
     String? overrideText,
     String? preferredLanguage,
@@ -426,8 +462,9 @@ class PromptBackendService extends ChangeNotifier {
     final activeModality = _isLiveVoiceActive
         ? PromptInputModality.liveVoice
         : (_isDictating ? PromptInputModality.voiceDictation : _modality);
-    final sender =
-        activeModality == PromptInputModality.liveVoice ? 'VOICE' : 'USER';
+    final sender = activeModality == PromptInputModality.liveVoice
+        ? 'VOICE'
+        : 'USER';
     final language = resolvedPref == 'NP' ? 'NP' : script.apiLanguage;
     final priorHistory = List<PromptMessageRecord>.unmodifiable(_messages);
 
@@ -443,8 +480,9 @@ class PromptBackendService extends ChangeNotifier {
       createdAt: now,
     );
 
-    final existingCreatedAt =
-        _messages.isNotEmpty ? _messages.first.createdAt : now;
+    final existingCreatedAt = _messages.isNotEmpty
+        ? _messages.first.createdAt
+        : now;
     final sessionTitle = _messages.isNotEmpty
         ? _deriveSessionTitle(_messages.first.content)
         : _deriveSessionTitle(rawText);
@@ -462,21 +500,7 @@ class PromptBackendService extends ChangeNotifier {
 
     await _databaseService.clearDraft(userId: _userId);
     await _databaseService.addPromptToHistory(rawText, userId: _userId);
-    _promptHistory =
-        await _databaseService.loadPromptHistory(userId: _userId);
-    await _databaseService.insertMessage(userMessage);
-    await _databaseService.upsertSession(
-      PromptChatSessionRecord(
-        id: _chatId,
-        userId: _userId,
-        title: sessionTitle,
-        lastMessage: rawText,
-        pinned: false,
-        language: language,
-        createdAt: existingCreatedAt,
-        updatedAt: now,
-      ),
-    );
+    _promptHistory = await _databaseService.loadPromptHistory(userId: _userId);
 
     final assistantId = _nextId('msg');
     final assistantTimestamp = DateTime.now().toUtc();
@@ -485,8 +509,43 @@ class PromptBackendService extends ChangeNotifier {
 
     Future<void> handleStream(PromptRagStreamTransport streamFn) async {
       final buffer = StringBuffer();
+      final thinkingBuffer = StringBuffer();
+      final toolSteps = <String>[];
       List<String> metaCitations = const <String>[];
+      List<StatuteCitationDetail> metaCitationDetails =
+          const <StatuteCitationDetail>[];
+      List<NkpPrecedentItem> metaNkpPrecedents = const <NkpPrecedentItem>[];
+      bool metaUsedRag = false;
+      bool metaUsedNkp = false;
       String streamLanguage = language;
+
+      void emitStreamingSnapshot() {
+        final streamingRecord = PromptMessageRecord(
+          id: assistantId,
+          userId: _userId,
+          chatId: _chatId,
+          sender: 'ASSISTANT',
+          content: buffer.toString(),
+          modality: activeModality,
+          detectedScript: PromptScriptDetector.detect(buffer.toString()),
+          citations: metaCitations,
+          citationDetails: metaCitationDetails,
+          thinking: thinkingBuffer.toString(),
+          toolSteps: List<String>.from(toolSteps),
+          usedRag: metaUsedRag,
+          usedNkp: metaUsedNkp,
+          nkpPrecedents: metaNkpPrecedents,
+          isStreaming: true,
+          createdAt: assistantTimestamp,
+        );
+        if (streamingIndex == -1) {
+          streamingIndex = _messages.length;
+          _messages.add(streamingRecord);
+        } else {
+          _messages[streamingIndex] = streamingRecord;
+        }
+        _notifySafe();
+      }
 
       await for (final event in streamFn(
         rawText,
@@ -494,33 +553,55 @@ class PromptBackendService extends ChangeNotifier {
         activeModality,
         priorHistory,
       )) {
+        var changed = false;
         if (event.citations != null) {
           metaCitations = event.citations!;
+          changed = true;
+        }
+        if (event.citationDetails != null) {
+          metaCitationDetails = event.citationDetails!;
+          changed = true;
+        }
+        if (event.usedRag != null) {
+          metaUsedRag = event.usedRag!;
+          changed = true;
+        }
+        if (event.usedNkp != null) {
+          metaUsedNkp = event.usedNkp!;
+          changed = true;
+        }
+        if (event.nkpPrecedents != null) {
+          metaNkpPrecedents = event.nkpPrecedents!;
+          changed = true;
+        }
+        if (event.toolSteps != null) {
+          for (final step in event.toolSteps!) {
+            if (step.trim().isNotEmpty && !toolSteps.contains(step.trim())) {
+              toolSteps.add(step.trim());
+              changed = true;
+            }
+          }
         }
         if (event.language != null) {
           streamLanguage = event.language!;
         }
+        if (event.thinkingDelta != null && event.thinkingDelta!.isNotEmpty) {
+          if (event.thinkingKind == 'step') {
+            final clean = event.thinkingDelta!.trim();
+            if (clean.isNotEmpty && !toolSteps.contains(clean)) {
+              toolSteps.add(clean);
+            }
+          } else {
+            thinkingBuffer.write(event.thinkingDelta);
+          }
+          changed = true;
+        }
         if (event.tokenDelta != null && event.tokenDelta!.isNotEmpty) {
           buffer.write(event.tokenDelta);
-          final streamingRecord = PromptMessageRecord(
-            id: assistantId,
-            userId: _userId,
-            chatId: _chatId,
-            sender: 'ASSISTANT',
-            content: buffer.toString(),
-            modality: activeModality,
-            detectedScript: PromptScriptDetector.detect(buffer.toString()),
-            citations: metaCitations,
-            isStreaming: true,
-            createdAt: assistantTimestamp,
-          );
-          if (streamingIndex == -1) {
-            streamingIndex = _messages.length;
-            _messages.add(streamingRecord);
-          } else {
-            _messages[streamingIndex] = streamingRecord;
-          }
-          _notifySafe();
+          changed = true;
+        }
+        if (changed) {
+          emitStreamingSnapshot();
         }
         if (event.finalReply != null) {
           reply = event.finalReply;
@@ -532,8 +613,13 @@ class PromptBackendService extends ChangeNotifier {
           answer: buffer.toString(),
           language: streamLanguage,
           citations: metaCitations,
+          citationDetails: metaCitationDetails,
           provider: 'fastapi-rag-stream',
-          usedRag: metaCitations.isNotEmpty,
+          usedRag: metaUsedRag && metaCitations.isNotEmpty,
+          usedNkp: metaUsedNkp && metaNkpPrecedents.isNotEmpty,
+          nkpPrecedents: metaNkpPrecedents,
+          thinking: thinkingBuffer.toString().trim(),
+          toolSteps: toolSteps,
         );
       }
     }
@@ -562,29 +648,45 @@ class PromptBackendService extends ChangeNotifier {
         );
       }
     } catch (error) {
-      debugPrint(
-        'Wakil PromptBackendService using offline Nepal statutory fallback: $error',
-      );
+      debugPrint('Wakil PromptBackendService backend request failed: $error');
       reply = null;
     }
 
-    reply ??= buildGroundedFallbackReply(
-      query: rawText,
-      language: language,
-      modality: activeModality,
-      detectedScript: script,
-    );
+    if (reply == null) {
+      // Never fabricate a legal answer: roll back the optimistic turn,
+      // restore the user's draft, and surface a real connection error.
+      _messages.removeWhere(
+        (message) => message.id == userMessage.id || message.id == assistantId,
+      );
+      _draft = rawText;
+      _detectedScript = script;
+      _isSending = false;
+      _lastError = language == 'NP'
+          ? 'वाकिल कानुनी सेवासँग सम्पर्क हुन सकेन। इन्टरनेट जडान जाँच गरी पुनः प्रयास गर्नुहोस्।'
+          : 'Unable to reach the Wakil legal backend. Check your connection and try again.';
+      _notifySafe();
+      return null;
+    }
 
     final resolvedReply = reply!;
-    final inlineTakeaways = StatutoryTakeawayParser.parse(
-      resolvedReply.answer,
-      citations: resolvedReply.citations,
-    );
-    final resolvedTakeaways = resolvedReply.takeaways.isNotEmpty
-        ? resolvedReply.takeaways
-        : inlineTakeaways;
+    final hasCanvasTag =
+        resolvedReply.answer.toLowerCase().contains('<canvas-doc') ||
+        resolvedReply.answer.toLowerCase().contains('</canvas-doc');
+    final inlineTakeaways = hasCanvasTag
+        ? const <StatutoryTakeaway>[]
+        : StatutoryTakeawayParser.parse(
+            resolvedReply.answer,
+            citations: resolvedReply.citations,
+          );
+    final resolvedTakeaways = hasCanvasTag
+        ? const <StatutoryTakeaway>[]
+        : (resolvedReply.takeaways.isNotEmpty
+              ? resolvedReply.takeaways
+              : inlineTakeaways);
     var resolvedAnswer = resolvedReply.answer;
-    if (resolvedTakeaways.isNotEmpty && inlineTakeaways.isEmpty) {
+    if (!hasCanvasTag &&
+        resolvedTakeaways.isNotEmpty &&
+        inlineTakeaways.isEmpty) {
       final split = StatutoryTakeawayParser.splitContent(
         resolvedReply.answer,
         citations: resolvedReply.citations,
@@ -595,7 +697,8 @@ class PromptBackendService extends ChangeNotifier {
         disclaimerNote: split.disclaimerNote,
       );
     }
-    final effectiveReply = (resolvedAnswer == resolvedReply.answer &&
+    final effectiveReply =
+        (resolvedAnswer == resolvedReply.answer &&
             listEquals(resolvedTakeaways, resolvedReply.takeaways))
         ? resolvedReply
         : resolvedReply.copyWith(
@@ -612,6 +715,12 @@ class PromptBackendService extends ChangeNotifier {
       detectedScript: PromptScriptDetector.detect(effectiveReply.answer),
       citations: effectiveReply.citations,
       takeaways: effectiveReply.takeaways,
+      citationDetails: effectiveReply.citationDetails,
+      thinking: effectiveReply.thinking,
+      toolSteps: effectiveReply.toolSteps,
+      usedRag: effectiveReply.usedRag,
+      usedNkp: effectiveReply.usedNkp,
+      nkpPrecedents: effectiveReply.nkpPrecedents,
       hasCanvasDoc: false,
       canvasDocId: '',
       flagged: false,
@@ -628,6 +737,7 @@ class PromptBackendService extends ChangeNotifier {
     _isSending = false;
     _notifySafe();
 
+    await _databaseService.insertMessage(userMessage);
     await _databaseService.insertMessage(assistantMessage);
     await _databaseService.upsertSession(
       PromptChatSessionRecord(
@@ -648,7 +758,9 @@ class PromptBackendService extends ChangeNotifier {
   /// Updates user feedback (`'up'`, `'down'`, or `null` to clear) on
   /// [messageId] and persists it via [PromptDatabaseService] (`US-26`).
   Future<void> setMessageFeedback(String messageId, String? feedback) async {
-    final normalized = (feedback == 'up' || feedback == 'down') ? feedback : null;
+    final normalized = (feedback == 'up' || feedback == 'down')
+        ? feedback
+        : null;
     final flagged = normalized == 'down';
     for (var i = 0; i < _messages.length; i++) {
       if (_messages[i].id == messageId) {
@@ -667,43 +779,6 @@ class PromptBackendService extends ChangeNotifier {
       normalized,
       userId: _userId,
     );
-  }
-
-  /// Appends a verified [statute] quote to the user's active Drafting Canvas
-  /// document and links the originating [messageId] (`US-34`).
-  Future<({DraftingCanvasDocument document, bool inserted})>
-      insertCitationIntoCanvas({
-    required StatuteReference statute,
-    String? messageId,
-    StatuteLanguageTab languageTab = StatuteLanguageTab.english,
-    CanvasDatabaseService? canvasService,
-  }) async {
-    final service = canvasService ?? CanvasDatabaseService(defaultUserId: _userId);
-    final result = await service.insertCitationQuote(
-      statute,
-      languageTab: languageTab,
-      userId: _userId,
-    );
-    if (messageId != null && messageId.trim().isNotEmpty) {
-      final targetId = messageId.trim();
-      for (var i = 0; i < _messages.length; i++) {
-        if (_messages[i].id == targetId) {
-          _messages[i] = _messages[i].copyWith(
-            hasCanvasDoc: true,
-            canvasDocId: result.document.id,
-          );
-          _notifySafe();
-          break;
-        }
-      }
-      await _databaseService.linkMessageToCanvasDoc(
-        _chatId,
-        targetId,
-        result.document.id,
-        userId: _userId,
-      );
-    }
-    return result;
   }
 
   /// Submits a spoken [transcript] directly as a `live_voice` (`VOICE`) turn.
@@ -756,6 +831,9 @@ class PromptBackendService extends ChangeNotifier {
           ? 'नेपाली कानुनी उत्तर तयार भयो।'
           : 'Voice legal response ready.';
       _notifySafe();
+    } else if (_lastError != null) {
+      _voicePromptMessage = _lastError;
+      _notifySafe();
     }
     return reply;
   }
@@ -802,10 +880,50 @@ class PromptBackendService extends ChangeNotifier {
     PromptInputModality modality,
     List<PromptMessageRecord> history,
   ) async {
-    final client = HttpClient()..connectionTimeout = requestTimeout;
+    final firstBase = _baseUrl;
     try {
-      final uri = Uri.parse('$_baseUrl/api/v1/chat');
-      final request = await client.postUrl(uri).timeout(requestTimeout);
+      return await _postChatJson(
+        baseUrl: firstBase,
+        query: query,
+        language: language,
+        modality: modality,
+        history: history,
+      );
+    } catch (_) {
+      if (_explicitBaseUrl != null) {
+        rethrow;
+      }
+      // The resolved URL may be stale or discovery may have run before the
+      // backend was reachable. Re-discover once and retry the fresh URL.
+      final refreshed = await BackendDiscovery.refresh();
+      if (refreshed == null || refreshed == firstBase) {
+        rethrow;
+      }
+      debugPrint(
+        'Wakil PromptBackendService retrying backend at $refreshed '
+        '(was $firstBase)',
+      );
+      return _postChatJson(
+        baseUrl: refreshed,
+        query: query,
+        language: language,
+        modality: modality,
+        history: history,
+      );
+    }
+  }
+
+  Future<PromptRagReply> _postChatJson({
+    required String baseUrl,
+    required String query,
+    required String language,
+    required PromptInputModality modality,
+    required List<PromptMessageRecord> history,
+  }) async {
+    final client = HttpClient()..connectionTimeout = connectTimeout;
+    try {
+      final uri = Uri.parse('$baseUrl/api/v1/chat');
+      final request = await client.postUrl(uri).timeout(connectTimeout);
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.acceptHeader, 'application/json');
       final payload = buildChatRequestPayload(
@@ -817,8 +935,10 @@ class PromptBackendService extends ChangeNotifier {
       request.add(utf8.encode(jsonEncode(payload)));
 
       final response = await request.close().timeout(requestTimeout);
-      final body =
-          await response.transform(utf8.decoder).join().timeout(requestTimeout);
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(requestTimeout);
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw HttpException(
@@ -847,10 +967,10 @@ class PromptBackendService extends ChangeNotifier {
     PromptInputModality modality,
     List<PromptMessageRecord> history,
   ) async* {
-    final client = HttpClient()..connectionTimeout = requestTimeout;
+    final client = HttpClient()..connectionTimeout = connectTimeout;
     try {
       final uri = Uri.parse('$_baseUrl/api/v1/chat/stream');
-      final request = await client.postUrl(uri).timeout(requestTimeout);
+      final request = await client.postUrl(uri).timeout(connectTimeout);
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
       final payload = buildChatRequestPayload(
@@ -872,8 +992,10 @@ class PromptBackendService extends ChangeNotifier {
       String currentEvent = 'message';
       final dataLines = <String>[];
 
-      await for (final line
-          in response.transform(utf8.decoder).transform(const LineSplitter())) {
+      await for (final line in response
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .timeout(requestTimeout)) {
         if (line.isEmpty) {
           if (dataLines.isNotEmpty) {
             final rawData = dataLines.join('\n');
@@ -886,7 +1008,8 @@ class PromptBackendService extends ChangeNotifier {
                 if (rawCitations is List) {
                   for (final item in rawCitations) {
                     if (item is Map) {
-                      final label = (item['citation_label'] ??
+                      final label =
+                          (item['citation_label'] ??
                               item['citationLabel'] ??
                               item['act_name'] ??
                               '')
@@ -902,7 +1025,32 @@ class PromptBackendService extends ChangeNotifier {
                 }
                 yield PromptStreamEvent(
                   citations: citations,
+                  citationDetails: parseStatuteCitationDetails(rawCitations),
+                  nkpPrecedents: parseNkpPrecedents(decoded['nkp_precedents']),
+                  usedRag: decoded['used_rag'] == true,
+                  usedNkp: decoded['used_nkp'] == true,
+                  toolSteps: decoded['tool_steps'] is List
+                      ? (decoded['tool_steps'] as List)
+                            .map((e) => e.toString())
+                            .toList()
+                      : null,
                   language: decoded['language'] as String?,
+                );
+              } else if (currentEvent == 'thinking') {
+                final delta = decoded['delta'] as String? ?? '';
+                if (delta.isNotEmpty) {
+                  yield PromptStreamEvent(
+                    thinkingDelta: delta,
+                    thinkingKind: decoded['kind'] as String? ?? 'thought',
+                  );
+                }
+              } else if (currentEvent == 'nkp') {
+                final step = decoded['step'] as String?;
+                yield PromptStreamEvent(
+                  usedNkp: decoded['used_nkp'] == true,
+                  nkpPrecedents: parseNkpPrecedents(decoded['nkp_precedents']),
+                  thinkingDelta: (step != null && step.isNotEmpty) ? step : null,
+                  thinkingKind: (step != null && step.isNotEmpty) ? 'step' : null,
                 );
               } else if (currentEvent == 'token') {
                 final delta = decoded['delta'] as String? ?? '';
@@ -933,379 +1081,6 @@ class PromptBackendService extends ChangeNotifier {
     } finally {
       client.close(force: true);
     }
-  }
-
-  /// Deterministic grounded Nepal statutory legal intelligence fallback when
-  /// the local FastAPI backend is offline or unreachable.
-  static PromptRagReply buildGroundedFallbackReply({
-    required String query,
-    required String language,
-    PromptInputModality modality = PromptInputModality.text,
-    DetectedInputScript? detectedScript,
-  }) {
-    final normalizedLang = normalizeLanguageCode(language);
-    final lower = query.toLowerCase();
-    final script = detectedScript ?? PromptScriptDetector.detect(query);
-
-    if (normalizedLang == 'NP') {
-      return _buildNepaliFallback(query: query, lower: lower);
-    }
-    return _buildEnglishFallback(
-      query: query,
-      lower: lower,
-      isNepglish: script == DetectedInputScript.nepglish,
-    );
-  }
-
-  static PromptRagReply _buildFallbackReply({
-    required String answer,
-    required String language,
-    required List<String> citations,
-  }) {
-    return PromptRagReply(
-      answer: answer,
-      language: language,
-      citations: citations,
-      takeaways: StatutoryTakeawayParser.parse(
-        answer,
-        citations: citations,
-      ),
-      isFallback: true,
-    );
-  }
-
-  static PromptRagReply _buildNepaliFallback({
-    required String query,
-    required String lower,
-  }) {
-    if (query.contains('भाडा') ||
-        query.contains('घरबहाल') ||
-        query.contains('धरौटी') ||
-        lower.contains('tenancy') ||
-        lower.contains('tenant') ||
-        lower.contains('lease') ||
-        lower.contains('deposit') ||
-        lower.contains('landlord') ||
-        lower.contains('gharbahal') ||
-        lower.contains('gharbeti') ||
-        lower.contains('gharbheti') ||
-        lower.contains('bhada') ||
-        lower.contains('bahal') ||
-        lower.contains('rent') ||
-        lower.contains('ghar')) {
-      return _buildFallbackReply(
-        answer:
-            'नेपालको प्रचलित **मुलुकी देवानी संहिता, २०७४ (भाग ४, परिच्छेद ९ — घरबहाल सम्बन्धी व्यवस्था)** अनुसार:\n'
-            '०१. **लिखित सम्झौता**: मासिक रु. २०,००० वा सोभन्दा बढी भाडा हुने आवासीय वा व्यावसायिक बहालमा लिखित सम्झौता अनिवार्य हुन्छ [मुलुकी देवानी संहिता, २०७४, दफा ३८६]।\n'
-            '०२. **बहाल भुक्तानी र धरौटी**: बहालवाला (टेनेन्ट) ले समयमै भाडा बुझाउनुपर्छ र घरधनीले बहाल अवधि समाप्त भई घर खाली गरेपछि धरौटी रकम नियमअनुसार फिर्ता गर्नुपर्छ [मुलुकी देवानी संहिता, २०७४, दफा ३९१]।\n'
-            '०३. **३५ दिनको लिखित सूचना**: सम्झौता अगावै खाली गराउनुपर्दा कम्तीमा ३५ दिन वा सम्झौतामा उल्लेखित म्यादको लिखित सूचना आवश्यक पर्छ [मुलुकी देवानी संहिता, २०७४, दफा ३९४]।\n'
-            '०४. **१५ दिनको सुधार म्याद**: भाडा बक्यौता वा सम्झौता उल्लंघन भएमा सम्झौताअनुसार सुधार म्याद (सामान्यतया १५ दिनको लिखित सूचना) दिएर मात्र निष्कासन प्रक्रिया अघि बढाउनुपर्दछ [मुलुकी देवानी संहिता, २०७४, दफा ३९४]।\n\n'
-            'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
-        language: 'NP',
-        citations: const <String>[
-          'मुलुकी देवानी संहिता, २०७४, दफा ३८६',
-          'मुलुकी देवानी संहिता, २०७४, दफा ३९१',
-          'मुलुकी देवानी संहिता, २०७४, दफा ३९४',
-        ],
-      );
-    }
-
-    if (query.contains('अंश') ||
-        query.contains('सम्पत्ति') ||
-        query.contains('विरासत') ||
-        query.contains('अपुताली') ||
-        query.contains('उत्तराधिकार') ||
-        lower.contains('inheritance') ||
-        lower.contains('ansha') ||
-        lower.contains('property') ||
-        lower.contains('sampatti') ||
-        lower.contains('partition')) {
-      return _buildFallbackReply(
-        answer:
-            '**मुलुकी देवानी संहिता, २०७४ (भाग ३, परिच्छेद १० र ११)** अनुसार पैतृक सम्पत्ति र अंशबन्डा सम्बन्धी मुख्य प्रावधानहरू:\n'
-            '०१. **समान अंश हक**: पति, पत्नी, बाबु, आमा, छोरा र छोरी सबै अंशियार समान अंशका हकदार हुन्छन् [मुलुकी देवानी संहिता, २०७४, दफा २०५–२०६]।\n'
-            '०२. **विवाहित छोरीको हक**: विद्यमान कानूनले छोरासरह छोरीलाई पनि पैतृक सम्पत्तिमा समान अधिकार सुनिश्चित गरेको छ [मुलुकी देवानी संहिता, २०७४, दफा २०५]।\n'
-            '०३. **अपुताली व्यवस्था**: मृतकको हकवाला क्रम (पति/पत्नी, छोराछोरी, आमाबाबु) अनुसार अपुताली सम्पत्ति सर्ने व्यवस्था छ [मुलुकी देवानी संहिता, २०७४, दफा २३९]।\n\n'
-            'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
-        language: 'NP',
-        citations: const <String>[
-          'मुलुकी देवानी संहिता, २०७४, दफा २०५',
-          'मुलुकी देवानी संहिता, २०७४, दफा २०६',
-          'मुलुकी देवानी संहिता, २०७४, दफा २३९',
-        ],
-      );
-    }
-
-    if (query.contains('कम्पनी') ||
-        query.contains('दर्ता') ||
-        lower.contains('company') ||
-        lower.contains('incorporat') ||
-        lower.contains('private limited') ||
-        lower.contains('pvt') ||
-        lower.contains('ocr')) {
-      return _buildFallbackReply(
-        answer:
-            '**कम्पनी ऐन, २०६३** अनुसार नेपालमा प्राइभेट कम्पनी दर्ता प्रक्रिया:\n'
-            '०१. **नाम स्वीकृति**: कम्पनी रजिष्ट्रारको कार्यालय (OCR) को अनलाइन पोर्टलमार्फत प्रस्तावित कम्पनीको नाम जाँच गरी स्वीकृति लिनुपर्दछ [कम्पनी ऐन, २०६३, दफा ५–६]।\n'
-            '०२. **कागजात पेश**: प्रबन्धपत्र (MOA), नियमावली (AOA), संस्थापकको नागरिकता प्रतिलिपि र तोकिएको दस्तुर बुझाई दर्ता प्रमाणपत्र प्राप्त गर्नुपर्छ [कम्पनी ऐन, २०६३, दफा ३–४, ९]।\n'
-            '०३. **दर्ता पछिको अनुपालन**: आन्तरिक राजस्व कार्यालयबाट PAN/VAT र स्थानीय वडा कार्यालयबाट व्यवसाय दर्ता गर्नुपर्दछ [कम्पनी ऐन, २०६३, दफा ५]।\n\n'
-            'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
-        language: 'NP',
-        citations: const <String>[
-          'कम्पनी ऐन, २०६३, दफा ३',
-          'कम्पनी ऐन, २०६३, दफा ५',
-          'कम्पनी ऐन, २०६३, दफा ९',
-        ],
-      );
-    }
-
-    if (query.contains('संविधान') ||
-        query.contains('मौलिक हक') ||
-        query.contains('नागरिकता') ||
-        query.contains('धारा') ||
-        lower.contains('constitution') ||
-        lower.contains('samvidhan') ||
-        lower.contains('sambidhan') ||
-        lower.contains('citizenship') ||
-        lower.contains('nagarikta') ||
-        lower.contains('fundamental') ||
-        lower.contains('privacy')) {
-      return _buildFallbackReply(
-        answer:
-            '**नेपालको संविधान, २०७२** अनुसार नागरिक अधिकार र संवैधानिक उपचार:\n'
-            '०१. **नागरिकता (भाग २, धारा १०–१५)**: कुनै पनि नेपाली नागरिकलाई नागरिकता प्राप्त गर्ने हकबाट वञ्चित गरिने छैन [नेपालको संविधान, २०७२, धारा १०]।\n'
-            '०२. **समानता र न्याय (धारा १८, २०)**: कानूनको अगाडि सबै समान छन् र स्वच्छ सुनुवाइ तथा कानूनी सहायताको हक सुनिश्चित छ [नेपालको संविधान, २०७२, धारा १८, २०]।\n'
-            '०३. **गोपनीयता र संवैधानिक उपचार (धारा २८, ४६, १३३)**: मौलिक हक हनन भएमा सर्वोच्च अदालतमा रिट निवेदन दिन सकिन्छ [नेपालको संविधान, २०७२, धारा २८, १३३]।\n\n'
-            'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
-        language: 'NP',
-        citations: const <String>[
-          'नेपालको संविधान, २०७२, धारा १०',
-          'नेपालको संविधान, २०७२, धारा १८',
-          'नेपालको संविधान, २०७२, धारा २८',
-          'नेपालको संविधान, २०७२, धारा १३३',
-        ],
-      );
-    }
-
-    if (query.contains('साइबर') ||
-        query.contains('विद्युतीय') ||
-        query.contains('थुनछेक') ||
-        lower.contains('cyber') ||
-        lower.contains('bail') ||
-        lower.contains('electronic') ||
-        lower.contains('criminal') ||
-        lower.contains('apradh')) {
-      return _buildFallbackReply(
-        answer:
-            '**विद्युतीय कारोबार ऐन, २०६३** र **मुलुकी फौजदारी कार्यविधि संहिता, २०७४** अनुसार साइबर कसुर तथा धरौटी व्यवस्था:\n'
-            '०१. **अधिकारक्षेत्र र साइबर कसुर**: अनलाइन मानहानी वा विद्युतीय कसुरसम्बन्धी मुद्दा काठमाडौं जिल्ला अदालत वा अधिकारप्राप्त अदालतमा दायर हुन्छन् [विद्युतीय कारोबार ऐन, २०६३, दफा ४७]।\n'
-            '०२. **धरौटी र तारेख मूल्याङ्कन**: कसुरको गम्भीरता, प्रमाण नष्ट हुने जोखिम र अभियुक्तको पृष्ठभूमि हेरी तारेख वा धरौटीमा रिहा गर्ने आदेश गरिन्छ [मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८]।\n'
-            '०३. **कार्यविधि र पुनरावेदन समीक्षा**: थुनछेक वा धरौटी आदेशउपर प्रचलित फौजदारी कार्यविधि म्यादभित्र माथिल्लो अदालतमा समीक्षा खोज्न सकिन्छ [मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८]।\n\n'
-            'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
-        language: 'NP',
-        citations: const <String>[
-          'विद्युतीय कारोबार ऐन, २०६३, दफा ४७',
-          'मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८',
-        ],
-      );
-    }
-
-    return _buildFallbackReply(
-      answer:
-          'तपाईंको प्रश्न ("$query") सम्बन्धमा नेपालको प्रचलित कानूनी आधार:\n'
-          '०१. **देवानी विवाद तथा करार**: सम्पत्ति, करार, घरबहाल र लेनदेन विषयमा मुलुकी देवानी संहिता, २०७४ लागू हुन्छ [मुलुकी देवानी संहिता, २०७४]।\n'
-          '०२. **मौलिक हक र सर्वोच्च कानून**: संवैधानिक तथा मौलिक हकसम्बन्धी विषयमा नेपालको संविधान, २०७२ सर्वोच्च कानून हो [नेपालको संविधान, २०७२, धारा १]।\n'
-          '०३. **विस्तृत दफा विश्लेषण**: थप सटीक दफा विश्लेषणका लागि स्थानीय FastAPI RAG सेवा जडान भएको अवस्थामा पुनः सोध्न सक्नुहुन्छ [नेपालको संविधान, २०७२, धारा १]।\n\n'
-          'नोट: यो सामान्य कानूनी जानकारी मात्र हो, औपचारिक कानूनी सल्लाह होइन।',
-      language: 'NP',
-      citations: const <String>[
-        'नेपालको संविधान, २०७२, धारा १',
-        'मुलुकी देवानी संहिता, २०७४',
-      ],
-    );
-  }
-
-  static PromptRagReply _buildEnglishFallback({
-    required String query,
-    required String lower,
-    required bool isNepglish,
-  }) {
-    final nepglishNote = isNepglish
-        ? '\n*Nepglish Query Grounding*: Responding in plain English with key Nepali statutory terms preserved.\n'
-        : '\n';
-
-    if (lower.contains('tenancy') ||
-        lower.contains('tenant') ||
-        lower.contains('rent') ||
-        lower.contains('landlord') ||
-        lower.contains('deposit') ||
-        lower.contains('gharbahal') ||
-        lower.contains('gharbeti') ||
-        lower.contains('gharbheti') ||
-        lower.contains('bhada') ||
-        lower.contains('bahal') ||
-        lower.contains('ghar')) {
-      return _buildFallbackReply(
-        answer:
-            '**Residential Tenancy & House Rent (Gharbahal) under Nepal Law**:$nepglishNote'
-            '01. **Written Agreement**: Leases exceeding NPR 20,000/month require a written contract specifying rent, duration, and deposit terms [Muluki Civil Code 2074, Sec. 386].\n'
-            '02. **Rent & Security Deposit**: Tenants must pay agreed rent (*bahal*) on time; landlords must refund security deposits (*dharauti*) upon lawful handover after deducting verified dues or damages [Muluki Civil Code 2074, Sec. 391].\n'
-            '03. **35-Day Notice to Vacate**: Early termination or eviction requires prior 35-day written notice (or as stipulated in the agreement) [Muluki Civil Code 2074, Sec. 394].\n'
-            '04. **15-Day Cure Window**: Where a lease provides a 15-day cure window for rent arrears or curable breach, written cure notice should precede termination or municipal mediation [Muluki Civil Code 2074, Sec. 394].\n\n'
-            'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
-        language: 'EN',
-        citations: const <String>[
-          'Muluki Civil Code 2074, Sec. 386',
-          'Muluki Civil Code 2074, Sec. 391',
-          'Muluki Civil Code 2074, Sec. 394',
-        ],
-      );
-    }
-
-    if (lower.contains('inheritance') ||
-        lower.contains('ansha') ||
-        lower.contains('property') ||
-        lower.contains('sampatti') ||
-        lower.contains('dewani') ||
-        lower.contains('partition')) {
-      return _buildFallbackReply(
-        answer:
-            '**Property Partition (Anshabanda) & Inheritance under Muluki Civil Code 2074**:$nepglishNote'
-            '01. **Equal Coparcenary Rights**: Husband, wife, father, mother, sons, and daughters are equal statutory coparceners (*anshiyar*) entitled to equal shares in ancestral property [Muluki Civil Code 2074, Sec. 205–206].\n'
-            '02. **Non-Discrimination**: Daughters hold equal inheritance rights regardless of marital status under prevailing civil code provisions [Muluki Civil Code 2074, Sec. 205].\n'
-            '03. **Succession (Aputali)**: When a person passes away without an heir in the immediate tier, succession passes along statutory priority tiers [Muluki Civil Code 2074, Sec. 239].\n\n'
-            'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
-        language: 'EN',
-        citations: const <String>[
-          'Muluki Civil Code 2074, Sec. 205',
-          'Muluki Civil Code 2074, Sec. 206',
-          'Muluki Civil Code 2074, Sec. 239',
-        ],
-      );
-    }
-
-    if (lower.contains('company') ||
-        lower.contains('incorporat') ||
-        lower.contains('private limited') ||
-        lower.contains('pvt') ||
-        lower.contains('business') ||
-        lower.contains('ocr')) {
-      return _buildFallbackReply(
-        answer:
-            '**Private Company Incorporation Procedure in Nepal (Companies Act 2063)**:$nepglishNote'
-            '01. **Name Reservation**: Apply online via the Office of the Company Registrar (OCR) portal to verify and reserve a unique company name [Companies Act 2063, Sec. 5–6].\n'
-            '02. **Filing Documents**: Submit the Memorandum of Association (MOA), Articles of Association (AOA), shareholder citizenship/ID copies, and prescribed registration fee (a Pvt. Ltd. may be incorporated by 1 to 101 shareholders) [Companies Act 2063, Sec. 3–4, 9].\n'
-            '03. **Post-Registration Compliance**: Obtain Certificate of Incorporation, register for PAN/VAT at the Inland Revenue Department, and register the business at the local Ward Office [Companies Act 2063, Sec. 5].\n\n'
-            'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
-        language: 'EN',
-        citations: const <String>[
-          'Companies Act 2063, Sec. 3',
-          'Companies Act 2063, Sec. 5',
-          'Companies Act 2063, Sec. 9',
-        ],
-      );
-    }
-
-    if (lower.contains('constitution') ||
-        lower.contains('samvidhan') ||
-        lower.contains('sambidhan') ||
-        lower.contains('citizenship') ||
-        lower.contains('nagarikta') ||
-        lower.contains('fundamental') ||
-        lower.contains('article') ||
-        lower.contains('privacy')) {
-      return _buildFallbackReply(
-        answer:
-            '**Constitutional Framework & Citizenship (Constitution of Nepal 2072)**:$nepglishNote'
-            '01. **Citizenship (Part 2)**: No Nepali citizen may be deprived of the right to acquire citizenship; citizenship by descent and naturalization are governed by Part 2 [Constitution of Nepal 2072, Art. 10–14].\n'
-            '02. **Fundamental Rights (Part 3)**: Guarantees equality before law (Art. 18), right to justice and legal aid (Art. 20), and inviolability of privacy (Art. 28) [Constitution of Nepal 2072, Art. 18, 20, 28].\n'
-            '03. **Constitutional Remedies**: Citizens may petition the Supreme Court or High Courts for enforcement of violated fundamental rights [Constitution of Nepal 2072, Art. 46, 133, 144].\n\n'
-            'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
-        language: 'EN',
-        citations: const <String>[
-          'Constitution of Nepal 2072, Art. 10',
-          'Constitution of Nepal 2072, Art. 18',
-          'Constitution of Nepal 2072, Art. 28',
-          'Constitution of Nepal 2072, Art. 133',
-        ],
-      );
-    }
-
-    if (lower.contains('loan') ||
-        lower.contains('interest') ||
-        lower.contains('karja') ||
-        lower.contains('byaj') ||
-        lower.contains('usury') ||
-        lower.contains('tamasuk')) {
-      return _buildFallbackReply(
-        answer:
-            '**Monetary Loans (Karja) & Interest Caps (Byaj) under Nepal Law**:$nepglishNote'
-            '01. **Written Deed (Len-Den)**: Private monetary transactions above statutory thresholds require a valid written deed (*kapali tamasuk*) and adherence to ward certification rules [Muluki Civil Code 2074, Sec. 476].\n'
-            '02. **Maximum Interest Rate**: Interest between private individuals cannot exceed 10% per annum, and charging compound interest (*byaj ko byaj*) or predatory *meter-byaj* is prohibited [Muluki Civil Code 2074, Sec. 478–480].\n\n'
-            'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
-        language: 'EN',
-        citations: const <String>[
-          'Muluki Civil Code 2074, Sec. 476',
-          'Muluki Civil Code 2074, Sec. 478',
-          'Muluki Civil Code 2074, Sec. 480',
-        ],
-      );
-    }
-
-    if (lower.contains('labor') ||
-        lower.contains('labour') ||
-        lower.contains('salary') ||
-        lower.contains('talab') ||
-        lower.contains('jyala') ||
-        lower.contains('employment')) {
-      return _buildFallbackReply(
-        answer:
-            '**Employment & Wage Protections (Labor Act 2074)**:$nepglishNote'
-            '01. **Employment Contract & Remuneration**: Employers must issue written terms for regular employment and pay at least the Government-notified minimum wage (*talab/jyala*) [Labor Act 2074, Sec. 10, 34].\n'
-            '02. **Working Hours & Social Security**: Standard hours are capped at 8 hours/day and 48 hours/week with overtime at 1.5x basic pay [Labor Act 2074, Sec. 28, 31].\n\n'
-            'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
-        language: 'EN',
-        citations: const <String>[
-          'Labor Act 2074, Sec. 10',
-          'Labor Act 2074, Sec. 28',
-          'Labor Act 2074, Sec. 34',
-        ],
-      );
-    }
-
-    if (lower.contains('cyber') ||
-        lower.contains('bail') ||
-        lower.contains('electronic') ||
-        lower.contains('criminal') ||
-        lower.contains('apradh')) {
-      return _buildFallbackReply(
-        answer:
-            '**Cyber Offences & Bail Proceedings under Nepal Law**:$nepglishNote'
-            '01. **Electronic Offences Forum**: Online defamation and cyber charges are prosecuted before the Kathmandu District Court or designated court [Electronic Transactions Act 2063, Sec. 47].\n'
-            '02. **Bail & Detention Criteria**: Courts assess bail (*dharauti*) or release on date (*tarekh*) based on sentence severity, prima facie evidence, and flight or tampering risk [Muluki Criminal Procedure Code 2074, Sec. 67–68].\n'
-            '03. **Procedural Review**: Detention and bail orders remain subject to statutory procedural deadlines and higher-court judicial review [Muluki Criminal Procedure Code 2074, Sec. 67–68].\n\n'
-            'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
-        language: 'EN',
-        citations: const <String>[
-          'Electronic Transactions Act 2063, Sec. 47',
-          'Muluki Criminal Procedure Code 2074, Sec. 67–68',
-        ],
-      );
-    }
-
-    return _buildFallbackReply(
-      answer:
-          '**Nepal Statutory Reference (Offline Grounded Fallback)**:$nepglishNote'
-          '01. **Constitutional & Statutory Scope**: Your inquiry ("$query") falls under prevailing Nepalese frameworks including the **Constitution of Nepal 2072** and **Muluki Civil Code 2074 / Muluki Criminal Code 2074** [Constitution of Nepal 2072, Art. 1].\n'
-          '02. **Documentary & Limitation Verification**: Verify supporting contracts, identity records, and applicable statutory limitation periods prior to formal filing [Muluki Civil Code 2074].\n'
-          '03. **Full RAG Retrieval**: Connect the local FastAPI RAG backend (`POST /api/v1/chat`) for full vector + BM25 statute retrieval across NKP volumes [Muluki Civil Code 2074].\n\n'
-          'Note: This is general legal information under Nepalese statutes, not formal legal representation.',
-      language: 'EN',
-      citations: const <String>[
-        'Constitution of Nepal 2072, Art. 1',
-        'Muluki Civil Code 2074',
-      ],
-    );
   }
 
   static String _deriveSessionTitle(String text) {

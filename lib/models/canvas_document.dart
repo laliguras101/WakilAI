@@ -1,303 +1,318 @@
 import 'package:flutter/foundation.dart';
 
-import 'statute_models.dart';
-
-/// Persistent representation of an active legal agreement drafted in the Wakil
-/// Document Canvas, matching `LegalDocument` in `firebase-blueprint.json`
-/// (`/users/{userId}/documents/{docId}`).
+/// Immutable version snapshot stored inside a [CanvasDocument] for undo/redo
+/// and Gemini Canvas version history inspection.
 @immutable
-class DraftingCanvasDocument {
-  /// Firestore document ID (`docId`).
-  final String id;
-
-  /// UID of the authenticated owner.
-  final String userId;
-
-  /// English title of the legal instrument.
+class CanvasVersion {
+  final int version;
   final String title;
-
-  /// Devanagari title of the legal instrument.
-  final String nepaliTitle;
-
-  /// Statutory compliance badge text (e.g., `'Muluki Dewani 2074 Compliant'`).
-  final String statuteBadge;
-
-  /// First party / Landlord name.
-  final String landlordName;
-
-  /// Second party / Tenant name.
-  final String tenantName;
-
-  /// Premises location description.
-  final String propertyAddress;
-
-  /// Monthly rental amount in NPR.
-  final int monthlyRentNpr;
-
-  /// Refundable security deposit in NPR.
-  final int securityDepositNpr;
-
-  /// Clause 3 duration and renewal terms.
-  final String durationText;
-
-  /// Clause 4 utilities and maintenance obligations.
-  final String utilitiesText;
-
-  /// Clause 5 dispute settlement clause (also holds inserted statutory quotes).
-  final String disputeText;
-
-  /// UTC timestamp of document creation.
+  final String contentMarkdown;
+  final String note;
   final DateTime createdAt;
 
-  /// UTC timestamp of last update.
+  const CanvasVersion({
+    required this.version,
+    required this.title,
+    required this.contentMarkdown,
+    required this.note,
+    required this.createdAt,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'version': version,
+    'title': title,
+    'contentMarkdown': contentMarkdown,
+    'note': note,
+    'createdAt': createdAt.toUtc().toIso8601String(),
+  };
+
+  factory CanvasVersion.fromJson(Map<String, dynamic> json) {
+    return CanvasVersion(
+      version: (json['version'] is num) ? (json['version'] as num).toInt() : 1,
+      title: (json['title'] ?? 'Untitled Document').toString(),
+      contentMarkdown: (json['contentMarkdown'] ?? '').toString(),
+      note: (json['note'] ?? 'Draft').toString(),
+      createdAt:
+          DateTime.tryParse((json['createdAt'] ?? '').toString())?.toUtc() ??
+          DateTime.now().toUtc(),
+    );
+  }
+}
+
+/// Persistent Gemini Canvas-style legal document artifact.
+@immutable
+class CanvasDocument {
+  final String id;
+  final String title;
+  final String docType;
+  final String language;
+  final String contentMarkdown;
+  final String summary;
+  final List<String> citations;
+  final List<CanvasVersion> versions;
+  final String chatId;
   final DateTime updatedAt;
 
-  /// Creates an immutable [DraftingCanvasDocument].
-  const DraftingCanvasDocument({
+  const CanvasDocument({
     required this.id,
-    required this.userId,
     required this.title,
-    required this.nepaliTitle,
-    required this.statuteBadge,
-    this.landlordName = '',
-    this.tenantName = '',
-    this.propertyAddress = '',
-    this.monthlyRentNpr = 0,
-    this.securityDepositNpr = 0,
-    this.durationText = '',
-    this.utilitiesText = '',
-    this.disputeText = '',
-    required this.createdAt,
+    required this.docType,
+    required this.language,
+    required this.contentMarkdown,
+    this.summary = '',
+    this.citations = const <String>[],
+    this.versions = const <CanvasVersion>[],
+    this.chatId = '',
     required this.updatedAt,
   });
 
-  /// Creates a default empty drafting canvas document for a user.
-  factory DraftingCanvasDocument.starter({
-    required String id,
-    required String userId,
-    DateTime? now,
-  }) {
-    final ts = (now ?? DateTime.now()).toUtc();
-    return DraftingCanvasDocument(
-      id: id,
-      userId: userId,
-      title: 'Residential Lease Agreement Draft',
-      nepaliTitle: 'आवासीय घरबहाल सम्झौता मस्यौदा',
-      statuteBadge: 'Muluki Dewani 2074',
-      landlordName: '',
-      tenantName: '',
-      propertyAddress: '',
-      monthlyRentNpr: 0,
-      securityDepositNpr: 0,
-      durationText: '12 months commencing from signing date.',
-      utilitiesText: 'Electricity, water, and waste charges borne by tenant.',
-      disputeText:
-          'Any dispute shall first be settled amicably, failing which the parties reserve rights under applicable Nepalese law.',
-      createdAt: ts,
-      updatedAt: ts,
-    );
+  int get wordCount {
+    final trimmed = contentMarkdown.trim();
+    if (trimmed.isEmpty) return 0;
+    return trimmed.split(RegExp(r'\s+')).length;
   }
 
-  /// Returns a copy with selected fields replaced.
-  DraftingCanvasDocument copyWith({
+  String get displayType {
+    final clean = docType.trim();
+    if (clean.isEmpty) return 'Document';
+    return clean[0].toUpperCase() + clean.substring(1).toLowerCase();
+  }
+
+  CanvasDocument copyWith({
     String? id,
-    String? userId,
     String? title,
-    String? nepaliTitle,
-    String? statuteBadge,
-    String? landlordName,
-    String? tenantName,
-    String? propertyAddress,
-    int? monthlyRentNpr,
-    int? securityDepositNpr,
-    String? durationText,
-    String? utilitiesText,
-    String? disputeText,
-    DateTime? createdAt,
+    String? docType,
+    String? language,
+    String? contentMarkdown,
+    String? summary,
+    List<String>? citations,
+    List<CanvasVersion>? versions,
+    String? chatId,
     DateTime? updatedAt,
   }) {
-    return DraftingCanvasDocument(
+    return CanvasDocument(
       id: id ?? this.id,
-      userId: userId ?? this.userId,
       title: title ?? this.title,
-      nepaliTitle: nepaliTitle ?? this.nepaliTitle,
-      statuteBadge: statuteBadge ?? this.statuteBadge,
-      landlordName: landlordName ?? this.landlordName,
-      tenantName: tenantName ?? this.tenantName,
-      propertyAddress: propertyAddress ?? this.propertyAddress,
-      monthlyRentNpr: monthlyRentNpr ?? this.monthlyRentNpr,
-      securityDepositNpr: securityDepositNpr ?? this.securityDepositNpr,
-      durationText: durationText ?? this.durationText,
-      utilitiesText: utilitiesText ?? this.utilitiesText,
-      disputeText: disputeText ?? this.disputeText,
-      createdAt: createdAt ?? this.createdAt,
+      docType: docType ?? this.docType,
+      language: language ?? this.language,
+      contentMarkdown: contentMarkdown ?? this.contentMarkdown,
+      summary: summary ?? this.summary,
+      citations: citations ?? this.citations,
+      versions: versions ?? this.versions,
+      chatId: chatId ?? this.chatId,
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
 
-  /// Serializes this document matching `LegalDocument` in
-  /// `firebase-blueprint.json`.
-  Map<String, dynamic> toFirestoreMap() {
-    return <String, dynamic>{
-      'userId': userId,
-      'title': title,
-      'nepaliTitle': nepaliTitle,
-      'statuteBadge': statuteBadge,
-      'landlordName': landlordName,
-      'tenantName': tenantName,
-      'propertyAddress': propertyAddress,
-      'monthlyRentNpr': monthlyRentNpr,
-      'securityDepositNpr': securityDepositNpr,
-      'durationText': durationText,
-      'utilitiesText': utilitiesText,
-      'disputeText': disputeText,
-      'createdAt': createdAt.toUtc().toIso8601String(),
-      'updatedAt': updatedAt.toUtc().toIso8601String(),
-    };
-  }
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'title': title,
+    'docType': docType,
+    'language': language,
+    'contentMarkdown': contentMarkdown,
+    'summary': summary,
+    'citations': citations,
+    'versions': versions.map((v) => v.toJson()).toList(),
+    'chatId': chatId,
+    'updatedAt': updatedAt.toUtc().toIso8601String(),
+  };
 
-  /// Serializes this document for local JSON persistence (includes [id]).
-  Map<String, dynamic> toJson() {
-    return <String, dynamic>{
-      'id': id,
-      ...toFirestoreMap(),
-    };
-  }
-
-  /// Reconstructs a [DraftingCanvasDocument] from JSON or Firestore data.
-  factory DraftingCanvasDocument.fromJson(
-    Map<String, dynamic> json, {
-    String? id,
-  }) {
-    final now = DateTime.now().toUtc();
-    final createdAt = _parseDate(json['createdAt'], fallback: now);
-    final updatedAt = _parseDate(json['updatedAt'], fallback: createdAt);
-    return DraftingCanvasDocument(
-      id: id ?? (json['id'] as String? ?? ''),
-      userId: json['userId'] as String? ?? '',
-      title: json['title'] as String? ?? 'Legal Agreement Draft',
-      nepaliTitle: json['nepaliTitle'] as String? ?? 'कानुनी मस्यौदा',
-      statuteBadge: json['statuteBadge'] as String? ?? 'Nepal Law Grounded',
-      landlordName: json['landlordName'] as String? ?? '',
-      tenantName: json['tenantName'] as String? ?? '',
-      propertyAddress: json['propertyAddress'] as String? ?? '',
-      monthlyRentNpr: _parseInt(json['monthlyRentNpr']),
-      securityDepositNpr: _parseInt(json['securityDepositNpr']),
-      durationText: json['durationText'] as String? ?? '',
-      utilitiesText: json['utilitiesText'] as String? ?? '',
-      disputeText: json['disputeText'] as String? ?? '',
-      createdAt: createdAt,
-      updatedAt: updatedAt,
+  factory CanvasDocument.fromJson(Map<String, dynamic> json) {
+    final rawVersions = json['versions'];
+    final parsedVersions = rawVersions is List
+        ? rawVersions
+              .whereType<Map>()
+              .map((m) => CanvasVersion.fromJson(Map<String, dynamic>.from(m)))
+              .toList(growable: false)
+        : const <CanvasVersion>[];
+    final rawCitations = json['citations'];
+    return CanvasDocument(
+      id: (json['id'] ?? '').toString(),
+      title: (json['title'] ?? 'Untitled Document').toString(),
+      docType: (json['docType'] ?? 'document').toString(),
+      language: (json['language'] ?? 'EN').toString(),
+      contentMarkdown: (json['contentMarkdown'] ?? '').toString(),
+      summary: (json['summary'] ?? '').toString(),
+      citations: rawCitations is List
+          ? rawCitations.map((e) => e.toString()).toList(growable: false)
+          : const <String>[],
+      versions: parsedVersions,
+      chatId: (json['chatId'] ?? '').toString(),
+      updatedAt:
+          DateTime.tryParse((json['updatedAt'] ?? '').toString())?.toUtc() ??
+          DateTime.now().toUtc(),
     );
   }
+}
 
-  @override
-  bool operator ==(Object other) {
-    if (identical(this, other)) return true;
-    return other is DraftingCanvasDocument &&
-        other.id == id &&
-        other.userId == userId &&
-        other.title == title &&
-        other.nepaliTitle == nepaliTitle &&
-        other.statuteBadge == statuteBadge &&
-        other.landlordName == landlordName &&
-        other.tenantName == tenantName &&
-        other.propertyAddress == propertyAddress &&
-        other.monthlyRentNpr == monthlyRentNpr &&
-        other.securityDepositNpr == securityDepositNpr &&
-        other.durationText == durationText &&
-        other.utilitiesText == utilitiesText &&
-        other.disputeText == disputeText &&
-        other.createdAt.toUtc() == createdAt.toUtc() &&
-        other.updatedAt.toUtc() == updatedAt.toUtc();
+/// Structured result parsed from `/api/v1/documents/extract`.
+@immutable
+class DocumentExtractionResult {
+  final String title;
+  final String docType;
+  final String language;
+  final String summary;
+  final String extractedMarkdown;
+  final List<({String label, String value})> keyFields;
+  final int pageCount;
+  final bool usedMultimodalOcr;
+
+  const DocumentExtractionResult({
+    required this.title,
+    required this.docType,
+    required this.language,
+    required this.summary,
+    required this.extractedMarkdown,
+    this.keyFields = const <({String label, String value})>[],
+    this.pageCount = 1,
+    this.usedMultimodalOcr = false,
+  });
+
+  factory DocumentExtractionResult.fromJson(Map<String, dynamic> json) {
+    final fields = <({String label, String value})>[];
+    final rawFields = json['key_fields'];
+    if (rawFields is List) {
+      for (final item in rawFields) {
+        if (item is Map) {
+          final label = (item['label'] ?? '').toString().trim();
+          final value = (item['value'] ?? '').toString().trim();
+          if (label.isNotEmpty && value.isNotEmpty) {
+            fields.add((label: label, value: value));
+          }
+        }
+      }
+    }
+    return DocumentExtractionResult(
+      title: (json['title'] ?? 'Extracted Document').toString(),
+      docType: (json['doc_type'] ?? 'document').toString(),
+      language: (json['language'] ?? 'EN').toString(),
+      summary: (json['summary'] ?? '').toString(),
+      extractedMarkdown: (json['extracted_markdown'] ?? '').toString(),
+      keyFields: fields,
+      pageCount: (json['page_count'] is num)
+          ? (json['page_count'] as num).toInt()
+          : 1,
+      usedMultimodalOcr: json['used_multimodal_ocr'] == true,
+    );
+  }
+}
+
+/// Parsed inline `<canvas-doc>` tag extracted from an assistant chat message.
+@immutable
+class ParsedCanvasMessage {
+  final String surroundingText;
+  final String? title;
+  final String docType;
+  final String? contentMarkdown;
+  final bool isUnclosedStreaming;
+
+  const ParsedCanvasMessage({
+    required this.surroundingText,
+    this.title,
+    this.docType = 'document',
+    this.contentMarkdown,
+    this.isUnclosedStreaming = false,
+  });
+
+  bool get hasCanvas => title != null || contentMarkdown != null;
+}
+
+class CanvasDocParser {
+  CanvasDocParser._();
+
+  static final RegExp _closedTagRe = RegExp(
+    r'<\s*canvas-doc\b([^>]*)>([\s\S]*?)</\s*canvas-doc\s*>',
+    caseSensitive: false,
+  );
+  static final RegExp _openTagRe = RegExp(
+    r'<\s*canvas-doc\b([^>]*)>([\s\S]*)$',
+    caseSensitive: false,
+  );
+  static final RegExp _orphanCloseTagRe = RegExp(
+    r'</\s*canvas-doc\s*>',
+    caseSensitive: false,
+  );
+  static final RegExp _titleAttrRe = RegExp(
+    r'''title\s*=\s*["']([^"']+)["']''',
+    caseSensitive: false,
+  );
+  static final RegExp _typeAttrRe = RegExp(
+    r'''type\s*=\s*["']([^"']+)["']''',
+    caseSensitive: false,
+  );
+
+  static bool containsCanvasTag(String raw) {
+    final lower = raw.toLowerCase();
+    return lower.contains('<canvas-doc') || lower.contains('</canvas-doc');
   }
 
-  @override
-  int get hashCode => Object.hash(
-        id,
-        userId,
-        title,
-        nepaliTitle,
-        statuteBadge,
-        landlordName,
-        tenantName,
-        propertyAddress,
-        monthlyRentNpr,
-        securityDepositNpr,
-        durationText,
-        utilitiesText,
-        disputeText,
-        createdAt.toUtc(),
-        updatedAt.toUtc(),
+  static ParsedCanvasMessage parse(String raw) {
+    final closed = _closedTagRe.firstMatch(raw);
+    if (closed != null) {
+      final attrs = closed.group(1) ?? '';
+      final body = (closed.group(2) ?? '').trim();
+      final title =
+          _titleAttrRe.firstMatch(attrs)?.group(1)?.trim() ??
+          _deriveHeading(body) ??
+          'Drafted Document';
+      final docType =
+          _typeAttrRe.firstMatch(attrs)?.group(1)?.trim().toLowerCase() ??
+          'document';
+      final before = raw.substring(0, closed.start).trim();
+      final after = raw
+          .substring(closed.end)
+          .replaceAll(_orphanCloseTagRe, '')
+          .trim();
+      final combined = <String>[
+        if (before.isNotEmpty) before,
+        if (after.isNotEmpty) after,
+      ].join('\n\n');
+      return ParsedCanvasMessage(
+        surroundingText: combined,
+        title: title,
+        docType: docType,
+        contentMarkdown: body,
       );
-}
-
-DateTime _parseDate(dynamic value, {required DateTime fallback}) {
-  if (value is DateTime) return value.toUtc();
-  if (value is String) {
-    final parsed = DateTime.tryParse(value);
-    if (parsed != null) return parsed.toUtc();
-  }
-  if (value is int) {
-    return DateTime.fromMillisecondsSinceEpoch(value, isUtc: true);
-  }
-  return fallback.toUtc();
-}
-
-int _parseInt(dynamic value) {
-  if (value is int) return value;
-  if (value is num) return value.toInt();
-  if (value is String) return int.tryParse(value.trim()) ?? 0;
-  return 0;
-}
-
-/// Deterministic formatter and appender for inserting verified statutory
-/// quotes into an active [DraftingCanvasDocument] (`US-34`).
-class CanvasCitationFormatter {
-  CanvasCitationFormatter._();
-
-  /// Formats a [statute] quote block for the chosen [languageTab].
-  static String formatQuoteBlock(
-    StatuteReference statute, {
-    StatuteLanguageTab languageTab = StatuteLanguageTab.english,
-  }) {
-    final verbatim = statute.textForTab(languageTab).trim();
-    final header = statute.kind == CitationKind.nkpPrecedent
-        ? '[${statute.citationLabel} — ${statute.provenanceSource}]'
-        : '[${statute.citationLabel} | ${statute.actNo} | ${statute.chapter}]';
-    return '$header\n"$verbatim"';
-  }
-
-  /// Appends a formatted statutory citation quote to [document.disputeText].
-  ///
-  /// Returns `(document, inserted)` where `inserted` is `false` if the exact
-  /// quote block is already present in the document.
-  static ({DraftingCanvasDocument document, bool inserted}) appendCitationQuote(
-    DraftingCanvasDocument document,
-    StatuteReference statute, {
-    StatuteLanguageTab languageTab = StatuteLanguageTab.english,
-    DateTime? now,
-  }) {
-    final quoteBlock = formatQuoteBlock(statute, languageTab: languageTab);
-    final existing = document.disputeText.trim();
-    if (existing.contains(quoteBlock)) {
-      return (document: document, inserted: false);
     }
 
-    final nextDispute =
-        existing.isEmpty ? quoteBlock : '$existing\n\n$quoteBlock';
-    final nextBadge =
-        statute.isVerified && !document.statuteBadge.contains(statute.citationLabel)
-            ? statute.citationLabel
-            : document.statuteBadge;
+    final open = _openTagRe.firstMatch(raw);
+    if (open != null) {
+      final attrs = open.group(1) ?? '';
+      final body = (open.group(2) ?? '').trim();
+      final title =
+          _titleAttrRe.firstMatch(attrs)?.group(1)?.trim() ??
+          _deriveHeading(body) ??
+          'Drafting Document…';
+      final docType =
+          _typeAttrRe.firstMatch(attrs)?.group(1)?.trim().toLowerCase() ??
+          'document';
+      final before = raw.substring(0, open.start).trim();
+      return ParsedCanvasMessage(
+        surroundingText: before,
+        title: title,
+        docType: docType,
+        contentMarkdown: body,
+        isUnclosedStreaming: true,
+      );
+    }
 
-    return (
-      document: document.copyWith(
-        disputeText: nextDispute,
-        statuteBadge: nextBadge,
-        updatedAt: (now ?? DateTime.now()).toUtc(),
-      ),
-      inserted: true,
-    );
+    // Legacy recovery: if a persisted message lost its opening tag but kept
+    // an orphaned `</canvas-doc>`, strip the raw XML tag so it never renders.
+    if (_orphanCloseTagRe.hasMatch(raw)) {
+      final cleaned = raw.replaceAll(_orphanCloseTagRe, '').trim();
+      return ParsedCanvasMessage(surroundingText: cleaned);
+    }
+
+    return ParsedCanvasMessage(surroundingText: raw);
+  }
+
+  static String? _deriveHeading(String markdown) {
+    for (final line in markdown.split('\n')) {
+      final trimmed = line.trim();
+      if (trimmed.startsWith('#')) {
+        return trimmed.replaceFirst(RegExp(r'^#+\s*'), '').trim();
+      }
+    }
+    return null;
   }
 }

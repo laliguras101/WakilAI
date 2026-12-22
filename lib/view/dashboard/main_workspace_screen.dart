@@ -1,22 +1,29 @@
 import 'dart:async';
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../constants/app_colors.dart';
+import '../../models/canvas_document.dart';
 import '../../models/prompt_models.dart';
-import '../../services/canvas_database_service.dart';
+import '../../services/canvas_service.dart';
 import '../../services/chat_history_service.dart';
 import '../../services/dictation_service.dart';
+import '../../services/gemini_live_service.dart';
+import '../../services/interaction_feedback.dart';
 import '../../services/prompt_backend_service.dart';
 import '../../services/prompt_database_service.dart';
 import '../../services/session_service.dart';
-import '../../services/statute_cache_service.dart';
+import '../../services/user_memory_service.dart';
+import '../../widgets/modern_ui.dart';
+import '../../widgets/wakil_logo.dart';
+import '../canvas/canvas_document_screen.dart';
 import '../chat/widgets/floating_prompt_bar.dart';
-import '../chat/widgets/grounding_citation_chips.dart';
-import '../chat/widgets/statute_bottom_sheet.dart';
+import '../chat/widgets/legal_markdown_view.dart';
+import '../chat/widgets/statute_citation_bottom_sheet.dart';
 import '../chat/widgets/statutory_takeaways_card.dart';
+import '../settings/memory_personalization_screen.dart';
+import '../widgets/bouncy_press.dart';
 
 /// US-14, US-16, US-17, US-19, US-20, US-21: Citizen / Legal Advocate Main
 /// Workspace Screen (Swiss / Gemini Light Monochrome).
@@ -26,21 +33,17 @@ class MainWorkspaceScreen extends StatefulWidget {
   final ChatHistoryService? chatHistoryService;
   final PromptBackendService? promptBackendService;
   final DictationService? dictationService;
-  final StatuteCacheService? statuteCacheService;
-  final CanvasDatabaseService? canvasDatabaseService;
   final String? userId;
   final String initialLanguage;
   final ValueChanged<String>? onLanguageChanged;
 
   const MainWorkspaceScreen({
     super.key,
-    this.userIdentifier = 'citizen@wakil.gov.np',
+    this.userIdentifier = '',
     this.onSignOut,
     this.chatHistoryService,
     this.promptBackendService,
     this.dictationService,
-    this.statuteCacheService,
-    this.canvasDatabaseService,
     this.userId,
     this.initialLanguage = 'EN',
     this.onLanguageChanged,
@@ -55,15 +58,20 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   final TextEditingController _drawerSearchController = TextEditingController();
   final FocusNode _queryFocusNode = FocusNode();
   final ScrollController _chatScrollController = ScrollController();
+  final GlobalKey<FloatingPromptBarState> _promptBarKey =
+      GlobalKey<FloatingPromptBarState>();
 
   late final ChatHistoryService _chatService;
-  late final StatuteCacheService _statuteCacheService;
-  late final CanvasDatabaseService _canvasService;
   late PromptBackendService _backendService;
   late bool _ownsBackendService;
   late DictationService _dictationService;
   late bool _ownsDictationService;
+  late UserMemoryService _memoryService;
+  late final CanvasService _canvasService;
+  bool _isExtractingDocument = false;
+  bool _isGeneratingCanvas = false;
   late String _language;
+  bool _isTemporaryChat = false;
 
   List<ChatThread> _threads = const <ChatThread>[];
   List<ChatMessage> _messages = const <ChatMessage>[];
@@ -72,31 +80,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   PromptMessageRecord? _pendingBridgeUserMessage;
   String? _activeThreadId;
   String _drawerSearchQuery = '';
+  bool _drawerSearchOpen = false;
+  bool _drawerPinnedOnly = false;
   bool _hasUserLanguageChange = false;
   int _threadsGeneration = 0;
   int _lastMessageCount = 0;
   int _lastTailContentLength = 0;
   bool _lastIsSending = false;
-
-  static const List<({IconData icon, String enPrompt, String npPrompt})>
-  _suggestedTopics = [
-    (
-      icon: Icons.home_work_outlined,
-      enPrompt: 'Analyze a residential tenancy agreement in Nepal',
-      npPrompt: 'नेपालमा आवासीय घरबहाल सम्झौताको विश्लेषण गर्नुहोस्',
-    ),
-    (
-      icon: Icons.account_balance_outlined,
-      enPrompt: 'Muluki Dewani Samhita guidelines on inheritance',
-      npPrompt:
-          'अंशबन्डा र उत्तराधिकारसम्बन्धी मुलुकी देवानी संहिता मार्गदर्शन',
-    ),
-    (
-      icon: Icons.domain_add_outlined,
-      enPrompt: 'Procedure to register a private company in Kathmandu',
-      npPrompt: 'काठमाडौंमा प्राइभेट कम्पनी दर्ता गर्ने कानुनी प्रक्रिया',
-    ),
-  ];
 
   bool get _usesExternalPromptBackend => widget.promptBackendService != null;
   bool get _isNepali => _language == 'NP';
@@ -116,10 +106,6 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     super.initState();
     _chatService =
         widget.chatHistoryService ?? ChatHistoryService.localFallback();
-    _statuteCacheService =
-        widget.statuteCacheService ?? StatuteCacheService();
-    _canvasService = widget.canvasDatabaseService ??
-        CanvasDatabaseService(defaultUserId: _effectiveUserId);
     _language = ChatHistoryService.normalizeLanguageCode(
       widget.initialLanguage,
     );
@@ -127,12 +113,26 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     _dictationService =
         widget.dictationService ??
         DictationService(initialLocale: DictationLocale.fromCode(_language));
+    _memoryService = UserMemoryService(userId: _effectiveUserId);
+    _canvasService = CanvasService();
+    _memoryService.addListener(_onMemoryChanged);
+    _chatService.activeMemoryUserId = _effectiveUserId;
+    _chatService.onMemoryEvents = (events) {
+      if (events.isNotEmpty) {
+        _memoryService.recordExternalMemoryEvent(events.last);
+      }
+    };
     _initBackendService();
+    unawaited(_memoryService.hydrate(language: _language));
     if (_usesExternalPromptBackend) {
       unawaited(_initializeExternalBackendState());
     } else {
       unawaited(_hydrateWorkspace());
     }
+  }
+
+  void _onMemoryChanged() {
+    if (mounted) setState(() {});
   }
 
   void _initBackendService() {
@@ -158,8 +158,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   void _attachBackend(PromptBackendService service) {
     _lastMessageCount = service.messages.length;
-    _lastTailContentLength =
-        service.messages.isEmpty ? 0 : service.messages.last.content.length;
+    _lastTailContentLength = service.messages.isEmpty
+        ? 0
+        : service.messages.last.content.length;
     _lastIsSending = service.isSending;
     if (service.draft.isNotEmpty && _queryController.text.isEmpty) {
       _queryController.value = TextEditingValue(
@@ -217,6 +218,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   @override
   void dispose() {
+    _memoryService.removeListener(_onMemoryChanged);
+    _memoryService.dispose();
     _backendService.removeListener(_onBackendChanged);
     if (_ownsBackendService) {
       _backendService.dispose();
@@ -417,6 +420,50 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     final submitGeneration = ++_threadsGeneration;
 
     try {
+      _chatService.activeMemoryUserId = _effectiveUserId;
+      _chatService.activeMemoryChatId = _activeThreadId;
+      _chatService.activeTemporaryChat = _isTemporaryChat;
+
+      if (_isTemporaryChat) {
+        final tempReply = await _chatService.appendTurn(
+          _effectiveUserId,
+          _activeThreadId ?? '',
+          query,
+          sender: sender,
+          language: effectiveLang,
+        );
+        final tempUser = ChatMessage(
+          id: 'temp_u_${DateTime.now().microsecondsSinceEpoch}',
+          userId: _effectiveUserId,
+          chatId: 'temp',
+          sender: sender,
+          content: query,
+          citations: const <String>[],
+          hasCanvasDoc: false,
+          canvasDocId: '',
+          flagged: false,
+          createdAt: DateTime.now(),
+        );
+        if (mounted) {
+          setState(() {
+            _pendingBridgeUserMessage = null;
+            _messages = <ChatMessage>[
+              ..._messages,
+              tempUser,
+              tempReply.assistantMessage,
+            ];
+          });
+          _scrollChatToBottom();
+        }
+        return PromptRagReply(
+          answer: tempReply.assistantMessage.content,
+          language: tempReply.thread.language,
+          citations: tempReply.assistantMessage.citations,
+          takeaways: tempReply.assistantMessage.takeaways,
+          citationDetails: tempReply.assistantMessage.citationDetails,
+        );
+      }
+
       final result = await _chatService.appendTurn(
         _effectiveUserId,
         _activeThreadId ?? '',
@@ -447,6 +494,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         language: result.thread.language,
         citations: result.assistantMessage.citations,
         takeaways: result.assistantMessage.takeaways,
+        citationDetails: result.assistantMessage.citationDetails,
       );
     } catch (error) {
       if (mounted) {
@@ -520,10 +568,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     } catch (error) {
       debugPrint('Wakil select thread warning: $error');
       _showFeedbackSnackBar(
-        _tr(
-          'Unable to load this conversation.',
-          'यो कुराकानी लोड गर्न सकिएन।',
-        ),
+        _tr('Unable to load this conversation.', 'यो कुराकानी लोड गर्न सकिएन।'),
         isError: true,
       );
     }
@@ -536,10 +581,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     } catch (error) {
       debugPrint('Wakil load session warning: $error');
       _showFeedbackSnackBar(
-        _tr(
-          'Unable to load this conversation.',
-          'यो कुराकानी लोड गर्न सकिएन।',
-        ),
+        _tr('Unable to load this conversation.', 'यो कुराकानी लोड गर्न सकिएन।'),
         isError: true,
       );
     }
@@ -582,10 +624,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         } catch (error) {
           debugPrint('Wakil delete thread warning: $error');
           _showFeedbackSnackBar(
-            _tr(
-              'Could not delete conversation.',
-              'कुराकानी मेटाउन सकिएन।',
-            ),
+            _tr('Could not delete conversation.', 'कुराकानी मेटाउन सकिएन।'),
             isError: true,
           );
         }
@@ -603,10 +642,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           'Enter conversation title',
           'कुराकानीको शीर्षक लेख्नुहोस्',
         ),
-        emptyErrorText: _tr(
-          'Please enter a title',
-          'कृपया शीर्षक लेख्नुहोस्',
-        ),
+        emptyErrorText: _tr('Please enter a title', 'कृपया शीर्षक लेख्नुहोस्'),
         cancelText: _tr('Cancel', 'रद्द गर्नुहोस्'),
         saveText: _tr('Save', 'सुरक्षित गर्नुहोस्'),
       ),
@@ -624,10 +660,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     } catch (error) {
       debugPrint('Wakil rename thread warning: $error');
       _showFeedbackSnackBar(
-        _tr(
-          'Could not rename conversation.',
-          'कुराकानीको नाम बदल्न सकिएन।',
-        ),
+        _tr('Could not rename conversation.', 'कुराकानीको नाम बदल्न सकिएन।'),
         isError: true,
       );
     }
@@ -716,6 +749,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     return Scaffold(
       key: const Key('citizen_workspace_screen'),
       backgroundColor: AppColors.surfacePure,
+      drawerScrimColor: Colors.black.withValues(alpha: 0.24),
+      drawerEdgeDragWidth: MediaQuery.sizeOf(context).width * 0.9,
+      onDrawerChanged: (isOpened) {
+        if (isOpened) {
+          _queryFocusNode.unfocus();
+          if (_usesExternalPromptBackend) {
+            unawaited(_refreshRecentSessions());
+          } else {
+            unawaited(_refreshThreads());
+          }
+        }
+      },
       drawer: _buildWorkspaceDrawer(),
       body: Builder(
         builder: (scaffoldContext) {
@@ -723,23 +768,220 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             child: Column(
               children: [
                 _buildFrostedHeader(scaffoldContext),
-                Expanded(
-                  child: hasActiveConversation
-                      ? _buildActiveConversationView()
-                      : _buildEmptyStarterView(),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 240),
+                  curve: Curves.easeOutCubic,
+                  child: _isTemporaryChat
+                      ? Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            _tr(
+                              'Temporary chat · Not saved to history or memory',
+                              'अस्थायी च्याट · इतिहास वा मेमोरीमा सुरक्षित हुँदैन',
+                            ),
+                            key: const Key('temporary_chat_banner'),
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
                 ),
+                Expanded(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 340),
+                    reverseDuration: const Duration(milliseconds: 220),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    layoutBuilder: (currentChild, previousChildren) {
+                      return Stack(
+                        alignment: Alignment.topCenter,
+                        children: <Widget>[
+                          ...previousChildren,
+                          ?currentChild,
+                        ],
+                      );
+                    },
+                    transitionBuilder: (child, animation) {
+                      final fade = CurvedAnimation(
+                        parent: animation,
+                        curve: Curves.easeOut,
+                      );
+                      final scale = Tween<double>(
+                        begin: 0.975,
+                        end: 1.0,
+                      ).animate(
+                        CurvedAnimation(
+                          parent: animation,
+                          curve: Curves.easeOutCubic,
+                        ),
+                      );
+                      final slide = Tween<Offset>(
+                        begin: const Offset(0, 0.03),
+                        end: Offset.zero,
+                      ).animate(
+                        CurvedAnimation(
+                          parent: animation,
+                          curve: Curves.easeOutCubic,
+                        ),
+                      );
+                      return FadeTransition(
+                        opacity: fade,
+                        child: SlideTransition(
+                          position: slide,
+                          child: ScaleTransition(scale: scale, child: child),
+                        ),
+                      );
+                    },
+                    child: KeyedSubtree(
+                      key: ValueKey<bool>(hasActiveConversation),
+                      child: hasActiveConversation
+                          ? _buildActiveConversationView()
+                          : _buildEmptyStarterView(),
+                    ),
+                  ),
+                ),
+                if (_memoryService.lastEvent != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                    child: Container(
+                      key: const Key('memory_updated_pill'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceLow,
+                        borderRadius: BorderRadius.circular(9999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.auto_awesome_outlined,
+                            size: 13,
+                            color: AppColors.textSecondary,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _tr('Memory updated', 'मेमोरी अद्यावधिक'),
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          GestureDetector(
+                            onTap: () =>
+                                unawaited(_memoryService.undoLastEvent()),
+                            child: Text(
+                              _tr('Undo', 'पूर्ववत'),
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          GestureDetector(
+                            onTap: _memoryService.dismissLastEvent,
+                            child: const Icon(
+                              Icons.close_rounded,
+                              size: 14,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (_isExtractingDocument || _isGeneratingCanvas)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceLow,
+                        borderRadius: BorderRadius.circular(9999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            _isGeneratingCanvas
+                                ? _tr(
+                                    'Drafting document in Canvas…',
+                                    'क्यान्भासमा कागजात तयार हुँदै…',
+                                  )
+                                : _tr(
+                                    'Extracting document with Gemini…',
+                                    'कागजातबाट पाठ निकालिँदै…',
+                                  ),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 FloatingPromptBar(
+                  key: _promptBarKey,
                   controller: _queryController,
                   focusNode: _queryFocusNode,
                   backendService: _backendService,
                   dictationService: _dictationService,
                   preferredLanguage: _language,
-                  onSubmit: _scrollChatToBottom,
+                  userId: _effectiveUserId,
+                  chatId: _activeThreadId,
+                  temporaryChat: _isTemporaryChat,
+                  onLiveTurnCompleted: _handleLiveTurnCompleted,
+                  onCreateDocument: () =>
+                      unawaited(_openCreateCanvasDialog()),
+                  onExtractAttachment: (att) =>
+                      unawaited(_handleExtractAttachment(att)),
+                  onAttachmentsChanged: (List<LiveAttachment> items) {
+                    _chatService.pendingAttachments = items
+                        .map(
+                          (a) => <String, String>{
+                            'name': a.name,
+                            'mime_type': a.mimeType,
+                            'data': a.base64Data,
+                          },
+                        )
+                        .toList(growable: false);
+                  },
+                  onMemoryEvent: (ev) =>
+                      _memoryService.recordExternalMemoryEvent(ev),
+                  onSubmit: () {
+                    _chatService.pendingAttachments =
+                        const <Map<String, String>>[];
+                    _scrollChatToBottom();
+                    if (!_isTemporaryChat) {
+                      unawaited(
+                        _memoryService.refreshSuggestions(language: _language),
+                      );
+                    }
+                  },
                   hintText: _tr('Ask Wakil...', 'वकिललाई सोध्नुहोस्...'),
-                  disclaimerText: _tr(
-                    'Wakil provides statutory legal reference under\nNepalese law, not certified legal advocacy.',
-                    'वकिलले नेपाली कानुनअन्तर्गत वैधानिक सन्दर्भ प्रदान गर्दछ,\nयो प्रमाणित कानुनी वकालत होइन।',
-                  ),
                 ),
               ],
             ),
@@ -750,30 +992,41 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Widget _buildEmptyStarterView() {
+    // Seamless pure white surface eliminates the thin seam above the prompt bar / video preview.
     return LayoutBuilder(
       builder: (context, constraints) {
+        final isCompact = constraints.maxHeight < 420;
         final minBodyHeight = (constraints.maxHeight - 24).clamp(
           0.0,
           double.infinity,
         );
-        return SingleChildScrollView(
-          key: const Key('empty_starter_scroll_view'),
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: 480,
-                minHeight: minBodyHeight,
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildHeroSection(),
-                  const SizedBox(height: 28),
-                  _buildSuggestedTopicsSection(),
-                ],
+        return ColoredBox(
+          color: AppColors.surfacePure,
+          child: SingleChildScrollView(
+            key: const Key('empty_starter_scroll_view'),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 480,
+                  minHeight: minBodyHeight,
+                ),
+                child: Column(
+                  mainAxisAlignment: isCompact
+                      ? MainAxisAlignment.center
+                      : MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!isCompact) const SizedBox(height: 12),
+                    FadeSlideIn(child: _buildHeroSection()),
+                    const SizedBox(height: 24),
+                    FadeSlideIn(
+                      delay: const Duration(milliseconds: 100),
+                      child: _buildSuggestedTopicsSection(),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -783,18 +1036,6 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Widget _buildActiveConversationView() {
-    final String activeTitle;
-    if (_activeThread != null && _activeThread!.title.trim().isNotEmpty) {
-      activeTitle = _activeThread!.title;
-    } else if (_usesExternalPromptBackend && _backendService.messages.isNotEmpty) {
-      final firstPrompt = _backendService.messages.first.content.trim();
-      activeTitle = firstPrompt.length > 42
-          ? '${firstPrompt.substring(0, 42)}...'
-          : firstPrompt;
-    } else {
-      activeTitle = _tr('New Legal Inquiry', 'नयाँ कानुनी जिज्ञासा');
-    }
-
     final isSending = _backendService.isSending;
     final hasStreamingAssistant = _backendService.messages.any(
       (msg) => msg.sender == 'ASSISTANT' && msg.isStreaming,
@@ -815,142 +1056,22 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
               _buildAssistantLoadingBubble(),
           ];
 
-    return Column(
-      children: [
-        Container(
-          key: const Key('sticky_thread_header'),
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-          decoration: const BoxDecoration(
-            color: AppColors.surfaceCanvas,
-            border: Border(
-              bottom: BorderSide(color: AppColors.surfaceHighest),
-            ),
-          ),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.forum_outlined,
-                    size: 16,
-                    color: AppColors.textSecondary,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      activeTitle,
-                      key: const Key('active_thread_title'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  InkWell(
-                    key: const Key('sticky_new_chat_button'),
-                    borderRadius: BorderRadius.circular(9999),
-                    onTap: () => _startNewLegalInquiry(closeDrawer: false),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.primaryBlack,
-                        borderRadius: BorderRadius.circular(9999),
-                      ),
-                      child: const Text(
-                        '+ NEW',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.4,
-                          color: AppColors.surfacePure,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        _buildSessionContextBanner(),
-        Expanded(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: KeyedSubtree(
-                key: const Key('chat_thread_list'),
-                child: ListView.separated(
-                  key: const Key('us17_conversation_thread'),
-                  controller: _chatScrollController,
-                  scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
-                  itemCount: threadItems.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 12),
-                  itemBuilder: (context, index) => threadItems[index],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildSessionContextBanner() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 2),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: Container(
-            key: const Key('active_session_context_pill'),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceContainer,
-              borderRadius: BorderRadius.circular(9999),
-              border: Border.all(color: AppColors.surfaceHighest),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: const BoxDecoration(
-                    color: AppColors.primaryBlack,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 7),
-                Flexible(
-                  child: Text(
-                    _tr(
-                      'NEPAL LAW SESSION • VERIFIED',
-                      'नेपाली कानुन • प्रमाणित सत्र',
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.55,
-                      color: AppColors.textOnVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
+    // Clean Gemini active thread view: NO redundant double headers or static badges.
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: KeyedSubtree(
+          key: const Key('chat_thread_list'),
+          child: ListView.separated(
+            key: const Key('us17_conversation_thread'),
+            controller: _chatScrollController,
+            scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+            keyboardDismissBehavior:
+                ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+            itemCount: threadItems.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 16),
+            itemBuilder: (context, index) => threadItems[index],
           ),
         ),
       ),
@@ -967,6 +1088,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         feedback: message.feedback ?? (message.flagged ? 'down' : null),
         isStreaming: message.isStreaming,
         explicitTakeaways: message.takeaways,
+        citationDetails: message.citationDetails,
+        thinking: message.thinking,
+        toolSteps: message.toolSteps,
+        usedRag: message.usedRag,
+        usedNkp: message.usedNkp,
+        nkpPrecedents: message.nkpPrecedents,
       );
     }
     final isVoice =
@@ -991,6 +1118,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         feedback: message.feedback ?? (message.flagged ? 'down' : null),
         isStreaming: message.isStreaming,
         explicitTakeaways: message.takeaways,
+        citationDetails: message.citationDetails,
+        thinking: message.thinking,
+        toolSteps: message.toolSteps,
+        usedRag: message.usedRag,
+        usedNkp: message.usedNkp,
+        nkpPrecedents: message.nkpPrecedents,
       );
     }
     return _buildUserBubble(
@@ -1007,19 +1140,20 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     required bool isVoice,
     required bool isDictation,
   }) {
+    // Gemini-style soft right-aligned user pill (no heavy black box/shadow).
     return Align(
       alignment: Alignment.centerRight,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
+        constraints: const BoxConstraints(maxWidth: 330),
         child: Container(
           key: bubbleKey,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: const BoxDecoration(
-            color: AppColors.primaryBlack,
-            borderRadius: BorderRadius.only(
-              topLeft: Radius.circular(20),
-              topRight: Radius.circular(20),
-              bottomLeft: Radius.circular(20),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceLow,
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(22),
+              topRight: Radius.circular(22),
+              bottomLeft: Radius.circular(22),
               bottomRight: Radius.circular(6),
             ),
           ),
@@ -1034,18 +1168,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     Icon(
                       isVoice ? Icons.graphic_eq : Icons.mic,
                       size: 12,
-                      color: AppColors.surfacePure.withValues(alpha: 0.80),
+                      color: AppColors.textSecondary,
                     ),
                     const SizedBox(width: 4),
                     Text(
                       isVoice
                           ? _tr('VOICE', 'आवाज')
                           : _tr('DICTATION', 'डिक्टेसन'),
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 0.5,
-                        color: AppColors.surfacePure.withValues(alpha: 0.80),
+                        color: AppColors.textSecondary,
                       ),
                     ),
                   ],
@@ -1055,9 +1189,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
               Text(
                 content,
                 style: const TextStyle(
-                  fontSize: 14,
-                  height: 1.45,
-                  color: AppColors.surfacePure,
+                  fontSize: 15,
+                  height: 1.48,
+                  color: AppColors.textPrimary,
                 ),
               ),
             ],
@@ -1065,6 +1199,384 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _handleLiveTurnCompleted(
+    String userText,
+    String assistantText,
+  ) async {
+    final u = userText.trim();
+    final a = assistantText.trim();
+    if (u.isEmpty && a.isEmpty) return;
+    if (!mounted) return;
+    if (_isTemporaryChat) {
+      final now = DateTime.now().toUtc();
+      setState(() {
+        _messages = <ChatMessage>[
+          ..._messages,
+          if (u.isNotEmpty)
+            ChatMessage(
+              id: 'live_u_${now.microsecondsSinceEpoch}',
+              userId: _effectiveUserId,
+              chatId: 'temp',
+              sender: 'VOICE',
+              content: u,
+              citations: const <String>[],
+              hasCanvasDoc: false,
+              canvasDocId: '',
+              flagged: false,
+              createdAt: now,
+            ),
+          if (a.isNotEmpty)
+            ChatMessage(
+              id: 'live_a_${now.microsecondsSinceEpoch + 1}',
+              userId: _effectiveUserId,
+              chatId: 'temp',
+              sender: 'ASSISTANT',
+              content: a,
+              citations: const <String>[],
+              hasCanvasDoc: false,
+              canvasDocId: '',
+              flagged: false,
+              createdAt: now.add(const Duration(milliseconds: 1)),
+            ),
+        ];
+      });
+      _scrollChatToBottom();
+      return;
+    }
+    try {
+      final result = await _chatService.recordCompletedTurn(
+        _effectiveUserId,
+        _activeThreadId ?? '',
+        userText: u,
+        assistantText: a,
+        sender: 'VOICE',
+        language: _language,
+      );
+      final persisted = await _chatService.loadMessages(
+        _effectiveUserId,
+        result.thread.id,
+      );
+      final updatedThreads = await _chatService.loadThreads(_effectiveUserId);
+      if (!mounted) return;
+      setState(() {
+        _activeThreadId = result.thread.id;
+        _messages = persisted;
+        _threads = updatedThreads;
+      });
+      _scrollChatToBottom();
+    } catch (e) {
+      debugPrint('Wakil live turn persist warning: $e');
+    }
+  }
+
+  Future<void> _openCanvasDocument(CanvasDocument doc) async {
+    await _canvasService.saveDocument(_effectiveUserId, doc);
+    if (!mounted) return;
+    await Navigator.of(context).push<CanvasDocument>(
+      PageRouteBuilder<CanvasDocument>(
+        transitionDuration: const Duration(milliseconds: 260),
+        reverseTransitionDuration: const Duration(milliseconds: 210),
+        pageBuilder: (_, _, _) => CanvasDocumentScreen(
+          initialDocument: doc,
+          canvasService: _canvasService,
+          userId: _effectiveUserId,
+          isNepali: _isNepali,
+        ),
+        transitionsBuilder: (_, animation, _, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.08),
+              end: Offset.zero,
+            ).animate(curved),
+            child: FadeTransition(opacity: curved, child: child),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _openOrCreateCanvasFromMessage({
+    required String messageId,
+    required String title,
+    required String docType,
+    required String contentMarkdown,
+    List<String> citations = const <String>[],
+  }) async {
+    final docId = ChatHistoryService.sanitizeId('canvas_$messageId');
+    final existing = await _canvasService.getDocument(_effectiveUserId, docId);
+    if (existing != null) {
+      await _openCanvasDocument(existing);
+      return;
+    }
+    final now = DateTime.now().toUtc();
+    final created = CanvasDocument(
+      id: docId,
+      title: title,
+      docType: docType,
+      language: RegExp(r'[\u0900-\u097F]').hasMatch(contentMarkdown)
+          ? 'NP'
+          : 'EN',
+      contentMarkdown: contentMarkdown,
+      citations: citations,
+      versions: <CanvasVersion>[
+        CanvasVersion(
+          version: 1,
+          title: title,
+          contentMarkdown: contentMarkdown,
+          note: 'Initial draft',
+          createdAt: now,
+        ),
+      ],
+      chatId: _activeThreadId ?? '',
+      updatedAt: now,
+    );
+    await _openCanvasDocument(created);
+  }
+
+  Future<void> _openCreateCanvasDialog() async {
+    final ctrl = TextEditingController();
+    var docType = 'agreement';
+    final submitted = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: AppColors.surfacePure,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          title: Text(
+            _tr('Create in Canvas', 'क्यान्भासमा बनाउनुहोस्'),
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final t in const <(String, String)>[
+                    ('agreement', 'Agreement'),
+                    ('notice', 'Notice'),
+                    ('letter', 'Letter'),
+                    ('petition', 'Petition'),
+                    ('contract', 'Contract'),
+                    ('policy', 'Policy'),
+                  ])
+                    ChoiceChip(
+                      label: Text(t.$2, style: const TextStyle(fontSize: 12)),
+                      selected: docType == t.$1,
+                      onSelected: (_) => setDialogState(() => docType = t.$1),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: ctrl,
+                maxLines: 3,
+                autofocus: true,
+                decoration: InputDecoration(
+                  hintText: _tr(
+                    'Describe the document (parties, purpose, Nepal law context)…',
+                    'कागजातको विवरण लेख्नुहोस्…',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(_tr('Cancel', 'रद्द')),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.ink,
+                shape: const StadiumBorder(),
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(_tr('Draft', 'तयार गर्नुहोस्')),
+            ),
+          ],
+        ),
+      ),
+    );
+    final prompt = ctrl.text.trim();
+    ctrl.dispose();
+    if (submitted != true || prompt.isEmpty || !mounted) return;
+    setState(() => _isGeneratingCanvas = true);
+    try {
+      final doc = await _canvasService.generateDocument(
+        userId: _effectiveUserId,
+        prompt: prompt,
+        docType: docType,
+        language: _language,
+        chatId: _activeThreadId ?? '',
+      );
+      if (!mounted) return;
+      setState(() => _isGeneratingCanvas = false);
+      final wrapped =
+          '${doc.summary}\n\n<canvas-doc title="${doc.title}" type="${doc.docType}">\n${doc.contentMarkdown}\n</canvas-doc>';
+      if (!_isTemporaryChat) {
+        final turn = await _chatService.recordCompletedTurn(
+          _effectiveUserId,
+          _activeThreadId ?? '',
+          userText: 'Draft $docType: $prompt',
+          assistantText: wrapped,
+          sender: 'USER',
+          language: doc.language,
+          citations: doc.citations,
+          hasCanvasDoc: true,
+          canvasDocId: doc.id,
+        );
+        final persisted = await _chatService.loadMessages(
+          _effectiveUserId,
+          turn.thread.id,
+        );
+        final updatedThreads = await _chatService.loadThreads(_effectiveUserId);
+        if (mounted) {
+          setState(() {
+            _activeThreadId = turn.thread.id;
+            _messages = persisted;
+            _threads = updatedThreads;
+          });
+          _scrollChatToBottom();
+        }
+      }
+      await _openCanvasDocument(doc);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isGeneratingCanvas = false);
+        _showFeedbackSnackBar(
+          e.toString().replaceFirst('Exception: ', ''),
+          isError: true,
+        );
+      }
+    }
+  }
+
+  Future<void> _handleExtractAttachment(LiveAttachment attachment) async {
+    if (_isExtractingDocument) return;
+    setState(() => _isExtractingDocument = true);
+    try {
+      final res = await _canvasService.extractDocument(
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        base64Data: attachment.base64Data,
+        language: _language,
+      );
+      final now = DateTime.now().toUtc();
+      final doc = CanvasDocument(
+        id: 'ext_${now.microsecondsSinceEpoch}',
+        title: res.title,
+        docType: res.docType,
+        language: res.language,
+        contentMarkdown: res.extractedMarkdown,
+        summary: res.summary,
+        versions: <CanvasVersion>[
+          CanvasVersion(
+            version: 1,
+            title: res.title,
+            contentMarkdown: res.extractedMarkdown,
+            note: res.usedMultimodalOcr
+                ? 'Extracted with multimodal OCR'
+                : 'Extracted from document',
+            createdAt: now,
+          ),
+        ],
+        chatId: _activeThreadId ?? '',
+        updatedAt: now,
+      );
+      await _canvasService.saveDocument(_effectiveUserId, doc);
+
+      final fieldsMd = res.keyFields.isEmpty
+          ? ''
+          : '\n\n## Key Details\n| Field | Value |\n| --- | --- |\n'
+                '${res.keyFields.map((f) => '| ${f.label} | ${f.value} |').join('\n')}';
+      final ocrBadge = res.usedMultimodalOcr ? ' *(Multimodal OCR)*' : '';
+      final answerBody =
+          '${res.summary}$ocrBadge$fieldsMd\n\n'
+          '<canvas-doc title="${res.title}" type="${res.docType}">\n'
+          '${res.extractedMarkdown}\n</canvas-doc>';
+      final userPrompt = 'Extract ${attachment.name}';
+
+      if (_isTemporaryChat) {
+        if (mounted) {
+          setState(() {
+            _isExtractingDocument = false;
+            _messages = <ChatMessage>[
+              ..._messages,
+              ChatMessage(
+                id: 'ext_u_${now.microsecondsSinceEpoch}',
+                userId: _effectiveUserId,
+                chatId: 'temp',
+                sender: 'USER',
+                content: userPrompt,
+                citations: const <String>[],
+                hasCanvasDoc: false,
+                canvasDocId: '',
+                flagged: false,
+                createdAt: now,
+              ),
+              ChatMessage(
+                id: 'ext_a_${now.microsecondsSinceEpoch + 1}',
+                userId: _effectiveUserId,
+                chatId: 'temp',
+                sender: 'ASSISTANT',
+                content: answerBody,
+                citations: const <String>[],
+                hasCanvasDoc: true,
+                canvasDocId: doc.id,
+                flagged: false,
+                createdAt: now.add(const Duration(milliseconds: 1)),
+              ),
+            ];
+          });
+          _scrollChatToBottom();
+        }
+      } else {
+        final turn = await _chatService.recordCompletedTurn(
+          _effectiveUserId,
+          _activeThreadId ?? '',
+          userText: userPrompt,
+          assistantText: answerBody,
+          sender: 'USER',
+          language: res.language,
+          hasCanvasDoc: true,
+          canvasDocId: doc.id,
+        );
+        final persisted = await _chatService.loadMessages(
+          _effectiveUserId,
+          turn.thread.id,
+        );
+        final updatedThreads = await _chatService.loadThreads(_effectiveUserId);
+        if (mounted) {
+          setState(() {
+            _isExtractingDocument = false;
+            _activeThreadId = turn.thread.id;
+            _messages = persisted;
+            _threads = updatedThreads;
+          });
+          _scrollChatToBottom();
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isExtractingDocument = false);
+        _showFeedbackSnackBar(
+          e.toString().replaceFirst('Exception: ', ''),
+          isError: true,
+        );
+      }
+    }
   }
 
   Future<void> _handleCopyOpinion(
@@ -1117,60 +1629,37 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
-  Future<void> _openStatuteSheet(
-    String rawCitation, {
-    String? messageId,
-  }) async {
-    final statute = await _statuteCacheService.resolve(rawCitation);
-    if (!mounted) {
-      return;
-    }
-    final initialTab =
-        _isNepali ? StatuteLanguageTab.nepali : StatuteLanguageTab.english;
-    await showStatuteBottomSheet(
-      context: context,
-      statute: statute,
-      initialTab: initialTab,
-      isNepali: _isNepali,
-      onInsertToCanvas: (selectedStatute, languageTab) async {
-        final result = await _backendService.insertCitationIntoCanvas(
-          statute: selectedStatute,
-          messageId: messageId,
-          languageTab: languageTab,
-          canvasService: _canvasService,
-        );
-        if (!mounted) {
-          return;
-        }
-        final notice = result.inserted
-            ? _tr(
-                'Inserted "${selectedStatute.citationLabel}" into Drafting Canvas',
-                '"${selectedStatute.citationLabel}" ड्राफ्टिङ क्यानभासमा थपियो',
-              )
-            : _tr(
-                'Citation already present in active Drafting Canvas',
-                'यो उद्धरण पहिले नै ड्राफ्टिङ क्यानभासमा छ',
-              );
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text(notice)),
-        );
-      },
+  /// Opens the verbatim statute sheet for a tapped citation chip (`US-32`).
+  void _showStatuteCitationForLabel(
+    String label,
+    List<StatuteCitationDetail> citationDetails,
+  ) {
+    final detail = StatuteCitationDetail.resolveForLabel(
+      citationDetails,
+      label,
+    );
+    unawaited(
+      showStatuteCitationBottomSheet(context, detail, isNepali: _isNepali),
     );
   }
 
-  void _handleVerifyOpinion(List<String> citations) {
+  void _handleVerifyOpinion(
+    List<String> citations,
+    List<NkpPrecedentItem> nkpPrecedents,
+  ) {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: AppColors.surfacePure,
+      showDragHandle: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetContext) {
         return SafeArea(
-          child: Padding(
-            key: const Key('verify_citations_sheet'),
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
             child: Column(
+              key: const Key('verify_citations_sheet'),
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1184,10 +1673,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        _tr(
-                          'Statutory Grounding Verification',
-                          'कानुनी स्रोत प्रमाणीकरण',
-                        ),
+                        _tr('Verified Sources', 'प्रमाणित स्रोतहरू'),
                         style: const TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
@@ -1197,68 +1683,159 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                Text(
-                  citations.isEmpty
-                      ? _tr(
-                          'This summary uses general Nepalese constitutional and statutory principles. Verify specific sections with an advocate.',
-                          'यो सार नेपालको सामान्य संवैधानिक तथा कानुनी सिद्धान्तमा आधारित छ।',
-                        )
-                      : _tr(
-                          'Grounded against ${citations.length} Nepalese statutory reference(s):',
-                          '${citations.length} नेपाली कानुनी सन्दर्भहरूसँग प्रमाणित:',
-                        ),
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
                 if (citations.isNotEmpty) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
+                  Text(
+                    _tr(
+                      'STATUTORY RAG (${citations.length})',
+                      'कानुनी स्रोत (${citations.length})',
+                    ),
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.55,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   for (final cite in citations)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 6),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () {
-                          Navigator.of(sheetContext).pop();
-                          unawaited(_openStatuteSheet(cite));
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 6,
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.gavel_outlined,
+                            size: 14,
+                            color: AppColors.textPrimary,
                           ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.gavel_outlined,
-                                size: 14,
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              cite,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
                                 color: AppColors.textPrimary,
                               ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  cite,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    fontFamily: 'monospace',
-                                    color: AppColors.textPrimary,
-                                  ),
-                                ),
-                              ),
-                              const Icon(
-                                Icons.chevron_right_rounded,
-                                size: 16,
-                                color: AppColors.textMuted,
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
+                        ],
                       ),
                     ),
                 ],
+                if (nkpPrecedents.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    _tr(
+                      'NKP PRECEDENTS (${nkpPrecedents.length})',
+                      'नेकाप नजिरहरू (${nkpPrecedents.length})',
+                    ),
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.55,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final item in nkpPrecedents)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.displayLabel,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          if (item.snippet.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              item.snippet,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                height: 1.4,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 2),
+                          Text(
+                            item.domain,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showNkpPrecedentSheet(NkpPrecedentItem item) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surfacePure,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.displayLabel,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  item.domain,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+                if (item.snippet.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    item.snippet,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      height: 1.5,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                SelectableText(
+                  item.url,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: AppColors.accentDeep,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1272,8 +1849,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     String targetFeedback,
     String? currentFeedback,
   ) async {
-    final nextFeedback =
-        currentFeedback == targetFeedback ? null : targetFeedback;
+    final nextFeedback = currentFeedback == targetFeedback
+        ? null
+        : targetFeedback;
     if (_usesExternalPromptBackend) {
       await _backendService.setMessageFeedback(messageId, nextFeedback);
       return;
@@ -1305,47 +1883,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   Widget _buildAssistantBubbleHeader({required String tagLabel}) {
     return Row(
       children: [
-        Container(
-          width: 24,
-          height: 24,
-          decoration: const BoxDecoration(
-            color: AppColors.primaryBlack,
-            shape: BoxShape.circle,
-          ),
-          child: const Icon(
-            Icons.auto_awesome,
-            size: 13,
-            color: AppColors.surfacePure,
-          ),
-        ),
+        const WakilLogo(size: 20),
         const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            _tr('Wakil AI', 'वकिल एआई'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textPrimary,
-              letterSpacing: -0.2,
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-          decoration: BoxDecoration(
-            color: AppColors.surfaceHigh,
-            borderRadius: BorderRadius.circular(9999),
-          ),
-          child: Text(
-            tagLabel,
-            style: const TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: AppColors.textOnVariant,
-            ),
+        Text(
+          _tr('Wakil', 'वकिल'),
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: AppColors.textSecondary,
           ),
         ),
       ],
@@ -1360,14 +1905,32 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     String? feedback,
     bool isStreaming = false,
     List<StatutoryTakeaway>? explicitTakeaways,
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
+    String thinking = '',
+    List<String> toolSteps = const <String>[],
+    bool usedRag = false,
+    bool usedNkp = false,
+    List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
   }) {
-    final parsed = StatutoryTakeawayParser.splitContent(
-      content,
-      citations: citations,
-      explicitTakeaways: explicitTakeaways,
-    );
+    final canvasParsed = CanvasDocParser.parse(content);
+    final displayContent = canvasParsed.surroundingText;
+    final hasThinking = thinking.trim().isNotEmpty || toolSteps.isNotEmpty;
+    final isVerified =
+        (usedRag && citations.isNotEmpty) || (usedNkp && nkpPrecedents.isNotEmpty);
+    final parsed = canvasParsed.hasCanvas
+        ? (
+            leadSummary: displayContent.trim(),
+            takeaways: const <StatutoryTakeaway>[],
+            disclaimerNote: null,
+          )
+        : StatutoryTakeawayParser.splitContent(
+            displayContent,
+            citations: citations,
+            explicitTakeaways: explicitTakeaways,
+          );
     final sections = LegalAssessmentSections.parse(
-      content,
+      displayContent,
       citations: citations,
     );
     final leadSummary = parsed.leadSummary.trim();
@@ -1378,16 +1941,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         leadSummary.isEmpty &&
         takeaways.isEmpty &&
         !hasDisclaimer &&
-        content.trim().isNotEmpty;
+        displayContent.trim().isNotEmpty;
 
+    // Gemini-style open editorial response directly on canvas (no outer card box).
     return Container(
       key: bubbleKey,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surfacePure,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.surfaceHighest),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
       child: KeyedSubtree(
         key: ValueKey<String>('legal_assessment_card_$messageId'),
         child: Column(
@@ -1398,35 +1957,82 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   ? _tr('Streaming...', 'प्रसारण हुँदै...')
                   : _tr('Nepali Law V2.4', 'नेपाली कानुन'),
             ),
+            if (hasThinking) ...[
+              const SizedBox(height: 8),
+              _ThinkingDisclosure(
+                key: ValueKey<String>('thinking_block_$messageId'),
+                thinking: thinking,
+                toolSteps: toolSteps,
+                isStreaming: isStreaming,
+                isNepali: _isNepali,
+              ),
+            ],
             if (leadSummary.isNotEmpty || hasFallbackBody) ...[
               const SizedBox(height: 10),
-              buildFormattedLegalText(
-                leadSummary.isNotEmpty ? leadSummary : content.trim(),
-                style: const TextStyle(
-                  fontSize: 14,
-                  height: 1.5,
+              LegalMarkdownView(
+                markdown: leadSummary.isNotEmpty
+                    ? leadSummary
+                    : displayContent.trim(),
+                onCitationTap: (label) =>
+                    _showStatuteCitationForLabel(label, citationDetails),
+                onOpenInCanvas: (title, body) => unawaited(
+                  _openOrCreateCanvasFromMessage(
+                    messageId: messageId,
+                    title: title,
+                    docType: 'document',
+                    contentMarkdown: body,
+                    citations: citations,
+                  ),
+                ),
+                baseStyle: const TextStyle(
+                  fontSize: 15.2,
+                  height: 1.62,
                   color: AppColors.textPrimary,
                 ),
               ),
             ],
-            if (takeaways.isNotEmpty) ...[
+            if (canvasParsed.hasCanvas) ...[
               const SizedBox(height: 12),
+              CanvasDocumentCard(
+                title: canvasParsed.title ?? 'Drafted Document',
+                docType: canvasParsed.docType,
+                wordCount: (canvasParsed.contentMarkdown ?? '').trim().isEmpty
+                    ? 0
+                    : canvasParsed.contentMarkdown!
+                          .trim()
+                          .split(RegExp(r'\s+'))
+                          .length,
+                isStreaming: canvasParsed.isUnclosedStreaming && isStreaming,
+                onOpen: () => unawaited(
+                  _openOrCreateCanvasFromMessage(
+                    messageId: messageId,
+                    title: canvasParsed.title ?? 'Drafted Document',
+                    docType: canvasParsed.docType,
+                    contentMarkdown: canvasParsed.contentMarkdown ?? '',
+                    citations: citations,
+                  ),
+                ),
+              ),
+            ],
+            if (takeaways.isNotEmpty) ...[
+              const SizedBox(height: 14),
               StatutoryTakeawaysSection(
                 messageId: messageId,
                 takeaways: takeaways,
                 isNepali: _isNepali,
+                onCitationTap: (label) =>
+                    _showStatuteCitationForLabel(label, citationDetails),
               ),
             ],
             if (sections.nepaliSummary.isNotEmpty) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               Container(
                 key: ValueKey<String>('nepali_legal_summary_box_$messageId'),
                 width: double.infinity,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                 decoration: BoxDecoration(
-                  color: AppColors.surfaceCanvas,
+                  color: AppColors.surfaceLow.withValues(alpha: 0.72),
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.surfaceHighest),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1443,8 +2049,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     Text(
                       sections.nepaliSummary,
                       style: const TextStyle(
-                        fontSize: 13,
-                        height: 1.45,
+                        fontSize: 13.5,
+                        height: 1.52,
                         color: AppColors.textOnVariant,
                       ),
                     ),
@@ -1461,44 +2067,166 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
               ),
             ],
             if (citations.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.menu_book_outlined,
+                    size: 13,
+                    color: AppColors.textMuted,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    _tr(
+                      'STATUTORY SOURCES (${citations.length})',
+                      'कानुनी स्रोतहरू (${citations.length})',
+                    ),
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.55,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (int i = 0; i < citations.length; i++) ...[
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => _showStatuteCitationForLabel(
+                          citations[i],
+                          citationDetails,
+                        ),
+                        child: Container(
+                          key: ValueKey<String>(
+                            'us17_citation_${messageId}_$i',
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceLow,
+                            borderRadius: BorderRadius.circular(9999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.link_rounded,
+                                size: 12,
+                                color: AppColors.textSecondary,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                citations[i],
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (i < citations.length - 1) const SizedBox(width: 6),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+            if (nkpPrecedents.isNotEmpty) ...[
               const SizedBox(height: 12),
-              GroundingCitationChips(
-                messageId: messageId,
-                citations: citations,
-                onTapCitation: (rawCitation) => _openStatuteSheet(
-                  rawCitation,
-                  messageId: messageId,
+              Row(
+                children: [
+                  const Icon(
+                    Icons.balance_outlined,
+                    size: 13,
+                    color: AppColors.textMuted,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    _tr(
+                      'NKP PRECEDENTS (${nkpPrecedents.length})',
+                      'नेकाप नजिरहरू (${nkpPrecedents.length})',
+                    ),
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.55,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (int i = 0; i < nkpPrecedents.length; i++) ...[
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => _showNkpPrecedentSheet(nkpPrecedents[i]),
+                        child: Container(
+                          key: ValueKey<String>(
+                            'nkp_precedent_${messageId}_$i',
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceLow,
+                            borderRadius: BorderRadius.circular(9999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.gavel_outlined,
+                                size: 12,
+                                color: AppColors.textSecondary,
+                              ),
+                              const SizedBox(width: 5),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 200),
+                                child: Text(
+                                  nkpPrecedents[i].displayLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (i < nkpPrecedents.length - 1) const SizedBox(width: 6),
+                    ],
+                  ],
                 ),
               ),
             ],
             if (!isStreaming) ...[
-              const SizedBox(height: 12),
-              const Divider(height: 1, color: AppColors.surfaceHighest),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
+              // Gemini-style quiet borderless icon/label action bar.
               Wrap(
                 key: ValueKey<String>('assistant_action_bar_$messageId'),
-                spacing: 6,
-                runSpacing: 6,
+                spacing: 2,
+                runSpacing: 2,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  _buildActionChipButton(
-                    buttonKey: ValueKey<String>('action_copy_$messageId'),
-                    icon: Icons.copy_outlined,
-                    label: _tr('Copy', 'कपी'),
-                    onTap: () => _handleCopyOpinion(content, citations),
-                  ),
-                  _buildActionChipButton(
-                    buttonKey: ValueKey<String>('action_verify_$messageId'),
-                    icon: Icons.verified_outlined,
-                    label: _tr('Verify', 'प्रमाणित'),
-                    onTap: () => _handleVerifyOpinion(citations),
-                  ),
-                  _buildActionChipButton(
-                    buttonKey: ValueKey<String>('action_share_$messageId'),
-                    icon: Icons.share_outlined,
-                    label: _tr('Share', 'सेयर'),
-                    onTap: () => _handleShareOpinion(content, citations),
-                  ),
                   _buildActionIconButton(
                     buttonKey: ValueKey<String>('action_thumbs_up_$messageId'),
                     icon: feedback == 'up'
@@ -1508,8 +2236,11 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     tooltip: _tr('Helpful', 'उपयोगी'),
                     onTap: () => _handleFeedback(messageId, 'up', feedback),
                   ),
+                  const SizedBox(width: 2),
                   _buildActionIconButton(
-                    buttonKey: ValueKey<String>('action_thumbs_down_$messageId'),
+                    buttonKey: ValueKey<String>(
+                      'action_thumbs_down_$messageId',
+                    ),
                     icon: feedback == 'down'
                         ? Icons.thumb_down
                         : Icons.thumb_down_outlined,
@@ -1517,6 +2248,42 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     tooltip: _tr('Flag error', 'त्रुटि रिपोर्ट'),
                     onTap: () => _handleFeedback(messageId, 'down', feedback),
                   ),
+                  const SizedBox(width: 2),
+                  _buildActionChipButton(
+                    buttonKey: ValueKey<String>('action_copy_$messageId'),
+                    icon: Icons.copy_outlined,
+                    label: _tr('Copy', 'कपी'),
+                    onTap: () => _handleCopyOpinion(content, citations),
+                  ),
+                  _buildActionChipButton(
+                    buttonKey: ValueKey<String>('action_share_$messageId'),
+                    icon: Icons.share_outlined,
+                    label: _tr('Share', 'सेयर'),
+                    onTap: () => _handleShareOpinion(content, citations),
+                  ),
+                  if (!canvasParsed.hasCanvas && content.trim().length > 260)
+                    _buildActionChipButton(
+                      buttonKey: ValueKey<String>('action_canvas_$messageId'),
+                      icon: Icons.description_outlined,
+                      label: _tr('Open in Canvas', 'क्यान्भासमा खोल्नुहोस्'),
+                      onTap: () => unawaited(
+                        _openOrCreateCanvasFromMessage(
+                          messageId: messageId,
+                          title: _tr('Legal Draft', 'कानुनी मस्यौदा'),
+                          docType: 'document',
+                          contentMarkdown: displayContent.trim(),
+                          citations: citations,
+                        ),
+                      ),
+                    ),
+                  if (isVerified)
+                    _buildActionChipButton(
+                      buttonKey: ValueKey<String>('action_verify_$messageId'),
+                      icon: Icons.verified_outlined,
+                      label: _tr('Verified', 'प्रमाणित'),
+                      onTap: () =>
+                          _handleVerifyOpinion(citations, nkpPrecedents),
+                    ),
                 ],
               ),
             ],
@@ -1532,31 +2299,15 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     required String label,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      key: buttonKey,
-      borderRadius: BorderRadius.circular(9999),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: AppColors.surfaceLow,
-          borderRadius: BorderRadius.circular(9999),
-          border: Border.all(color: AppColors.surfaceHighest),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 13, color: AppColors.textPrimary),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textPrimary,
-              ),
-            ),
-          ],
+    return Tooltip(
+      message: label,
+      child: InkWell(
+        key: buttonKey,
+        borderRadius: BorderRadius.circular(9999),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Icon(icon, size: 17, color: AppColors.textSecondary),
         ),
       ),
     );
@@ -1575,19 +2326,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         key: buttonKey,
         borderRadius: BorderRadius.circular(9999),
         onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.all(7),
-          decoration: BoxDecoration(
-            color: active ? AppColors.primaryBlack : AppColors.surfaceLow,
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: active ? AppColors.primaryBlack : AppColors.surfaceHighest,
-            ),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.all(8),
           child: Icon(
             icon,
-            size: 13,
-            color: active ? AppColors.surfacePure : AppColors.textPrimary,
+            size: 16,
+            color: active ? AppColors.textPrimary : AppColors.textSecondary,
           ),
         ),
       ),
@@ -1597,12 +2341,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   Widget _buildAssistantLoadingBubble() {
     return Container(
       key: const Key('us17_assistant_loading_bubble'),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceLow,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.surfaceHighest),
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -1615,11 +2354,11 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             key: const Key('chat_loading_indicator'),
             children: [
               const SizedBox(
-                width: 16,
-                height: 16,
+                width: 15,
+                height: 15,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: AppColors.primaryBlack,
+                  color: AppColors.textPrimary,
                 ),
               ),
               const SizedBox(width: 12),
@@ -1630,8 +2369,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     'नेपाली ऐन तथा संहिता विश्लेषण गरिँदै...',
                   ),
                   style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w400,
                     color: AppColors.textSecondary,
                   ),
                 ),
@@ -1643,403 +2382,646 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
+  Future<void> _confirmSignOut() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        key: const Key('sign_out_confirm_dialog'),
+        backgroundColor: AppColors.surfacePure,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Text(
+          _tr('Sign out?', 'साइन आउट गर्ने?'),
+          style: const TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+            color: AppColors.textPrimary,
+          ),
+        ),
+        content: Text(
+          _tr(
+            'You can sign back in anytime to access your chats and saved info.',
+            'तपाईंको कुराकानी र सुरक्षित जानकारी हेर्न जुनसुकै बेला पुनः साइन इन गर्न सक्नुहुन्छ।',
+          ),
+          style: const TextStyle(
+            fontSize: 14,
+            height: 1.45,
+            color: AppColors.textSecondary,
+          ),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('sign_out_cancel_button'),
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: Text(_tr('Cancel', 'रद्द')),
+          ),
+          FilledButton(
+            key: const Key('sign_out_confirm_button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.ink,
+              foregroundColor: AppColors.surfacePure,
+              shape: const StadiumBorder(),
+            ),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: Text(_tr('Sign out', 'साइन आउट')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      InteractionFeedback.destructive();
+      Navigator.of(context).pop();
+      widget.onSignOut?.call();
+    }
+  }
+
+  void _openPersonalizationScreen() {
+    Navigator.of(context).pop();
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 280),
+        reverseTransitionDuration: const Duration(milliseconds: 220),
+        pageBuilder: (_, _, _) => MemoryPersonalizationScreen(
+          memoryService: _memoryService,
+          isNepali: _isNepali,
+        ),
+        transitionsBuilder: (_, animation, _, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0.08, 0),
+              end: Offset.zero,
+            ).animate(curved),
+            child: FadeTransition(opacity: curved, child: child),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openSettingsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surfacePure,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildDrawerUserProfileRow(),
+                const SizedBox(height: 12),
+                const Divider(color: AppColors.hairline, height: 1),
+                const SizedBox(height: 6),
+                ListTile(
+                  key: const Key('drawer_personalization_button'),
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.auto_awesome_outlined,
+                    size: 20,
+                    color: AppColors.textPrimary,
+                  ),
+                  title: Text(
+                    _tr('Personalization', 'निजीकरण'),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    _openPersonalizationScreen();
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: _buildLanguageToggleFooter(),
+                ),
+                const SizedBox(height: 4),
+                ListTile(
+                  key: const Key('drawer_sign_out_button'),
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.logout_rounded,
+                    size: 20,
+                    color: AppColors.crimsonError,
+                  ),
+                  title: Text(
+                    _tr('Sign out', 'साइन आउट'),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.crimsonError,
+                    ),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    unawaited(_confirmSignOut());
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showThreadOptionsSheet(ChatThread thread) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surfacePure,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: Icon(
+                    thread.pinned
+                        ? Icons.push_pin_rounded
+                        : Icons.push_pin_outlined,
+                    color: AppColors.textPrimary,
+                  ),
+                  title: Text(
+                    thread.pinned
+                        ? _tr('Unpin', 'पिन हटाउनुहोस्')
+                        : _tr('Pin', 'पिन गर्नुहोस्'),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    unawaited(_handleThreadMenuAction(thread, 'pin'));
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(
+                    Icons.drive_file_rename_outline_rounded,
+                    color: AppColors.textPrimary,
+                  ),
+                  title: Text(_tr('Rename', 'नाम बदल्नुहोस्')),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    unawaited(_handleThreadMenuAction(thread, 'rename'));
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: AppColors.crimsonError,
+                  ),
+                  title: Text(
+                    _tr('Delete', 'मेटाउनुहोस्'),
+                    style: const TextStyle(color: AppColors.crimsonError),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    unawaited(_handleThreadMenuAction(thread, 'delete'));
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildWorkspaceDrawer() {
     final pinnedThreads = _filteredThreads(pinned: true);
     final recentThreads = _filteredThreads(pinned: false);
     final pinnedSessions = _filteredSessions(pinned: true);
     final recentSessions = _filteredSessions(pinned: false);
 
+    final shownThreads = _drawerPinnedOnly
+        ? pinnedThreads
+        : <ChatThread>[...pinnedThreads, ...recentThreads];
+    final shownSessions = _drawerPinnedOnly
+        ? pinnedSessions
+        : <PromptChatSessionRecord>[...pinnedSessions, ...recentSessions];
+
+    // Full-screen Gemini Recent Chats layout matching reference screenshot 1:1.
     return Drawer(
       backgroundColor: AppColors.surfacePure,
       surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      width: MediaQuery.sizeOf(context).width,
+      shape: const RoundedRectangleBorder(),
       child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 32,
-                    height: 32,
-                    decoration: const BoxDecoration(
-                      color: AppColors.primaryBlack,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.balance,
-                      color: AppColors.surfacePure,
-                      size: 18,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      _tr('Wakil Legal Index', 'वकिल कानुनी सूचकांक'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
-                        letterSpacing: -0.45,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              KeyedSubtree(
-                key: const Key('us17_drawer_new_chat_button'),
-                child: ElevatedButton.icon(
-                  key: const Key('new_legal_inquiry_button'),
-                  onPressed: () => _startNewLegalInquiry(),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: Text(
-                    _tr('+ New Legal Inquiry', '+ नयाँ कानुनी जिज्ञासा'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primaryBlack,
-                    foregroundColor: AppColors.surfacePure,
-                    elevation: 0,
-                    minimumSize: const Size(double.infinity, 42),
-                    shape: const StadiumBorder(),
-                  ),
+        child: Stack(
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Top bar: "Wakil" + Search toggle + Close (×)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 10, 10, 6),
+                  child: _drawerSearchOpen
+                      ? Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                key: const Key('drawer_chat_search_input'),
+                                controller: _drawerSearchController,
+                                autofocus: true,
+                                onChanged: (value) {
+                                  setState(() {
+                                    _drawerSearchQuery = value;
+                                  });
+                                },
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  color: AppColors.textPrimary,
+                                ),
+                                decoration: InputDecoration(
+                                  hintText: _tr(
+                                    'Search chats',
+                                    'कुराकानी खोज्नुहोस्',
+                                  ),
+                                  hintStyle: const TextStyle(
+                                    fontSize: 16,
+                                    color: AppColors.textMuted,
+                                  ),
+                                  border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
+                                  filled: false,
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    vertical: 10,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              key: const Key('drawer_chat_search_clear'),
+                              tooltip: _tr('Close search', 'खोजी बन्द'),
+                              icon: const Icon(
+                                Icons.close_rounded,
+                                size: 22,
+                                color: AppColors.textPrimary,
+                              ),
+                              onPressed: () {
+                                _drawerSearchController.clear();
+                                setState(() {
+                                  _drawerSearchQuery = '';
+                                  _drawerSearchOpen = false;
+                                });
+                              },
+                            ),
+                          ],
+                        )
+                      : Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                _tr('Wakil', 'वकिल'),
+                                style: const TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.textPrimary,
+                                  letterSpacing: -0.3,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              key: const Key('drawer_search_toggle_button'),
+                              tooltip: _tr('Search', 'खोज्नुहोस्'),
+                              icon: const Icon(
+                                Icons.search_rounded,
+                                size: 24,
+                                color: AppColors.textPrimary,
+                              ),
+                              onPressed: () {
+                                setState(() {
+                                  _drawerSearchOpen = true;
+                                });
+                              },
+                            ),
+                            IconButton(
+                              key: const Key('drawer_close_button'),
+                              tooltip: _tr('Close', 'बन्द'),
+                              icon: const Icon(
+                                Icons.close_rounded,
+                                size: 24,
+                                color: AppColors.textPrimary,
+                              ),
+                              onPressed: () => Navigator.of(context).pop(),
+                            ),
+                          ],
+                        ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const Key('drawer_chat_search_input'),
-                controller: _drawerSearchController,
-                onChanged: (value) {
-                  setState(() {
-                    _drawerSearchQuery = value;
-                  });
-                },
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: AppColors.textPrimary,
-                ),
-                decoration: InputDecoration(
-                  hintText: _tr(
-                    'Search legal chats...',
-                    'कानुनी कुराकानी खोज्नुहोस्...',
-                  ),
-                  hintStyle: const TextStyle(
-                    fontSize: 13,
-                    color: AppColors.textMuted,
-                  ),
-                  prefixIcon: const Icon(
-                    Icons.search,
-                    size: 18,
-                    color: AppColors.textSecondary,
-                  ),
-                  suffixIcon: _drawerSearchQuery.isNotEmpty
-                      ? IconButton(
-                          key: const Key('drawer_chat_search_clear'),
-                          tooltip: _tr('Clear search', 'खोजी हटाउनुहोस्'),
-                          icon: const Icon(
-                            Icons.close,
-                            size: 16,
+                // Filter header row: "All" / "Pinned" + funnel icon
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 6, 12, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _drawerPinnedOnly
+                              ? _tr('Pinned', 'पिन गरिएका')
+                              : _tr('All', 'सबै'),
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w400,
                             color: AppColors.textSecondary,
                           ),
-                          onPressed: () {
-                            _drawerSearchController.clear();
-                            setState(() {
-                              _drawerSearchQuery = '';
-                            });
-                          },
-                        )
-                      : null,
-                  filled: true,
-                  fillColor: AppColors.surfaceLow,
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(9999),
-                    borderSide: BorderSide.none,
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(9999),
-                    borderSide: BorderSide.none,
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(9999),
-                    borderSide: const BorderSide(
-                      color: AppColors.primaryBlack,
-                      width: 1.2,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              const Divider(color: AppColors.surfaceHighest, height: 1),
-              const SizedBox(height: 10),
-              Expanded(
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (_usesExternalPromptBackend) ...[
-                        if (pinnedSessions.isNotEmpty) ...[
-                          Text(
-                            _tr('PINNED', 'पिन गरिएका'),
-                            key: const Key('drawer_pinned_section'),
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textMuted,
-                              letterSpacing: 0.55,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          for (final session in pinnedSessions.take(5)) ...[
-                            _buildDrawerTile(
-                              icon: Icons.push_pin,
-                              title: session.title,
-                              subtitle: session.lastMessage,
-                              onTap: () =>
-                                  unawaited(_selectExternalSession(session.id)),
-                            ),
-                            const SizedBox(height: 6),
-                          ],
-                          const SizedBox(height: 10),
-                        ],
-                        if (recentSessions.isNotEmpty ||
-                            _drawerSearchQuery.trim().isNotEmpty) ...[
-                          Text(
-                            _tr('RECENT INQUIRIES', 'हालैका जिज्ञासाहरू'),
-                            key: const Key('drawer_recent_section'),
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textMuted,
-                              letterSpacing: 0.55,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          if (recentSessions.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 12),
-                              child: Text(
-                                _tr(
-                                  'No matching conversations.',
-                                  'मिल्दो कुराकानी फेला परेन।',
-                                ),
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.textSecondary,
-                                ),
-                              ),
-                            )
-                          else
-                            for (final session in recentSessions.take(5)) ...[
-                              _buildDrawerTile(
-                                icon: Icons.chat_bubble_outline,
-                                title: session.title,
-                                subtitle: session.lastMessage,
-                                onTap: () => unawaited(
-                                  _selectExternalSession(session.id),
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                            ],
-                          const SizedBox(height: 10),
-                        ],
-                      ] else ...[
-                        if (pinnedThreads.isNotEmpty) ...[
-                          Text(
-                            _tr('PINNED', 'पिन गरिएका'),
-                            key: const Key('drawer_pinned_section'),
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textMuted,
-                              letterSpacing: 0.55,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          for (final thread in pinnedThreads) ...[
-                            _buildChatThreadTile(thread),
-                            const SizedBox(height: 6),
-                          ],
-                          const SizedBox(height: 10),
-                        ],
-                        Text(
-                          _tr('RECENT INQUIRIES', 'हालैका जिज्ञासाहरू'),
-                          key: const Key('drawer_recent_section'),
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textMuted,
-                            letterSpacing: 0.55,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        if (recentThreads.isEmpty && pinnedThreads.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: Text(
-                              _drawerSearchQuery.trim().isNotEmpty
-                                  ? _tr(
-                                      'No matching conversations.',
-                                      'मिल्दो कुराकानी फेला परेन।',
-                                    )
-                                  : _tr(
-                                      'No past legal inquiries yet.',
-                                      'अहिलेसम्म कुनै कानुनी कुराकानी छैन।',
-                                    ),
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                          )
-                        else if (recentThreads.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: Text(
-                              _tr(
-                                'No recent conversations.',
-                                'हालैका कुराकानी छैनन्।',
-                              ),
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                          )
-                        else ...[
-                          for (final thread in recentThreads) ...[
-                            _buildChatThreadTile(thread),
-                            const SizedBox(height: 6),
-                          ],
-                        ],
-                        const SizedBox(height: 10),
-                      ],
-                      Text(
-                        _tr('STATUTORY COLLECTIONS', 'ऐन तथा संहिता संग्रह'),
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textMuted,
-                          letterSpacing: 0.55,
                         ),
                       ),
-                      const SizedBox(height: 10),
-                      _buildDrawerTile(
-                        icon: Icons.gavel_outlined,
-                        title: _tr(
-                          'Constitution of Nepal (2072)',
-                          'नेपालको संविधान (२०७२)',
+                      IconButton(
+                        key: const Key('drawer_filter_button'),
+                        tooltip: _drawerPinnedOnly
+                            ? _tr('Show all', 'सबै देखाउनुहोस्')
+                            : _tr('Pinned only', 'पिन मात्र'),
+                        icon: Icon(
+                          _drawerPinnedOnly
+                              ? Icons.filter_alt_rounded
+                              : Icons.filter_alt_outlined,
+                          size: 22,
+                          color: _drawerPinnedOnly
+                              ? AppColors.textPrimary
+                              : AppColors.textSecondary,
                         ),
-                        subtitle: _tr(
-                          'Fundamental rights & state structure',
-                          'मौलिक हक तथा राज्य संरचना',
-                        ),
-                        onTap: () {
-                          Navigator.of(context).pop();
-                          _populatePrompt(
-                            _tr(
-                              'Fundamental rights under the Constitution of Nepal 2072',
-                              'नेपालको संविधान २०७२ अन्तर्गतका मौलिक हकहरू',
-                            ),
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      _buildDrawerTile(
-                        icon: Icons.menu_book_outlined,
-                        title: _tr(
-                          'Muluki Dewani Samhita',
-                          'मुलुकी देवानी संहिता',
-                        ),
-                        subtitle: _tr(
-                          'Civil code, property & inheritance',
-                          'देवानी संहिता, सम्पत्ति र अंशबन्डा',
-                        ),
-                        onTap: () {
-                          Navigator.of(context).pop();
-                          _populatePrompt(
-                            _tr(
-                              'Muluki Dewani Samhita provisions on property and tenancy',
-                              'सम्पत्ति र घरबहालसम्बन्धी मुलुकी देवानी संहिता व्यवस्था',
-                            ),
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      _buildDrawerTile(
-                        icon: Icons.policy_outlined,
-                        title: _tr(
-                          'Muluki Apradh Samhita',
-                          'मुलुकी अपराध संहिता',
-                        ),
-                        subtitle: _tr(
-                          'Criminal statutes & court procedures',
-                          'फौजदारी कसुर तथा कार्यविधि',
-                        ),
-                        onTap: () {
-                          Navigator.of(context).pop();
-                          _populatePrompt(
-                            _tr(
-                              'Key offenses and procedures in Muluki Apradh Samhita',
-                              'मुलुकी अपराध संहिताका मुख्य कसुर र कार्यविधिहरू',
-                            ),
-                          );
+                        onPressed: () {
+                          setState(() {
+                            _drawerPinnedOnly = !_drawerPinnedOnly;
+                          });
                         },
                       ),
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              const Divider(color: AppColors.surfaceHighest, height: 1),
-              const SizedBox(height: 10),
-              _buildDrawerUserProfileRow(),
-              const SizedBox(height: 10),
-              _buildLanguageToggleFooter(),
-              const SizedBox(height: 10),
-              OutlinedButton(
-                onPressed: () {
-                  Navigator.of(context).pop();
-                  widget.onSignOut?.call();
-                },
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.textPrimary,
-                  side: const BorderSide(color: AppColors.surfaceHighest),
-                  shape: const StadiumBorder(),
-                  minimumSize: const Size(double.infinity, 42),
+                // Pure clean title-only chat list (long-press for Pin / Rename / Delete)
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(22, 2, 18, 108),
+                    children: [
+                      if (_usesExternalPromptBackend) ...[
+                        if (shownSessions.isEmpty)
+                          _drawerEmptyNote(
+                            _drawerSearchQuery.trim().isNotEmpty
+                                ? _tr('No matches', 'मिल्दो कुराकानी छैन')
+                                : _tr('No chats yet', 'अहिलेसम्म कुराकानी छैन'),
+                          )
+                        else
+                          for (final session in shownSessions)
+                            _buildSessionPreviewTile(session),
+                      ] else ...[
+                        if (shownThreads.isEmpty)
+                          _drawerEmptyNote(
+                            _drawerSearchQuery.trim().isNotEmpty
+                                ? _tr('No matches', 'मिल्दो कुराकानी छैन')
+                                : _tr('No chats yet', 'अहिलेसम्म कुराकानी छैन'),
+                          )
+                        else
+                          for (final thread in shownThreads)
+                            _buildChatThreadTile(thread),
+                      ],
+                    ],
+                  ),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.logout, size: 18),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        _tr('Sign Out', 'साइन आउट'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+              ],
+            ),
+            // Soft bottom fade gradient matching Gemini screenshot
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 96,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: <Color>[
+                        AppColors.surfacePure.withValues(alpha: 0.0),
+                        AppColors.surfacePure.withValues(alpha: 0.92),
+                        AppColors.surfacePure,
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Floating bottom-left Settings gear button
+            Positioned(
+              left: 20,
+              bottom: 18,
+              child: BouncyPress(
+                child: Material(
+                  color: AppColors.surfaceLow,
+                  shape: const CircleBorder(),
+                  elevation: 0,
+                  child: InkWell(
+                    key: const Key('drawer_settings_button'),
+                    customBorder: const CircleBorder(),
+                    onTap: () {
+                      InteractionFeedback.tap();
+                      _openSettingsSheet();
+                    },
+                    child: const SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Icon(
+                        Icons.settings_outlined,
+                        size: 22,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Floating bottom-right "Chat" compose pill button
+            Positioned(
+              right: 20,
+              bottom: 18,
+              child: KeyedSubtree(
+                key: const Key('us17_drawer_new_chat_button'),
+                child: BouncyPress(
+                  pressedScale: 0.94,
+                  child: Material(
+                    color: AppColors.ink,
+                    borderRadius: BorderRadius.circular(9999),
+                    elevation: 0,
+                    child: InkWell(
+                      key: const Key('new_legal_inquiry_button'),
+                      borderRadius: BorderRadius.circular(9999),
+                      onTap: () {
+                        InteractionFeedback.tap();
+                        _startNewLegalInquiry();
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 13,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.edit_square,
+                              size: 19,
+                              color: AppColors.surfacePure,
+                            ),
+                            const SizedBox(width: 9),
+                            Text(
+                              _tr('Chat', 'च्याट'),
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                                color: AppColors.surfacePure,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                  ],
+                  ),
                 ),
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _drawerEmptyNote(String text) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 18),
+      child: Text(
+        text,
+        style: const TextStyle(fontSize: 15, color: AppColors.textMuted),
+      ),
+    );
+  }
+
+  String _cleanPreviewText(String raw) {
+    final cleaned = raw
+        .replaceAll(RegExp(r'#{1,6}\s*'), '')
+        .replaceAll(RegExp(r'\*\*|__|`'), '')
+        .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    return cleaned;
+  }
+
+  String _formatRelativeTime(DateTime timestamp) {
+    final now = DateTime.now();
+    final local = timestamp.toLocal();
+    final diff = now.difference(local);
+    if (diff.inMinutes < 1) return _tr('Now', 'अहिले');
+    if (diff.inHours < 1) return '${diff.inMinutes}m';
+    if (diff.inDays < 1 && now.day == local.day) return '${diff.inHours}h';
+    if (diff.inDays < 2 &&
+        now.subtract(const Duration(days: 1)).day == local.day) {
+      return _tr('Yesterday', 'हिजो');
+    }
+    const months = <String>[
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${months[(local.month - 1).clamp(0, 11)]} ${local.day}';
+  }
+
+  Widget _buildRecentPreviewTile({
+    Key? tileKey,
+    required String title,
+    required String lastMessage,
+    required DateTime updatedAt,
+    required bool pinned,
+    required bool isSelected,
+    required VoidCallback onTap,
+    VoidCallback? onLongPress,
+  }) {
+    final cleanPreview = _cleanPreviewText(lastMessage);
+    final showPreview =
+        cleanPreview.isNotEmpty &&
+        cleanPreview.toLowerCase() != title.trim().toLowerCase();
+    return BouncyPress(
+      pressedScale: 0.985,
+      child: InkWell(
+        key: tileKey,
+        borderRadius: BorderRadius.circular(14),
+        onTap: () {
+          InteractionFeedback.tap();
+          onTap();
+        },
+        onLongPress: onLongPress == null
+            ? null
+            : () {
+                InteractionFeedback.toggle();
+                onLongPress();
+              },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: isSelected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (pinned) ...[
+                    const SizedBox(width: 6),
+                    const Icon(
+                      Icons.push_pin_outlined,
+                      size: 14,
+                      color: AppColors.textSecondary,
+                    ),
+                  ],
+                  const SizedBox(width: 8),
+                  Text(
+                    _formatRelativeTime(updatedAt),
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+              if (showPreview) ...[
+                const SizedBox(height: 3),
+                Text(
+                  cleanPreview,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    height: 1.34,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -2047,98 +3029,29 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
+  Widget _buildSessionPreviewTile(PromptChatSessionRecord session) {
+    final isSelected = session.id == _backendService.chatId;
+    return _buildRecentPreviewTile(
+      title: session.title,
+      lastMessage: session.lastMessage,
+      updatedAt: session.updatedAt,
+      pinned: session.pinned,
+      isSelected: isSelected,
+      onTap: () => unawaited(_selectExternalSession(session.id)),
+    );
+  }
+
   Widget _buildChatThreadTile(ChatThread thread) {
     final isSelected = thread.id == _activeThreadId;
-    return Material(
-      color: isSelected ? AppColors.surfaceContainer : AppColors.surfaceLow,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        key: Key('chat_thread_tile_${thread.id}'),
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => unawaited(_selectThread(thread)),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-          child: Row(
-            children: [
-              Icon(
-                thread.pinned
-                    ? Icons.push_pin
-                    : Icons.chat_bubble_outline_rounded,
-                size: 16,
-                color: isSelected
-                    ? AppColors.primaryBlack
-                    : AppColors.textSecondary,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      thread.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: isSelected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                    if (thread.lastMessage.trim().isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        thread.lastMessage,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              PopupMenuButton<String>(
-                key: Key('chat_menu_${thread.id}'),
-                tooltip: _tr('Conversation options', 'कुराकानी विकल्प'),
-                padding: EdgeInsets.zero,
-                icon: const Icon(
-                  Icons.more_vert,
-                  size: 18,
-                  color: AppColors.textSecondary,
-                ),
-                color: AppColors.surfacePure,
-                onSelected: (action) =>
-                    unawaited(_handleThreadMenuAction(thread, action)),
-                itemBuilder: (context) => <PopupMenuEntry<String>>[
-                  PopupMenuItem<String>(
-                    value: 'pin',
-                    child: Text(
-                      thread.pinned
-                          ? _tr('Unpin', 'पिन हटाउनुहोस्')
-                          : _tr('Pin', 'पिन गर्नुहोस्'),
-                    ),
-                  ),
-                  PopupMenuItem<String>(
-                    value: 'rename',
-                    child: Text(_tr('Rename', 'नाम बदल्नुहोस्')),
-                  ),
-                  PopupMenuItem<String>(
-                    value: 'delete',
-                    child: Text(
-                      _tr('Delete', 'मेटाउनुहोस्'),
-                      style: const TextStyle(color: AppColors.crimsonError),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
+    return _buildRecentPreviewTile(
+      tileKey: Key('chat_thread_tile_${thread.id}'),
+      title: thread.title,
+      lastMessage: thread.lastMessage,
+      updatedAt: thread.updatedAt,
+      pinned: thread.pinned,
+      isSelected: isSelected,
+      onTap: () => unawaited(_selectThread(thread)),
+      onLongPress: () => _showThreadOptionsSheet(thread),
     );
   }
 
@@ -2146,11 +3059,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   _resolveUserIdentity() {
     final raw = widget.userIdentifier.trim();
     if (raw.isEmpty) {
-      return (
-        initials: 'W',
-        displayName: _tr('Legal User', 'कानुनी प्रयोगकर्ता'),
-        identifier: 'citizen@wakil.gov.np',
-      );
+      return (initials: '', displayName: '', identifier: '');
     }
     final localPart = raw.contains('@') ? raw.split('@').first : raw;
     final letterTokens = localPart
@@ -2160,8 +3069,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         .toList();
     final String initials;
     if (letterTokens.length >= 2) {
-      initials =
-          '${letterTokens[0][0]}${letterTokens[1][0]}'.toUpperCase();
+      initials = '${letterTokens[0][0]}${letterTokens[1][0]}'.toUpperCase();
     } else if (letterTokens.isNotEmpty) {
       final single = letterTokens.first;
       initials = (single.length >= 2 ? single.substring(0, 2) : single)
@@ -2190,7 +3098,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           width: 34,
           height: 34,
           decoration: const BoxDecoration(
-            color: Color(0xFFE3E1EC),
+            color: Color(0xFFE4E4E8),
             shape: BoxShape.circle,
           ),
           alignment: Alignment.center,
@@ -2314,62 +3222,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
-              color: selected
-                  ? AppColors.surfacePure
-                  : AppColors.textOnVariant,
+              color: selected ? AppColors.surfacePure : AppColors.textOnVariant,
             ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildDrawerTile({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    VoidCallback? onTap,
-  }) {
-    return Material(
-      color: AppColors.surfaceLow,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            children: [
-              Icon(icon, size: 18, color: AppColors.textPrimary),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: AppColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
           ),
         ),
       ),
@@ -2377,276 +3231,163 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Widget _buildFrostedHeader(BuildContext scaffoldContext) {
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: Container(
-          height: 56,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            color: AppColors.surfacePure.withValues(alpha: 0.80),
-            boxShadow: [
-              BoxShadow(
-                color: AppColors.primaryBlack.withValues(alpha: 0.04),
-                blurRadius: 8,
-                offset: const Offset(0, 1),
+    return Container(
+      height: 56,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      color: AppColors.surfacePure,
+      child: Row(
+        children: [
+          BouncyPress(
+            child: IconButton(
+              key: const Key('workspace_menu_button'),
+              icon: const Icon(
+                Icons.menu_rounded,
+                color: AppColors.textPrimary,
+                size: 22,
               ),
-            ],
+              tooltip: _tr('Menu', 'मेनु'),
+              onPressed: () {
+                InteractionFeedback.tap();
+                if (_usesExternalPromptBackend) {
+                  unawaited(_refreshRecentSessions());
+                } else {
+                  unawaited(_refreshThreads());
+                }
+                Scaffold.of(scaffoldContext).openDrawer();
+              },
+            ),
           ),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 40,
-                height: 40,
-                child: IconButton(
-                  key: const Key('workspace_menu_button'),
-                  padding: EdgeInsets.zero,
-                  icon: const Icon(
-                    Icons.menu,
+          Expanded(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const WakilLogo(size: 22),
+                const SizedBox(width: 7),
+                Text(
+                  _tr('Wakil', 'वकिल'),
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
                     color: AppColors.textPrimary,
-                    size: 22,
-                  ),
-                  tooltip: _tr('Workspace Menu', 'कार्यक्षेत्र मेनु'),
-                  onPressed: () {
-                    if (_usesExternalPromptBackend) {
-                      unawaited(_refreshRecentSessions());
-                    } else {
-                      unawaited(_refreshThreads());
-                    }
-                    Scaffold.of(scaffoldContext).openDrawer();
-                  },
-                ),
-              ),
-              Expanded(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 24,
-                      height: 24,
-                      decoration: const BoxDecoration(
-                        color: AppColors.primaryBlack,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.balance,
-                        color: AppColors.surfacePure,
-                        size: 14,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        _tr('Wakil', 'वकिल'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
-                          letterSpacing: -0.45,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Tooltip(
-                message: _tr('New Chat', 'नयाँ च्याट'),
-                child: Material(
-                  color: AppColors.surfaceLow,
-                  borderRadius: BorderRadius.circular(9999),
-                  child: InkWell(
-                    key: const Key('us17_new_chat_button'),
-                    borderRadius: BorderRadius.circular(9999),
-                    onTap: () => _startNewLegalInquiry(closeDrawer: false),
-                    child: Container(
-                      height: 32,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(9999),
-                        border: Border.all(color: AppColors.surfaceHighest),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.add_comment_outlined,
-                            size: 14,
-                            color: AppColors.textPrimary,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            _tr('New Chat', 'नयाँ च्याट'),
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    letterSpacing: -0.35,
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                width: 32,
-                height: 32,
-                decoration: const BoxDecoration(
-                  color: AppColors.primaryBlack,
-                  shape: BoxShape.circle,
-                ),
-                child: IconButton(
-                  key: const Key('workspace_sign_out_button'),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 32,
-                    height: 32,
-                  ),
-                  icon: const Icon(
-                    Icons.logout,
-                    size: 15,
-                    color: AppColors.surfacePure,
-                  ),
-                  onPressed: widget.onSignOut,
-                  tooltip: _tr('Sign Out', 'साइन आउट'),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
+          BouncyPress(
+            child: IconButton(
+              key: const Key('temporary_chat_toggle_button'),
+              tooltip: _isTemporaryChat
+                  ? _tr('Exit temporary chat', 'अस्थायी च्याट बन्द')
+                  : _tr('Temporary chat', 'अस्थायी च्याट'),
+              icon: Icon(
+                _isTemporaryChat
+                    ? Icons.chat_bubble_rounded
+                    : Icons.chat_bubble_outline_rounded,
+                size: 19,
+                color: _isTemporaryChat
+                    ? AppColors.textPrimary
+                    : AppColors.textSecondary,
+              ),
+              onPressed: () {
+                InteractionFeedback.toggle();
+                setState(() {
+                  _isTemporaryChat = !_isTemporaryChat;
+                  if (_isTemporaryChat) {
+                    _activeThreadId = null;
+                    _messages = const <ChatMessage>[];
+                    _pendingBridgeUserMessage = null;
+                  }
+                });
+              },
+            ),
+          ),
+          BouncyPress(
+            child: IconButton(
+              key: const Key('us17_new_chat_button'),
+              tooltip: _tr('New chat', 'नयाँ च्याट'),
+              icon: const Icon(
+                Icons.edit_square,
+                size: 20,
+                color: AppColors.textPrimary,
+              ),
+              onPressed: () {
+                InteractionFeedback.tap();
+                _startNewLegalInquiry(closeDrawer: false);
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildHeroSection() {
+    final identity = _resolveUserIdentity();
+    final firstName = identity.displayName.trim().isNotEmpty
+        ? identity.displayName.trim().split(RegExp(r'\s+')).first
+        : '';
+    final greeting = firstName.isNotEmpty
+        ? _tr('Namaste, $firstName', 'नमस्ते, $firstName')
+        : _tr('Namaste', 'नमस्ते');
+    final isCompact = MediaQuery.sizeOf(context).height < 520;
     return Padding(
-      padding: const EdgeInsets.only(top: 16),
+      padding: EdgeInsets.only(top: isCompact ? 6 : 24),
       child: Column(
         children: [
           Container(
-            width: 48,
-            height: 48,
+            width: 56,
+            height: 56,
+            padding: const EdgeInsets.all(11),
             decoration: BoxDecoration(
-              color: AppColors.surfaceLow,
+              color: AppColors.surfacePure,
               shape: BoxShape.circle,
-              boxShadow: [
+              boxShadow: const <BoxShadow>[
                 BoxShadow(
-                  color: AppColors.primaryBlack.withValues(alpha: 0.05),
-                  blurRadius: 1,
-                  offset: const Offset(0, 1),
+                  color: Color(0x181B2440),
+                  blurRadius: 28,
+                  spreadRadius: 2,
+                  offset: Offset(0, 8),
                 ),
               ],
+              border: Border.all(color: AppColors.hairline),
             ),
-            child: const Icon(
-              Icons.auto_awesome,
-              size: 24,
-              color: AppColors.primaryBlack,
-            ),
+            child: const WakilLogo(size: 34),
           ),
           const SizedBox(height: 20),
-          Text(
-            _tr('Namaste, User', 'नमस्ते, प्रयोगकर्ता'),
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 32,
-              height: 38 / 32,
-              fontWeight: FontWeight.w600,
-              color: AppColors.textPrimary,
-              letterSpacing: -0.8,
-            ),
-          ),
-          const SizedBox(height: 8),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 280),
+          ShaderMask(
+            shaderCallback: (bounds) => const LinearGradient(
+              colors: <Color>[
+                Color(0xFF0E1016),
+                Color(0xFF2B3556),
+                Color(0xFF56607A),
+              ],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ).createShader(bounds),
             child: Text(
-              _tr(
-                'How can I assist your legal inquiry today?',
-                'आज म तपाईंको कानुनी जिज्ञासामा कसरी मद्दत गर्न सक्छु?',
-              ),
+              greeting,
               textAlign: TextAlign.center,
               style: const TextStyle(
-                fontSize: 16,
-                height: 24 / 16,
-                fontWeight: FontWeight.w400,
-                color: AppColors.textOnVariant,
-                letterSpacing: -0.16,
+                fontSize: 34,
+                height: 40 / 34,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+                letterSpacing: -1.0,
               ),
             ),
           ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceContainer,
-              borderRadius: BorderRadius.circular(9999),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: const BoxDecoration(
-                    color: AppColors.primaryBlack,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    _tr(
-                      'Nepal Jurisprudence • Updated 2081 B.S.',
-                      'नेपाल न्यायशास्त्र • अद्यावधिक २०८१ वि.सं.',
-                    ),
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      height: 14 / 11,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textOnVariant,
-                      letterSpacing: 0.44,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceCanvas,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.surfaceHighest),
-            ),
-            child: Column(
-              children: [
-                Text(
-                  _tr('Main Legal Workspace', 'मुख्य कानुनी कार्यक्षेत्र'),
-                  key: const Key('main_workspace_title'),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary,
-                    letterSpacing: -0.1,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${_tr('Role: Citizen / Legal Advocate', 'भूमिका: नागरिक / कानुनी अधिवक्ता')} (${widget.userIdentifier})',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-              ],
+          const SizedBox(height: 6),
+          Text(
+            _tr('Where should we start?', 'कहाँबाट सुरु गरौं?'),
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 20,
+              height: 26 / 20,
+              fontWeight: FontWeight.w400,
+              color: AppColors.textMuted,
+              letterSpacing: -0.3,
             ),
           ),
         ],
@@ -2655,97 +3396,321 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Widget _buildSuggestedTopicsSection() {
+    final prefs = _memoryService.prefs;
+    final topics = _memoryService.suggestions;
+    if (prefs.hideSuggestedTopics || topics.isEmpty) {
+      if (prefs.hideSuggestedTopics) {
+        return Align(
+          alignment: Alignment.center,
+          child: TextButton(
+            key: const Key('restore_suggested_topics_button'),
+            onPressed: () => unawaited(
+              _memoryService.setHideSuggestedTopics(false, language: _language),
+            ),
+            child: Text(
+              _tr('Show suggested topics', 'सुझाव विषय देखाउनुहोस्'),
+              style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+            ),
+          ),
+        );
+      }
+      return const SizedBox.shrink();
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 2),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                _tr('SUGGESTED TOPICS', 'सुझाव गरिएका विषयहरू'),
-                style: const TextStyle(
-                  fontSize: 11,
-                  height: 14 / 11,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textMuted,
-                  letterSpacing: 0.55,
+              Expanded(
+                child: Text(
+                  _tr('Suggested', 'सुझावहरू'),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textMuted,
+                  ),
                 ),
               ),
-              const Icon(Icons.tune, size: 14, color: AppColors.textMuted),
+              TextButton(
+                key: const Key('hide_suggested_topics_button'),
+                onPressed: () => unawaited(
+                  _memoryService.setHideSuggestedTopics(
+                    true,
+                    language: _language,
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: const Size(0, 24),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(
+                  _tr('Hide', 'लुकाउनुहोस्'),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+              ),
             ],
           ),
         ),
-        const SizedBox(height: 8),
-        for (int i = 0; i < _suggestedTopics.length; i++) ...[
-          _buildPromptChip(
-            cardKey: Key('starter_suggestion_card_$i'),
-            icon: _suggestedTopics[i].icon,
-            prompt: _tr(
-              _suggestedTopics[i].enPrompt,
-              _suggestedTopics[i].npPrompt,
-            ),
-          ),
-          if (i < _suggestedTopics.length - 1) const SizedBox(height: 10),
-        ],
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (int i = 0; i < topics.length; i++)
+              _buildPromptChip(
+                cardKey: Key('starter_suggestion_card_$i'),
+                prompt: topics[i].prompt,
+                onDismiss: () => unawaited(
+                  _memoryService.dismissSuggestion(
+                    topics[i].key,
+                    language: _language,
+                  ),
+                ),
+              ),
+          ],
+        ),
       ],
     );
   }
 
   Widget _buildPromptChip({
     required Key cardKey,
-    required IconData icon,
     required String prompt,
+    required VoidCallback onDismiss,
   }) {
-    return Container(
+    return Material(
       key: cardKey,
-      decoration: BoxDecoration(
-        color: AppColors.surfaceLow,
-        borderRadius: BorderRadius.circular(9999),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.primaryBlack.withValues(alpha: 0.05),
-            blurRadius: 1,
-            offset: const Offset(0, 1),
-          ),
-        ],
+      color: AppColors.surfaceLow,
+      shape: const StadiumBorder(
+        side: BorderSide(color: AppColors.hairline, width: 0.8),
       ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(9999),
-          onTap: () => _populatePrompt(prompt),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-            child: Row(
-              children: [
-                Icon(icon, size: 18, color: AppColors.textOnVariant),
-                const SizedBox(width: 12),
-                Expanded(
+      child: InkWell(
+        customBorder: const StadiumBorder(),
+        onTap: () => _populatePrompt(prompt),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 260),
                   child: Text(
                     prompt,
-                    maxLines: 2,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 14,
-                      height: 21 / 14,
+                      fontSize: 12.5,
+                      height: 1.25,
                       fontWeight: FontWeight.w400,
                       color: AppColors.textPrimary,
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                const Icon(
-                  Icons.arrow_forward,
-                  size: 14,
-                  color: AppColors.textSecondary,
+              ),
+              const SizedBox(width: 2),
+              Semantics(
+                button: true,
+                label: _tr('Remove', 'हटाउनुहोस्'),
+                child: InkResponse(
+                  radius: 14,
+                  onTap: onDismiss,
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 13,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ThinkingDisclosure extends StatefulWidget {
+  final String thinking;
+  final List<String> toolSteps;
+  final bool isStreaming;
+  final bool isNepali;
+
+  const _ThinkingDisclosure({
+    super.key,
+    required this.thinking,
+    required this.toolSteps,
+    required this.isStreaming,
+    required this.isNepali,
+  });
+
+  @override
+  State<_ThinkingDisclosure> createState() => _ThinkingDisclosureState();
+}
+
+class _ThinkingDisclosureState extends State<_ThinkingDisclosure> {
+  bool _expanded = false;
+
+  String _previewLabel() {
+    if (widget.isStreaming) {
+      if (widget.toolSteps.isNotEmpty) {
+        return widget.toolSteps.last;
+      }
+      final lines = widget.thinking
+          .split('\n')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (lines.isNotEmpty) {
+        return lines.last;
+      }
+      return widget.isNepali ? 'सोच्दै...' : 'Thinking...';
+    }
+    if (widget.thinking.trim().isNotEmpty) {
+      return widget.isNepali ? 'सोचाइ प्रक्रिया हेर्नुहोस्' : 'Show thinking';
+    }
+    return widget.isNepali
+        ? '${widget.toolSteps.length} चरण प्रयोग गरियो'
+        : '${widget.toolSteps.length} search step(s)';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () => setState(() => _expanded = !_expanded),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.isStreaming)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 6),
+                    child: SizedBox(
+                      width: 11,
+                      height: 11,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.5,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  )
+                else
+                  const Padding(
+                    padding: EdgeInsets.only(right: 5),
+                    child: Icon(
+                      Icons.auto_awesome_outlined,
+                      size: 13,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                Flexible(
+                  child: Text(
+                    _previewLabel(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                AnimatedRotation(
+                  turns: _expanded ? 0.5 : 0.0,
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  child: const Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: AppColors.textMuted,
+                  ),
                 ),
               ],
             ),
           ),
         ),
-      ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topLeft,
+          child: _expanded
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 4, 4, 6),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                    decoration: const BoxDecoration(
+                      border: Border(
+                        left: BorderSide(color: AppColors.hairline, width: 2),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final step in widget.toolSteps)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 3),
+                                  child: Icon(
+                                    Icons.search_rounded,
+                                    size: 12,
+                                    color: AppColors.textMuted,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    step,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      height: 1.38,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (widget.thinking.trim().isNotEmpty) ...[
+                          if (widget.toolSteps.isNotEmpty)
+                            const SizedBox(height: 4),
+                          Text(
+                            widget.thinking.trim(),
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              height: 1.48,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
     );
   }
 }

@@ -1,8 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wakil_ai/models/prompt_models.dart';
 import 'package:wakil_ai/services/canvas_database_service.dart';
-import 'package:wakil_ai/services/prompt_backend_service.dart';
-import 'package:wakil_ai/services/prompt_database_service.dart';
 import 'package:wakil_ai/services/session_service.dart';
 import 'package:wakil_ai/services/statute_cache_service.dart';
 
@@ -118,48 +116,6 @@ void main() {
         withPrecedent.document.disputeText,
         contains('Muluki Dewani 2074, Sec. 391'),
       );
-    });
-
-    test('links originating chat message to active Canvas document', () async {
-      final store = InMemoryKeyValueStore();
-      final promptDb = PromptDatabaseService(
-        store: store,
-        firestoreProvider: () => null,
-        defaultUserId: 'user_rishav',
-      );
-      final canvasDb = CanvasDatabaseService(
-        store: store,
-        firestoreProvider: () => null,
-        defaultUserId: 'user_rishav',
-      );
-      final backend = PromptBackendService(
-        databaseService: promptDb,
-        userId: 'user_rishav',
-        transport: (query, language, modality, history) async => PromptRagReply(
-          answer: 'Tenants are entitled to deposit refund under Sec. 391.',
-          citations: const <String>['Muluki Dewani 2074, Sec. 391'],
-        ),
-      );
-
-      final assistantMsg = await backend.submitPrompt('Deposit refund law?');
-      expect(assistantMsg, isNotNull);
-
-      final statute = NepalStatuteCatalog.lookup('Muluki Dewani 2074, Sec. 391');
-      final inserted = await backend.insertCitationIntoCanvas(
-        statute: statute,
-        messageId: assistantMsg!.id,
-        canvasService: canvasDb,
-      );
-      expect(inserted.inserted, isTrue);
-
-      final updated = backend.messages.firstWhere((m) => m.id == assistantMsg.id);
-      expect(updated.hasCanvasDoc, isTrue);
-      expect(updated.canvasDocId, inserted.document.id);
-
-      final persisted = await promptDb.getMessages(backend.chatId, userId: 'user_rishav');
-      final persistedMsg = persisted.firstWhere((m) => m.id == assistantMsg.id);
-      expect(persistedMsg.hasCanvasDoc, isTrue);
-      expect(persistedMsg.canvasDocId, inserted.document.id);
     });
   });
 }

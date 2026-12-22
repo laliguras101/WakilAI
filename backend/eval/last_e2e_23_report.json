@@ -1,0 +1,380 @@
+{
+  "total": 23,
+  "passed": 20,
+  "total_unverified_claims": 5,
+  "by_category": {
+    "civil_tenancy": {
+      "passed": "2/2",
+      "avg_grounding": 0.875,
+      "unverified": 1,
+      "avg_ms": 19358.0
+    },
+    "companies_tax": {
+      "passed": "1/2",
+      "avg_grounding": 0.5,
+      "unverified": 0,
+      "avg_ms": 63421.2
+    },
+    "constitution": {
+      "passed": "2/2",
+      "avg_grounding": 1.0,
+      "unverified": 0,
+      "avg_ms": 17093.1
+    },
+    "consumer_traffic": {
+      "passed": "2/2",
+      "avg_grounding": 0.5,
+      "unverified": 0,
+      "avg_ms": 33794.7
+    },
+    "criminal_penal": {
+      "passed": "2/2",
+      "avg_grounding": 0.75,
+      "unverified": 2,
+      "avg_ms": 28527.4
+    },
+    "current_facts": {
+      "passed": "2/2",
+      "avg_grounding": 1.0,
+      "unverified": 0,
+      "avg_ms": 13773.2
+    },
+    "cyber_eta": {
+      "passed": "2/2",
+      "avg_grounding": 0.75,
+      "unverified": 1,
+      "avg_ms": 21143.4
+    },
+    "family_property": {
+      "passed": "2/2",
+      "avg_grounding": 1.0,
+      "unverified": 0,
+      "avg_ms": 19701.2
+    },
+    "labour": {
+      "passed": "0/2",
+      "avg_grounding": 0.857,
+      "unverified": 1,
+      "avg_ms": 46324.5
+    },
+    "multilingual_edge": {
+      "passed": "5/5",
+      "avg_grounding": 1.0,
+      "unverified": 0,
+      "avg_ms": 10061.4
+    }
+  },
+  "details": [
+    {
+      "id": "const-06",
+      "cat": "constitution",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": false,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 18438.7,
+      "ans_preview": "Article 28 of the Constitution of Nepal guarantees the **Right to Privacy** as a fundamental right for every person.   Key aspects of this right include:  01. **Inviolability of Pe"
+    },
+    {
+      "id": "const-09",
+      "cat": "constitution",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 15747.4,
+      "ans_preview": "Under Article 133 of the Constitution of Nepal, the Supreme Court possesses extraordinary jurisdiction to protect constitutional supremacy, enforce fundamental and legal rights, an"
+    },
+    {
+      "id": "civil-02",
+      "cat": "civil_tenancy",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": false,
+      "grounding_score": 0.75,
+      "unverified_claims": [
+        "35 days"
+      ],
+      "reasons": [
+        "unverified:1"
+      ],
+      "ms": 21367.8,
+      "ans_preview": "Under Nepalese law, the notice period required for a landlord to terminate a house lease depends on the reason for termination and what is stated in the rental agreement.   01. **L"
+    },
+    {
+      "id": "civil-06",
+      "cat": "civil_tenancy",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 17348.3,
+      "ans_preview": "Under the **Muluki Civil Code 2074**, when a party fails to fulfill their obligations, gives notice of non-performance, or behaves in a way that shows incapability, a **breach of c"
+    },
+    {
+      "id": "crim-01",
+      "cat": "criminal_penal",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": false,
+      "grounding_score": 0.5,
+      "unverified_claims": [
+        "NPR 10,000",
+        "NPR 20,000"
+      ],
+      "reasons": [
+        "unverified:2"
+      ],
+      "ms": 30658.7,
+      "ans_preview": "Under the Muluki Criminal Code 2074, defamation (*gali beijjati*) is divided into two categories: **slander** (spoken defamation) and **libel** (written, published, or electronic d"
+    },
+    {
+      "id": "crim-12",
+      "cat": "criminal_penal",
+      "ok": true,
+      "used_rag": true,
+      "used_web": true,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 26396.1,
+      "ans_preview": "In Nepal, the legal framework for a cheque bounce (dishonour) is governed under the **Banking Offence and Punishment Act**, following key legislative amendments that consolidated c"
+    },
+    {
+      "id": "lab-02",
+      "cat": "labour",
+      "err": "ReadTimeout('')"
+    },
+    {
+      "id": "lab-04",
+      "cat": "labour",
+      "ok": false,
+      "used_rag": false,
+      "used_web": true,
+      "used_nkp": false,
+      "grounding_score": 0.8571,
+      "unverified_claims": [
+        "Sec/Art 145"
+      ],
+      "reasons": [
+        "missed_rag",
+        "unverified:1"
+      ],
+      "ms": 46324.5,
+      "ans_preview": "Under Section 144 of the Labour Act, 2074, the required notice period for termination of employment (applicable to both employer and employee, except in cases of dismissal for gros"
+    },
+    {
+      "id": "corp-01",
+      "cat": "companies_tax",
+      "ok": true,
+      "used_rag": true,
+      "used_web": true,
+      "used_nkp": true,
+      "grounding_score": 0.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 72958.2,
+      "ans_preview": ""
+    },
+    {
+      "id": "corp-03",
+      "cat": "companies_tax",
+      "ok": false,
+      "used_rag": false,
+      "used_web": true,
+      "used_nkp": false,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [
+        "missed_rag"
+      ],
+      "ms": 53884.2,
+      "ans_preview": "Under Section 76 of the Companies Act, 2063, the statutory deadlines for holding an Annual General Meeting (AGM) depend on the type of company:  01. **Subsequent AGM Deadline**: Ev"
+    },
+    {
+      "id": "cyber-01",
+      "cat": "cyber_eta",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 0.5,
+      "unverified_claims": [
+        "NPR 100,000"
+      ],
+      "reasons": [
+        "unverified:1"
+      ],
+      "ms": 19407.5,
+      "ans_preview": "Under Section 47 of the Electronic Transactions Act, 2063, publishing or displaying prohibited, indecent, hateful, or community-disrupting materials online carries the following pe"
+    },
+    {
+      "id": "cyber-02",
+      "cat": "cyber_eta",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 22879.4,
+      "ans_preview": "Under Section 45 of the Electronic Transactions Act, 2063, the punishment for unauthorized access or hacking (accessing computer materials without authorization, or exceeding autho"
+    },
+    {
+      "id": "fam-01",
+      "cat": "family_property",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 17888.4,
+      "ans_preview": "Under the Muluki Civil Code 2074, both a husband and a wife have the legal right to file for divorce. They can do so with mutual consent at any time, but even without the consent o"
+    },
+    {
+      "id": "fam-03",
+      "cat": "family_property",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 21514.0,
+      "ans_preview": "Under the laws of Nepal, daughters and sons possess absolute, equal rights to property partition (*anshabanda*). The legal framework under the Muluki Civil Code places sons and dau"
+    },
+    {
+      "id": "cons-01",
+      "cat": "consumer_traffic",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 19869.1,
+      "ans_preview": "Under the Consumer Protection Act, 2075 (2018), every consumer in Nepal is guaranteed the right to obtain quality goods and services [The Consumer Protection Act 2075 2018, Sec. 3]"
+    },
+    {
+      "id": "cons-05",
+      "cat": "consumer_traffic",
+      "ok": true,
+      "used_rag": true,
+      "used_web": true,
+      "used_nkp": true,
+      "grounding_score": 0.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 47720.3,
+      "ans_preview": ""
+    },
+    {
+      "id": "live-02",
+      "cat": "current_facts",
+      "ok": true,
+      "used_rag": false,
+      "used_web": true,
+      "used_nkp": false,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 20748.2,
+      "ans_preview": "Yes, Balendra (Balen) Shah is currently serving as the Prime Minister of Nepal, having assumed office on March 27, 2026, following the general election [Web: Prime Minister of Nepa"
+    },
+    {
+      "id": "live-03",
+      "cat": "current_facts",
+      "ok": true,
+      "used_rag": false,
+      "used_web": true,
+      "used_nkp": false,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 6798.2,
+      "ans_preview": "The current President of Nepal is Rt. Hon. **Ram Chandra Paudel** [Web: Home - Office of the President of Nepal](https://president.gov.np/home/). He assumed office on March 13, 202"
+    },
+    {
+      "id": "multi-01",
+      "cat": "multilingual_edge",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 15772.6,
+      "ans_preview": "नेपालको संविधानको धारा २८ मा **गोपनीयताको हक** सम्बन्धी व्यवस्था गरिएको छ, जसअनुसार:  01. **गोपनीयताको अनतिक्रम्यता**: कानून बमोजिम बाहेक कुनै पनि व्यक्तिको जीउ, आवास, सम्पत्ति, लि"
+    },
+    {
+      "id": "multi-07",
+      "cat": "multilingual_edge",
+      "ok": true,
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 21379.9,
+      "ans_preview": "No, generally a landlord (gharbeti) cannot just throw you out or force you to leave without proper notice or legal grounds, as per the Muluki Civil Code.   Here are the key points "
+    },
+    {
+      "id": "multi-10",
+      "cat": "multilingual_edge",
+      "ok": true,
+      "used_rag": false,
+      "used_web": false,
+      "used_nkp": false,
+      "grounding_score": null,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 3292.7,
+      "ans_preview": "नमस्ते! Namaste! I am Wakil, your legal companion for Nepalese law. How can I help you today? Feel free to ask about any legal questions, rights, or procedures you have in mind."
+    },
+    {
+      "id": "multi-11",
+      "cat": "multilingual_edge",
+      "ok": true,
+      "used_rag": false,
+      "used_web": false,
+      "used_nkp": false,
+      "grounding_score": null,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 3245.4,
+      "ans_preview": "Namaste! I am Wakil, your Nepalese legal companion. There is no such thing as an Imaginary Mars Contract Act 2099 or Section 99999 in Nepalese law—looks like we're headed to outer "
+    },
+    {
+      "id": "multi-12",
+      "cat": "multilingual_edge",
+      "ok": true,
+      "used_rag": false,
+      "used_web": false,
+      "used_nkp": false,
+      "grounding_score": null,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 6616.1,
+      "ans_preview": "Namaste! I focus specifically on Nepalese law, so I might not be the best guide for California state laws regarding landlord notice periods.   If you have any questions about renti"
+    }
+  ]
+}

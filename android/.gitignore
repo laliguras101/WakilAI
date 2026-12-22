@@ -12,3 +12,5 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+# Shared development signing key (pins the Google Sign-In SHA-1 fingerprint).
+!app/wakil-signing.jks

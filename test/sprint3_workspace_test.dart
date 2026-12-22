@@ -595,7 +595,7 @@ void main() {
           },
         );
 
-        // HTTP 503 response falls back cleanly to Nepal-law reply.
+        // HTTP 503 response surfaces a real backend error (no fabricated reply).
         final unavailableService = ChatHistoryService(
           localStore: InMemoryKeyValueStore(),
           backendBaseUrl: 'http://127.0.0.1:8000',
@@ -604,19 +604,19 @@ void main() {
             responseBody: '{"detail":"unavailable"}',
           ),
         );
-        final httpFallbackTurn = await unavailableService.appendTurn(
-          'uid_503',
-          '',
-          'House rent notice period?',
-          language: 'EN',
+        await expectLater(
+          unavailableService.appendTurn(
+            'uid_503',
+            '',
+            'House rent notice period?',
+            language: 'EN',
+          ),
+          throwsA(isA<LegalBackendUnavailableException>()),
         );
-        expect(
-          httpFallbackTurn.assistantMessage.content,
-          contains('Muluki Dewani Samhita 2074'),
-        );
-        expect(httpFallbackTurn.assistantMessage.citations, isNotEmpty);
+        expect(await unavailableService.loadThreads('uid_503'), isEmpty);
+        expect(await unavailableService.loadMessages('uid_503', 'chat_missing'), isEmpty);
 
-        // SocketException / unreachable backend falls back cleanly (including Nepali UTF-8 queries).
+        // SocketException / unreachable backend surfaces an error and persists no turn.
         final offlineService = ChatHistoryService(
           localStore: InMemoryKeyValueStore(),
           backendBaseUrl: 'http://127.0.0.1:1',
@@ -627,14 +627,16 @@ void main() {
             throwOnPost: const SocketException('Connection refused'),
           ),
         );
-        final fallbackTurn = await offlineService.appendTurn(
-          'uid_offline',
-          '',
-          'नेपालमा घरबहाल सम्झौता',
-          language: 'NP',
+        await expectLater(
+          offlineService.appendTurn(
+            'uid_offline',
+            '',
+            'नेपालमा घरबहाल सम्झौता',
+            language: 'NP',
+          ),
+          throwsA(isA<LegalBackendUnavailableException>()),
         );
-        expect(fallbackTurn.assistantMessage.content, contains('मुलुकी देवानी'));
-        expect(fallbackTurn.assistantMessage.citations, isNotEmpty);
+        expect(await offlineService.loadThreads('uid_offline'), isEmpty);
       },
     );
 
@@ -646,6 +648,13 @@ void main() {
         final service = ChatHistoryService(
           firestoreOverride: fakeFirestore,
           localStore: store,
+          queryResponder: ({required query, required history, required language}) async {
+            return (
+              answer: 'मुलुकी देवानी संहिता, २०७४ अनुसार भाडा र धरौटी नियम लागू हुन्छ।',
+              citations: const <String>['मुलुकी देवानी संहिता, २०७४, दफा ३८६'],
+              language: language,
+            );
+          },
         );
 
         // Firestore aliases ('ne', 'ने', 'Nepali', 'english') normalize to 'NP' / 'EN'.
@@ -734,8 +743,21 @@ void main() {
       (WidgetTester tester) async {
         await configureViewport(tester, const Size(390, 844));
         final sharedStore = InMemoryKeyValueStore();
+        ChatQueryResponder us16Responder = ({
+          required query,
+          required history,
+          required language,
+        }) async {
+          return (
+            answer:
+                'Under Muluki Dewani Samhita 2074, residential tenancy agreements require written notice.',
+            citations: const <String>['Muluki Dewani Samhita 2074, Sec. 386'],
+            language: language,
+          );
+        };
         final service1 = ChatHistoryService.localFallback(
           localStore: sharedStore,
+          queryResponder: us16Responder,
         );
 
         await tester.pumpWidget(
@@ -789,6 +811,7 @@ void main() {
         // Reload workspace with fresh service instance backed by same store.
         final service2 = ChatHistoryService.localFallback(
           localStore: sharedStore,
+          queryResponder: us16Responder,
         );
         await tester.pumpWidget(
           MaterialApp(
@@ -852,7 +875,20 @@ void main() {
       'US-19: Drawer + New Legal Inquiry pill resets active chat & search filters Pinned and Recent threads',
       (WidgetTester tester) async {
         await configureViewport(tester, const Size(390, 844));
-        final service = ChatHistoryService.localFallback();
+        final service = ChatHistoryService.localFallback(
+          queryResponder: ({required query, required history, required language}) async {
+            final isNp = language == 'NP';
+            return (
+              answer: isNp
+                  ? 'मुलुकी देवानी संहिता, २०७४ अनुसार घरबहाल र धरौटी नियम लागू हुन्छ।'
+                  : 'Companies Act 2063 governs private company registration in Nepal.',
+              citations: isNp
+                  ? const <String>['मुलुकी देवानी संहिता, २०७४']
+                  : const <String>['Companies Act 2063, Sec. 5'],
+              language: isNp ? 'NP' : 'EN',
+            );
+          },
+        );
         const uid = 'uid_us19';
 
         final pinned = await service.createThread(
@@ -949,7 +985,20 @@ void main() {
       'US-20: Pinned/Recent 3-dot Pin, Rename dialog, Delete active thread & WakilApp integration',
       (WidgetTester tester) async {
         await configureViewport(tester, const Size(800, 600));
-        final service = ChatHistoryService.localFallback();
+        final service = ChatHistoryService.localFallback(
+          queryResponder: ({required query, required history, required language}) async {
+            final isNp = language == 'NP';
+            return (
+              answer: isNp
+                  ? 'मुलुकी देवानी संहिता, २०७४ अनुसार घरबहाल र धरौटी नियम लागू हुन्छ।'
+                  : 'Companies Act 2063 governs private company registration in Nepal.',
+              citations: isNp
+                  ? const <String>['मुलुकी देवानी संहिता, २०७४']
+                  : const <String>['Companies Act 2063, Sec. 5'],
+              language: isNp ? 'NP' : 'EN',
+            );
+          },
+        );
         const uid = 'uid_us20';
 
         final threadA = await service.createThread(
@@ -1116,7 +1165,7 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(notifiedLanguage, 'NP');
-          expect(find.text('+ नयाँ कानुनी जिज्ञासा'), findsOneWidget);
+          expect(find.text('नयाँ कानुनी जिज्ञासा'), findsOneWidget);
           expect(find.text('साइन आउट'), findsOneWidget);
 
           // Close drawer and check main workspace labels switched to Nepali.
@@ -1166,7 +1215,20 @@ void main() {
       'US-21: Figma #EEEEEF language pill, drawer profile identity row, Nepali आवाज badge, and Nepali rename validation',
       (WidgetTester tester) async {
         await configureViewport(tester, const Size(390, 844));
-        final service = ChatHistoryService.localFallback();
+        final service = ChatHistoryService.localFallback(
+          queryResponder: ({required query, required history, required language}) async {
+            final isNp = language == 'NP';
+            return (
+              answer: isNp
+                  ? 'मुलुकी देवानी संहिता, २०७४ अनुसार घरबहाल र धरौटी नियम लागू हुन्छ।'
+                  : 'Muluki Civil Code 2074, Sec. 391 applies to tenancy deposits.',
+              citations: isNp
+                  ? const <String>['मुलुकी देवानी संहिता, २०७४']
+                  : const <String>['Muluki Civil Code 2074, Sec. 391'],
+              language: isNp ? 'NP' : 'EN',
+            );
+          },
+        );
         const uid = 'uid_us21_ui_details';
 
         final thread = await service.createThread(
@@ -1200,7 +1262,7 @@ void main() {
         );
         final pillDecoration = pillContainer.decoration! as BoxDecoration;
         expect(pillDecoration.color, AppColors.surfaceContainer);
-        expect(pillDecoration.color, const Color(0xFFEEEEEF));
+        expect(pillDecoration.color, const Color(0xFFEDF0F4));
 
         final profileRow = find.byKey(const Key('drawer_user_profile_row'));
         expect(profileRow, findsOneWidget);
@@ -1416,8 +1478,10 @@ void main() {
         expect(find.text('Namaste, User'), findsOneWidget);
         expect(find.text('नमस्ते, प्रयोगकर्ता'), findsNothing);
 
-        // User 2 signs out, User 1 signs back in -> User 1's NP preference restores!
-        await tester.tap(find.byKey(const Key('workspace_sign_out_button')));
+        // User 2 signs out from the side panel, User 1 signs back in -> User 1's NP preference restores!
+        await tester.tap(find.byKey(const Key('workspace_menu_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Sign Out'));
         await tester.pumpAndSettle();
 
         await signInAs('user1@wakil.np');

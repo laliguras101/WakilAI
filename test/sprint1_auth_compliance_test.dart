@@ -135,12 +135,22 @@ void main() {
         final acceptButtonFinder = find.byKey(
           const Key('accept_continue_button'),
         );
+        AnimatedContainer acceptShell() => tester.widget<AnimatedContainer>(
+          find
+              .ancestor(of: acceptButtonFinder, matching: find.byType(AnimatedContainer))
+              .first,
+        );
         ElevatedButton button = tester.widget<ElevatedButton>(
           acceptButtonFinder,
         );
+        // Inactive state: flat neutral surface, muted label, no gradient.
         expect(
-          button.style?.backgroundColor?.resolve(<WidgetState>{}),
-          AppColors.surfaceHighest,
+          (acceptShell().decoration! as BoxDecoration).color,
+          AppColors.surfaceHigh,
+        );
+        expect(
+          (acceptShell().decoration! as BoxDecoration).gradient,
+          isNull,
         );
         expect(
           button.style?.foregroundColor?.resolve(<WidgetState>{}),
@@ -160,9 +170,10 @@ void main() {
         await tester.tap(find.byKey(const Key('consent_checkbox')));
         await tester.pumpAndSettle();
         button = tester.widget<ElevatedButton>(acceptButtonFinder);
+        // Active state: brand gradient shell with high-contrast label.
         expect(
-          button.style?.backgroundColor?.resolve(<WidgetState>{}),
-          AppColors.primaryBlack,
+          (acceptShell().decoration! as BoxDecoration).gradient,
+          AppColors.brandGradient,
         );
         expect(
           button.style?.foregroundColor?.resolve(<WidgetState>{}),

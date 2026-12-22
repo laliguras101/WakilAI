@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     openai_api_key: Optional[str] = None
     openai_base_url: Optional[str] = None
     tavily_api_key: Optional[str] = None
+    searxng_base_url: Optional[str] = Field(
+        default=None,
+        description="Optional SearXNG instance base URL (e.g. `http://localhost:8888`) used as the primary web search backend.",
+    )
 
     # Optional Firebase Auth Verification (RAG & AI routing remain standalone when false)
     firebase_project_id: Optional[str] = None
@@ -80,6 +84,8 @@ class Settings(BaseSettings):
     kilo_base_url: str = "https://api.kilo.ai/api/gateway"
     default_kilo_model: str = "kilo-auto/free"
     default_gemini_model: str = "gemini-2.5-flash"
+    gemini_live_model: str = "gemini-4-live"
+    gemini_live_voice: str = "Aoede"
     default_openai_model: str = "gpt-4o-mini"
     default_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     default_max_tokens: int = Field(default=2048, ge=64, le=128000)
@@ -87,6 +93,13 @@ class Settings(BaseSettings):
     # Ingestion & Search Tuning
     chunk_size: int = Field(default=1200, ge=200, le=8000)
     chunk_overlap: int = Field(default=200, ge=0, le=2000)
+    min_text_quality: float = Field(
+        default=0.25,
+        ge=0.0,
+        le=1.0,
+        description="Drop extracted chunks scoring below this 0..1 Devanagari quality "
+        "threshold (0 keeps everything; legacy-font garbage is typically < 0.2).",
+    )
     default_top_k: int = Field(default=6, ge=1, le=50)
     web_search_timeout: float = Field(default=15.0, ge=1.0, le=120.0)
     llm_timeout: float = Field(default=60.0, ge=5.0, le=300.0)
@@ -97,6 +110,7 @@ class Settings(BaseSettings):
         "openai_api_key",
         "openai_base_url",
         "tavily_api_key",
+        "searxng_base_url",
         "qdrant_url",
         "qdrant_api_key",
         mode="before",
@@ -117,7 +131,7 @@ class Settings(BaseSettings):
             return normalize_backend_path(value)
         raise TypeError(f"Invalid path type: {type(value)!r}")
 
-    @field_validator("kilo_base_url", "openai_base_url", mode="after")
+    @field_validator("kilo_base_url", "openai_base_url", "searxng_base_url", mode="after")
     @classmethod
     def _strip_trailing_slash(cls, value: Optional[str]) -> Optional[str]:
         if value is None:

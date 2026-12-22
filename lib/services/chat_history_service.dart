@@ -6,14 +6,31 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import '../models/prompt_models.dart' show NkpPrecedentItem, parseNkpPrecedents;
+import '../models/statute_citation.dart';
 import '../models/statutory_takeaway.dart';
+import 'backend_discovery.dart';
 import 'firebase_bootstrap.dart';
+import 'prompt_backend_service.dart';
 import 'session_service.dart';
+
+/// Thrown when no legal backend is reachable to answer a chat query.
+class LegalBackendUnavailableException implements Exception {
+  const LegalBackendUnavailableException([
+    this.message = 'Unable to reach the Wakil legal backend.',
+  ]);
+
+  final String message;
+
+  @override
+  String toString() => 'LegalBackendUnavailableException: $message';
+}
 
 /// Optional responder callback for generating assistant replies in tests or
 /// custom pipelines without hitting an external HTTP endpoint.
 typedef ChatQueryResponder =
-    Future<({String answer, List<String> citations, String language})> Function({
+    Future<({String answer, List<String> citations, String language})>
+    Function({
       required String query,
       required List<ChatMessage> history,
       required String language,
@@ -127,10 +144,7 @@ class ChatThread {
     return update;
   }
 
-  factory ChatThread.fromJson(
-    Map<String, dynamic> json, {
-    String? idOverride,
-  }) {
+  factory ChatThread.fromJson(Map<String, dynamic> json, {String? idOverride}) {
     final rawId = (idOverride ?? json['id'] as String? ?? '').trim();
     final safeId = ChatHistoryService.sanitizeId(
       rawId,
@@ -163,6 +177,19 @@ class ChatMessage {
   final String sender;
   final String content;
   final List<String> citations;
+
+  /// Transient structured citation details (verbatim text + linked NKP
+  /// precedent notes, `US-32`). Only persisted to the local cache via
+  /// [toJson]; never part of the 9-field Firestore create payload.
+  final List<StatuteCitationDetail> citationDetails;
+
+  /// Transient real Gemini reasoning, tool steps, grounding flags, and NKP precedents.
+  final String thinking;
+  final List<String> toolSteps;
+  final bool usedRag;
+  final bool usedNkp;
+  final List<NkpPrecedentItem> nkpPrecedents;
+
   final bool hasCanvasDoc;
   final String canvasDocId;
   final bool flagged;
@@ -188,13 +215,22 @@ class ChatMessage {
     this.isStreaming = false,
     required this.createdAt,
     List<StatutoryTakeaway>? takeaways,
-  }) : takeaways = List<StatutoryTakeaway>.unmodifiable(
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
+    this.thinking = '',
+    List<String> toolSteps = const <String>[],
+    this.usedRag = false,
+    this.usedNkp = false,
+    List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
+  }) : citationDetails = List<StatuteCitationDetail>.unmodifiable(
+         citationDetails,
+       ),
+       toolSteps = List<String>.unmodifiable(toolSteps),
+       nkpPrecedents = List<NkpPrecedentItem>.unmodifiable(nkpPrecedents),
+       takeaways = List<StatutoryTakeaway>.unmodifiable(
           takeaways ??
               (ChatHistoryService.normalizeSender(sender) == 'ASSISTANT'
-                  ? StatutoryTakeawayParser.parse(
-                      content,
-                      citations: citations,
-                    )
+                 ? StatutoryTakeawayParser.parse(content, citations: citations)
                   : const <StatutoryTakeaway>[]),
         );
 
@@ -213,11 +249,18 @@ class ChatMessage {
     bool? isStreaming,
     DateTime? createdAt,
     List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail>? citationDetails,
+    String? thinking,
+    List<String>? toolSteps,
+    bool? usedRag,
+    bool? usedNkp,
+    List<NkpPrecedentItem>? nkpPrecedents,
   }) {
     final nextSender = sender ?? this.sender;
     final nextContent = content ?? this.content;
     final nextCitations = citations ?? this.citations;
-    final nextTakeaways = takeaways ??
+    final nextTakeaways =
+        takeaways ??
         ((content != null || citations != null)
             ? (ChatHistoryService.normalizeSender(nextSender) == 'ASSISTANT'
                 ? StatutoryTakeawayParser.parse(
@@ -240,6 +283,12 @@ class ChatMessage {
       isStreaming: isStreaming ?? this.isStreaming,
       createdAt: createdAt ?? this.createdAt,
       takeaways: nextTakeaways,
+      citationDetails: citationDetails ?? this.citationDetails,
+      thinking: thinking ?? this.thinking,
+      toolSteps: toolSteps ?? this.toolSteps,
+      usedRag: usedRag ?? this.usedRag,
+      usedNkp: usedNkp ?? this.usedNkp,
+      nkpPrecedents: nkpPrecedents ?? this.nkpPrecedents,
     );
   }
 
@@ -258,6 +307,16 @@ class ChatMessage {
       'createdAt': createdAt.toUtc().toIso8601String(),
       if (takeaways.isNotEmpty)
         'takeaways': takeaways.map((item) => item.toJson()).toList(),
+      if (citationDetails.isNotEmpty)
+        'citationDetails': citationDetails
+            .map((item) => item.toJson())
+            .toList(),
+      if (thinking.isNotEmpty) 'thinking': thinking,
+      if (toolSteps.isNotEmpty) 'toolSteps': toolSteps,
+      if (usedRag) 'usedRag': true,
+      if (usedNkp) 'usedNkp': true,
+      if (nkpPrecedents.isNotEmpty)
+        'nkpPrecedents': nkpPrecedents.map((item) => item.toJson()).toList(),
     };
   }
 
@@ -363,6 +422,14 @@ class ChatMessage {
       feedback: json['feedback'] as String?,
       createdAt: ChatHistoryService.parseDateTime(json['createdAt']),
       takeaways: hydratedTakeaways,
+      citationDetails: parseStatuteCitationDetails(json['citationDetails']),
+      thinking: (json['thinking'] as String?) ?? '',
+      toolSteps: (json['toolSteps'] is List)
+          ? (json['toolSteps'] as List).map((e) => e.toString()).toList()
+          : const <String>[],
+      usedRag: json['usedRag'] == true,
+      usedNkp: json['usedNkp'] == true,
+      nkpPrecedents: parseNkpPrecedents(json['nkpPrecedents']),
     );
   }
 }
@@ -386,16 +453,22 @@ class _UserChatCache {
   final List<ChatThread> threads;
   final Map<String, List<ChatMessage>> messagesByThread;
 
-  _UserChatCache({
-    required this.threads,
-    required this.messagesByThread,
-  });
+  _UserChatCache({required this.threads, required this.messagesByThread});
 }
 
 /// Manages Sprint 3 chat threads, messages, and language preferences (`US-16`,
 /// `US-19`, `US-20`, `US-21`) with Cloud Firestore synchronization, encrypted
 /// local fallback persistence, and optional FastAPI `/api/v1/chat` integration.
 class ChatHistoryService {
+  /// Optional hook notified when `/api/v1/chat` emits Hermes memory audit events.
+  void Function(List<Map<String, dynamic>> events)? onMemoryEvents;
+
+  /// Optional per-turn user/chat metadata passed to `/api/v1/chat`.
+  String? activeMemoryUserId;
+  String? activeMemoryChatId;
+  bool activeTemporaryChat = false;
+  List<Map<String, String>> pendingAttachments = const <Map<String, String>>[];
+
   static const String _defaultSystemPrompt =
       'You are Wakil, an AI legal intelligence assistant grounded exclusively in the Constitution of Nepal and Muluki Codes.';
   static const String _defaultFoundationModel = 'gemini-2.5-flash';
@@ -407,10 +480,21 @@ class ChatHistoryService {
   final FirebaseFirestore? _firestoreOverride;
   final SecureKeyValueStore _localStore;
   final ChatQueryResponder? _queryResponder;
-  final String? _backendBaseUrl;
+  final String? _explicitBackendBaseUrl;
   final HttpClientFactory? _httpClientFactory;
   final bool _forceLocalFallback;
   final Duration _operationTimeout;
+
+  /// Generous timeout for grounded `/api/v1/chat` replies, since the backend
+  /// waits on retrieval plus the LLM (often 10–60 s). Kept separate from the
+  /// short [_operationTimeout] used for optional Firestore sync.
+  final Duration _backendRequestTimeout;
+
+  /// Short timeout for establishing the TCP/HTTP connection to the backend.
+  final Duration _backendConnectTimeout;
+
+  static const Duration defaultBackendRequestTimeout = Duration(seconds: 120);
+  static const Duration defaultBackendConnectTimeout = Duration(seconds: 8);
 
   final Map<String, _UserChatCache> _memoryCache = <String, _UserChatCache>{};
   final Map<String, String> _languageCache = <String, String>{};
@@ -419,18 +503,36 @@ class ChatHistoryService {
     this._firestoreOverride,
     SecureKeyValueStore? localStore,
     this._queryResponder,
-    this._backendBaseUrl,
+    String? backendBaseUrl,
     this._httpClientFactory,
     this._forceLocalFallback = false,
     this._operationTimeout = const Duration(seconds: 3),
-  }) : _localStore = localStore ?? ResilientSecureStorage();
+    this._backendRequestTimeout = defaultBackendRequestTimeout,
+    this._backendConnectTimeout = defaultBackendConnectTimeout,
+  }) : _explicitBackendBaseUrl = backendBaseUrl,
+       _localStore = localStore ?? ResilientSecureStorage();
 
-  /// Pure local/in-memory fallback constructor for tests and offline execution.
+  /// Effective backend URL: explicit override, otherwise the runtime-discovered
+  /// endpoint (null in force-local-fallback/test mode).
+  String? get _backendBaseUrl {
+    final explicit = _explicitBackendBaseUrl?.trim();
+    if (explicit != null && explicit.isNotEmpty) {
+      return explicit;
+    }
+    if (_forceLocalFallback) {
+      return null;
+    }
+    return PromptBackendService.defaultBackendBaseUrl();
+  }
+
+  /// Pure in-memory constructor for tests: supply [queryResponder] (or a
+  /// [backendBaseUrl] on the regular constructor) to produce assistant replies.
   factory ChatHistoryService.localFallback({
     SecureKeyValueStore? localStore,
     ChatQueryResponder? queryResponder,
     String? backendBaseUrl,
     Duration operationTimeout = const Duration(seconds: 3),
+    Duration backendRequestTimeout = defaultBackendRequestTimeout,
   }) {
     return ChatHistoryService(
       localStore: localStore ?? InMemoryKeyValueStore(),
@@ -438,6 +540,7 @@ class ChatHistoryService {
       backendBaseUrl: backendBaseUrl,
       forceLocalFallback: true,
       operationTimeout: operationTimeout,
+      backendRequestTimeout: backendRequestTimeout,
     );
   }
 
@@ -803,8 +906,9 @@ class ChatHistoryService {
     final safeUid = sanitizeId(userId);
     final safeChatId = sanitizeId(threadId, fallback: 'chat_default');
     final safeMsgId = sanitizeId(messageId, fallback: 'msg_default');
-    final normalizedFeedback =
-        (feedback == 'up' || feedback == 'down') ? feedback : null;
+    final normalizedFeedback = (feedback == 'up' || feedback == 'down')
+        ? feedback
+        : null;
     final flagged = normalizedFeedback == 'down';
 
     final cache = await _readCache(safeUid);
@@ -929,6 +1033,186 @@ class ChatHistoryService {
     );
   }
 
+  /// Appends a completed turn directly (e.g. from Gemini Live voice/video or
+  /// Canvas extraction) without calling `/api/v1/chat`, preserving Firestore
+  /// parent-existence gating and local encrypted caching.
+  Future<ChatTurnResult> recordCompletedTurn(
+    String userId,
+    String threadId, {
+    required String userText,
+    required String assistantText,
+    String sender = 'VOICE',
+    String language = 'EN',
+    List<String> citations = const <String>[],
+    bool hasCanvasDoc = false,
+    String canvasDocId = '',
+  }) async {
+    final safeUid = sanitizeId(userId);
+    final normalizedLang = normalizeLanguageCode(language);
+    final safeSender = normalizeSender(sender);
+    final cache = await _readCache(safeUid);
+    final firestore = _liveFirestore;
+    final safeChatId = threadId.trim().isNotEmpty
+        ? sanitizeId(threadId, fallback: _generateId('chat'))
+        : _generateId('chat');
+
+    ChatThread? parentThread;
+    for (final item in cache.threads) {
+      if (item.id == safeChatId) {
+        parentThread = item;
+        break;
+      }
+    }
+    final now = DateTime.now().toUtc();
+    final isNewParent = parentThread == null;
+    final fallbackTitle = userText.trim().isNotEmpty
+        ? userText.trim()
+        : assistantText.trim();
+    parentThread ??= ChatThread(
+      id: safeChatId,
+      userId: safeUid,
+      title: clampTitle(fallbackTitle, language: normalizedLang),
+      lastMessage: '',
+      pinned: false,
+      language: normalizedLang,
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    final priorMessages = List<ChatMessage>.from(
+      cache.messagesByThread[safeChatId] ?? const <ChatMessage>[],
+    );
+
+    DocumentReference<Map<String, dynamic>>? chatDocRef;
+    if (firestore != null) {
+      chatDocRef = firestore
+          .collection('users')
+          .doc(safeUid)
+          .collection('chats')
+          .doc(safeChatId);
+      try {
+        if (isNewParent) {
+          await chatDocRef
+              .set(parentThread.toFirestoreCreate())
+              .timeout(_operationTimeout);
+        } else {
+          final existingDoc = await chatDocRef.get().timeout(_operationTimeout);
+          if (!existingDoc.exists) {
+            await chatDocRef
+                .set(parentThread.toFirestoreCreate())
+                .timeout(_operationTimeout);
+          }
+        }
+      } catch (error) {
+        debugPrint('Wakil recordCompletedTurn parent warning: $error');
+      }
+    }
+
+    final cleanUser = userText.trim();
+    final cleanAssistant = assistantText.trim();
+    final userMsgObj = ChatMessage(
+      id: _generateId('msg_u'),
+      userId: safeUid,
+      chatId: safeChatId,
+      sender: safeSender,
+      content: clampContent(cleanUser.isNotEmpty ? cleanUser : 'Voice inquiry'),
+      citations: const <String>[],
+      hasCanvasDoc: false,
+      canvasDocId: '',
+      flagged: false,
+      createdAt: now,
+    );
+    final assistantCreatedAt = now.add(const Duration(milliseconds: 1));
+    final clampedCitations = clampCitations(citations);
+    final assistantMsgObj = ChatMessage(
+      id: _generateId('msg_a'),
+      userId: safeUid,
+      chatId: safeChatId,
+      sender: 'ASSISTANT',
+      content: clampContent(
+        cleanAssistant.isNotEmpty ? cleanAssistant : 'Completed.',
+      ),
+      citations: clampedCitations,
+      hasCanvasDoc: hasCanvasDoc,
+      canvasDocId: hasCanvasDoc ? clampCanvasDocId(canvasDocId) : '',
+      flagged: false,
+      createdAt: assistantCreatedAt,
+    );
+
+    if (chatDocRef != null) {
+      try {
+        if (cleanUser.isNotEmpty) {
+          await chatDocRef
+              .collection('messages')
+              .doc(userMsgObj.id)
+              .set(userMsgObj.toFirestoreCreate())
+              .timeout(_operationTimeout);
+        }
+        if (cleanAssistant.isNotEmpty) {
+          await chatDocRef
+              .collection('messages')
+              .doc(assistantMsgObj.id)
+              .set(assistantMsgObj.toFirestoreCreate())
+              .timeout(_operationTimeout);
+        }
+      } catch (error) {
+        debugPrint('Wakil recordCompletedTurn message warning: $error');
+      }
+    }
+
+    final isDefaultTitle =
+        parentThread.title == 'New Legal Inquiry' ||
+        parentThread.title == 'नयाँ कानुनी जिज्ञासा';
+    final updatedThread = parentThread.copyWith(
+      title: isDefaultTitle
+          ? clampTitle(fallbackTitle, language: normalizedLang)
+          : parentThread.title,
+      lastMessage: clampLastMessage(
+        cleanAssistant.isNotEmpty ? cleanAssistant : cleanUser,
+      ),
+      language: normalizedLang,
+      updatedAt: assistantCreatedAt,
+    );
+    if (chatDocRef != null) {
+      try {
+        await chatDocRef
+            .update(
+              updatedThread.toFirestoreUpdate(
+                title: updatedThread.title,
+                lastMessage: updatedThread.lastMessage,
+                language: updatedThread.language,
+              ),
+            )
+            .timeout(_operationTimeout);
+      } catch (error) {
+        debugPrint('Wakil recordCompletedTurn thread update warning: $error');
+      }
+    }
+
+    final latestCache = await _readCache(safeUid);
+    final updatedThreads = <ChatThread>[
+      updatedThread,
+      ...latestCache.threads.where((t) => t.id != safeChatId),
+    ];
+    final nextMessages = Map<String, List<ChatMessage>>.from(
+      latestCache.messagesByThread,
+    );
+    nextMessages[safeChatId] = _sortMessages(<ChatMessage>[
+      ...priorMessages,
+      if (cleanUser.isNotEmpty) userMsgObj,
+      if (cleanAssistant.isNotEmpty) assistantMsgObj,
+    ]);
+    await _writeCache(
+      safeUid,
+      _UserChatCache(threads: updatedThreads, messagesByThread: nextMessages),
+    );
+    return ChatTurnResult(
+      thread: updatedThread,
+      userMessage: userMsgObj,
+      assistantMessage: assistantMsgObj,
+    );
+  }
+
   /// Appends a user message and assistant response turn to [threadId],
   /// enforcing the Firestore parent-existence gate before writing child
   /// message documents.
@@ -974,6 +1258,41 @@ class ChatHistoryService {
       updatedAt: now,
     );
 
+    final priorMessages = List<ChatMessage>.from(
+      cache.messagesByThread[safeChatId] ?? const <ChatMessage>[],
+    );
+
+    // Resolve the assistant reply BEFORE persisting any messages so that a
+    // failed backend request never leaves an orphaned user turn on disk.
+    final ({
+      String answer,
+      List<String> citations,
+      String language,
+      List<StatutoryTakeaway> takeaways,
+      List<StatuteCitationDetail> citationDetails,
+    })
+    reply;
+    if (assistantResponse != null && assistantResponse.trim().isNotEmpty) {
+      final cleanAnswer = assistantResponse.trim();
+      final cleanCitations = clampCitations(citations);
+      reply = (
+        answer: cleanAnswer,
+        citations: cleanCitations,
+        language: normalizedLang,
+        takeaways: StatutoryTakeawayParser.parse(
+          cleanAnswer,
+          citations: cleanCitations,
+        ),
+        citationDetails: const <StatuteCitationDetail>[],
+      );
+    } else {
+      reply = await _generateAssistantReply(
+        query: cleanUserContent,
+        history: priorMessages,
+        language: normalizedLang,
+      );
+    }
+
     DocumentReference<Map<String, dynamic>>? chatDocRef;
     if (firestore != null) {
       chatDocRef = firestore
@@ -1006,10 +1325,6 @@ class ChatHistoryService {
       }
     }
 
-    final priorMessages = List<ChatMessage>.from(
-      cache.messagesByThread[safeChatId] ?? const <ChatMessage>[],
-    );
-
     final userMsgObj = ChatMessage(
       id: _generateId('msg_u'),
       userId: safeUid,
@@ -1031,34 +1346,8 @@ class ChatHistoryService {
             .set(userMsgObj.toFirestoreCreate())
             .timeout(_operationTimeout);
       } catch (error) {
-        debugPrint('Wakil ChatHistoryService user msg write warning: $error');
+        debugPrint('Wakil ChatHistoryService user message write warning: $error');
       }
-    }
-
-    final ({
-      String answer,
-      List<String> citations,
-      String language,
-      List<StatutoryTakeaway> takeaways,
-    }) reply;
-    if (assistantResponse != null && assistantResponse.trim().isNotEmpty) {
-      final cleanAnswer = assistantResponse.trim();
-      final cleanCitations = clampCitations(citations);
-      reply = (
-        answer: cleanAnswer,
-        citations: cleanCitations,
-        language: normalizedLang,
-        takeaways: StatutoryTakeawayParser.parse(
-          cleanAnswer,
-          citations: cleanCitations,
-        ),
-      );
-    } else {
-      reply = await _generateAssistantReply(
-        query: cleanUserContent,
-        history: priorMessages,
-        language: normalizedLang,
-      );
     }
 
     final assistantCreatedAt = now.add(const Duration(milliseconds: 1));
@@ -1082,6 +1371,7 @@ class ChatHistoryService {
       flagged: false,
       createdAt: assistantCreatedAt,
       takeaways: hydratedTakeaways,
+      citationDetails: reply.citationDetails,
     );
 
     if (chatDocRef != null) {
@@ -1144,10 +1434,7 @@ class ChatHistoryService {
 
     await _writeCache(
       safeUid,
-      _UserChatCache(
-        threads: updatedThreads,
-        messagesByThread: nextMessages,
-      ),
+      _UserChatCache(threads: updatedThreads, messagesByThread: nextMessages),
     );
 
     return ChatTurnResult(
@@ -1427,12 +1714,15 @@ class ChatHistoryService {
     return normalized;
   }
 
-  Future<({
+  Future<
+    ({
     String answer,
     List<String> citations,
     String language,
     List<StatutoryTakeaway> takeaways,
-  })>
+      List<StatuteCitationDetail> citationDetails,
+    })
+  >
   _generateAssistantReply({
     required String query,
     required List<ChatMessage> history,
@@ -1447,8 +1737,8 @@ class ChatHistoryService {
           history: history,
           language: normalizedLang,
         ).timeout(_operationTimeout);
-        if (custom.answer.trim().isNotEmpty) {
-          final cleanAnswer = custom.answer.trim();
+        final cleanAnswer = custom.answer.trim();
+        if (cleanAnswer.isNotEmpty) {
           final cleanCitations = clampCitations(custom.citations);
           return (
             answer: cleanAnswer,
@@ -1458,35 +1748,65 @@ class ChatHistoryService {
               cleanAnswer,
               citations: cleanCitations,
             ),
+            citationDetails: const <StatuteCitationDetail>[],
           );
         }
       } catch (error) {
-        debugPrint('Wakil ChatHistoryService queryResponder fallback: $error');
+        debugPrint('Wakil ChatHistoryService queryResponder failed: $error');
       }
+      throw const LegalBackendUnavailableException(
+        'The configured legal query responder did not return an answer.',
+      );
     }
 
     final baseUrl = _backendBaseUrl?.trim();
     if (!_forceLocalFallback && baseUrl != null && baseUrl.isNotEmpty) {
-      final remote = await _callBackendChat(
+      var remote = await _callBackendChat(
         baseUrl: baseUrl,
         query: query,
         history: history,
         language: normalizedLang,
       );
+      if (remote == null &&
+          _explicitBackendBaseUrl?.trim().isNotEmpty != true) {
+        // The cached URL may be stale (backend restarted elsewhere, DHCP
+        // changed the dev machine's address, or discovery ran before the
+        // backend was up). Re-discover once and retry against the fresh URL.
+        final refreshed = await BackendDiscovery.refresh();
+        if (refreshed != null && refreshed != baseUrl) {
+          debugPrint(
+            'Wakil ChatHistoryService retrying backend at $refreshed '
+            '(was $baseUrl)',
+          );
+          remote = await _callBackendChat(
+            baseUrl: refreshed,
+            query: query,
+            history: history,
+            language: normalizedLang,
+          );
+        }
+      }
       if (remote != null) {
         return remote;
       }
     }
 
-    return _buildNepalLawFallbackReply(query: query, language: normalizedLang);
+    throw LegalBackendUnavailableException(
+      normalizedLang == 'NP'
+          ? 'वाकिल कानुनी सेवासँग सम्पर्क हुन सकेन।'
+          : 'Unable to reach the Wakil legal backend at ${baseUrl ?? 'no configured endpoint'}.',
+    );
   }
 
-  Future<({
+  Future<
+    ({
     String answer,
     List<String> citations,
     String language,
     List<StatutoryTakeaway> takeaways,
-  })?>
+      List<StatuteCitationDetail> citationDetails,
+    })?
+  >
   _callBackendChat({
     required String baseUrl,
     required String query,
@@ -1503,9 +1823,11 @@ class ChatHistoryService {
 
     final client =
         (_httpClientFactory != null ? _httpClientFactory() : HttpClient())
-          ..connectionTimeout = _operationTimeout;
+          ..connectionTimeout = _backendConnectTimeout;
     try {
-      final request = await client.postUrl(uri).timeout(_operationTimeout);
+      final request = await client
+          .postUrl(uri)
+          .timeout(_backendConnectTimeout);
       request.headers.contentType = ContentType.json;
       final historyPayload = history
           .map(
@@ -1522,19 +1844,31 @@ class ChatHistoryService {
         'language': normalizeLanguageCode(language),
         'use_rag': true,
         'web_search': 'auto',
+        if (activeMemoryUserId != null && activeMemoryUserId!.trim().isNotEmpty)
+          'user_id': activeMemoryUserId!.trim(),
+        if (activeMemoryChatId != null && activeMemoryChatId!.trim().isNotEmpty)
+          'chat_id': activeMemoryChatId!.trim(),
+        if (activeTemporaryChat) 'temporary_chat': true,
+        if (pendingAttachments.isNotEmpty) 'attachments': pendingAttachments,
       });
-      request.encoding = utf8;
+      // `request.headers.contentType` is already set above; assigning
+      // `request.encoding` here throws "IOSink encoding is not mutable" and
+      // would make every chat turn fail before reaching the backend.
       request.add(utf8.encode(payloadJson));
 
-      final response = await request.close().timeout(_operationTimeout);
+      final response = await request.close().timeout(_backendRequestTimeout);
       if (response.statusCode != HttpStatus.ok) {
+        debugPrint(
+          'Wakil ChatHistoryService backend chat HTTP ${response.statusCode} '
+          'from $uri',
+        );
         return null;
       }
 
       final rawBody = await response
           .transform(utf8.decoder)
           .join()
-          .timeout(_operationTimeout);
+          .timeout(_backendRequestTimeout);
       final decoded = jsonDecode(rawBody);
       if (decoded is! Map<String, dynamic>) {
         return null;
@@ -1543,6 +1877,17 @@ class ChatHistoryService {
       final answer = (decoded['answer'] as String? ?? '').trim();
       if (answer.isEmpty) {
         return null;
+      }
+
+      final memEventsRaw = decoded['memory_events'];
+      if (memEventsRaw is List && memEventsRaw.isNotEmpty) {
+        final events = memEventsRaw
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false);
+        if (events.isNotEmpty) {
+          onMemoryEvents?.call(events);
+        }
       }
 
       final responseLang = normalizeLanguageCode(
@@ -1571,18 +1916,28 @@ class ChatHistoryService {
       }
 
       final clampedCitations = clampCitations(extractedCitations);
-      final jsonTakeaways = StatutoryTakeawayParser.fromJsonList(
-        decoded['takeaways'],
-        citations: clampedCitations,
-      );
-      final inlineTakeaways = StatutoryTakeawayParser.parse(
-        answer,
-        citations: clampedCitations,
-      );
-      final resolvedTakeaways =
-          jsonTakeaways.isNotEmpty ? jsonTakeaways : inlineTakeaways;
+      final hasCanvasTag =
+          answer.toLowerCase().contains('<canvas-doc') ||
+          answer.toLowerCase().contains('</canvas-doc');
+      final jsonTakeaways = hasCanvasTag
+          ? const <StatutoryTakeaway>[]
+          : StatutoryTakeawayParser.fromJsonList(
+              decoded['takeaways'],
+              citations: clampedCitations,
+            );
+      final inlineTakeaways = hasCanvasTag
+          ? const <StatutoryTakeaway>[]
+          : StatutoryTakeawayParser.parse(
+              answer,
+              citations: clampedCitations,
+            );
+      final resolvedTakeaways = hasCanvasTag
+          ? const <StatutoryTakeaway>[]
+          : (jsonTakeaways.isNotEmpty ? jsonTakeaways : inlineTakeaways);
       var resolvedAnswer = answer;
-      if (jsonTakeaways.isNotEmpty && inlineTakeaways.isEmpty) {
+      if (!hasCanvasTag &&
+          jsonTakeaways.isNotEmpty &&
+          inlineTakeaways.isEmpty) {
         final split = StatutoryTakeawayParser.splitContent(
           answer,
           citations: clampedCitations,
@@ -1599,249 +1954,15 @@ class ChatHistoryService {
         citations: clampedCitations,
         language: responseLang,
         takeaways: resolvedTakeaways,
+        citationDetails: parseStatuteCitationDetails(citationsRaw),
       );
     } catch (error) {
-      debugPrint('Wakil ChatHistoryService backend chat fallback: $error');
+      debugPrint(
+        'Wakil ChatHistoryService backend chat request failed ($uri): $error',
+      );
       return null;
     } finally {
       client.close(force: true);
     }
-  }
-
-  static ({
-    String answer,
-    List<String> citations,
-    String language,
-    List<StatutoryTakeaway> takeaways,
-  })
-  _buildNepalLawFallbackReply({
-    required String query,
-    required String language,
-  }) {
-    final q = query.toLowerCase();
-    final isNp = normalizeLanguageCode(language) == 'NP';
-
-    ({
-      String answer,
-      List<String> citations,
-      String language,
-      List<StatutoryTakeaway> takeaways,
-    }) buildResult({
-      required String answer,
-      required List<String> citations,
-      required String language,
-    }) {
-      return (
-        answer: answer,
-        citations: citations,
-        language: language,
-        takeaways: StatutoryTakeawayParser.parse(
-          answer,
-          citations: citations,
-        ),
-      );
-    }
-
-    if (q.contains('tenancy') ||
-        q.contains('rent') ||
-        q.contains('lease') ||
-        q.contains('deposit') ||
-        q.contains('gharbahal') ||
-        q.contains('gharbeti') ||
-        q.contains('bhada') ||
-        q.contains('घरबहाल') ||
-        q.contains('भाडा') ||
-        q.contains('धरौटी')) {
-      return isNp
-          ? buildResult(
-              answer:
-                  'मुलुकी देवानी संहिता, २०७४ (भाग ४, परिच्छेद ९ — घरबहाल):\n'
-                  '०१. **लिखित सम्झौता**: मासिक रु. २०,००० भन्दा बढी भाडामा लिखित सम्झौता अनिवार्य छ [मुलुकी देवानी संहिता, २०७४, दफा ३८६]।\n'
-                  '०२. **धरौटी र मर्मत**: घर खाली गरेपछि धरौटी फिर्ता र उचित मर्मत सुनिश्चित गर्नुपर्दछ [मुलुकी देवानी संहिता, २०७४, दफा ३९१]।\n'
-                  '०३. **सूचना म्याद**: खाली गराउन ३५ दिनको लिखित सूचना (र बक्यौतामा १५ दिन सुधार म्याद) लागू हुन्छ [मुलुकी देवानी संहिता, २०७४, दफा ३९४]।',
-              citations: const <String>[
-                'मुलुकी देवानी संहिता, २०७४, भाग ४ परिच्छेद ९ (घरबहाल)',
-                'स्थानीय सरकार सञ्चालन ऐन, २०७४',
-              ],
-              language: 'NP',
-            )
-          : buildResult(
-              answer:
-                  'Muluki Dewani Samhita 2074 (Part 4, Ch. 9 — House Rent):\n'
-                  '01. **Written Lease**: Required when monthly rent exceeds NPR 20,000 [Muluki Dewani Samhita 2074, Sec. 386].\n'
-                  '02. **Deposit Refund**: Refund security deposit upon handover after verified dues [Muluki Dewani Samhita 2074, Sec. 391].\n'
-                  '03. **35-Day Notice**: Prior 35-day written notice required to vacate (or 15-day cure window if stipulated) [Muluki Dewani Samhita 2074, Sec. 394].',
-              citations: const <String>[
-                'Muluki Dewani Samhita 2074, Part 4 Ch. 9 (House Rent)',
-                'Local Government Operation Act 2074',
-              ],
-              language: 'EN',
-            );
-    }
-
-    if (q.contains('inheritance') ||
-        q.contains('partition') ||
-        q.contains('property') ||
-        q.contains('ansha') ||
-        q.contains('sampatti') ||
-        q.contains('अंश') ||
-        q.contains('उत्तराधिकार')) {
-      return isNp
-          ? buildResult(
-              answer:
-                  'मुलुकी देवानी संहिता, २०७४ (भाग ३, परिच्छेद १०–११ — अंशबन्डा):\n'
-                  '०१. **समान अंशियार**: पति, पत्नी, बाबु, आमा, छोरा र छोरी समान अंशियार हुन् [मुलुकी देवानी संहिता, २०७४, भाग ३ परिच्छेद १०]।\n'
-                  '०२. **समान पैतृक हक**: वैवाहिक स्थितिको भेदभावबिना सन्तानको समान हक रहन्छ [नेपालको संविधान, २०७२, धारा १८ र २५]।\n'
-                  '०३. **मालपोत दर्ता**: लिखित अंशबन्डा मालपोत कार्यालयबाट दाखिल खारेज गर्नुपर्छ [मुलुकी देवानी संहिता, २०७४, भाग ३ परिच्छेद १०]।',
-              citations: const <String>[
-                'मुलुकी देवानी संहिता, २०७४, भाग ३ परिच्छेद १० (अंशबन्डा)',
-                'नेपालको संविधान, २०७२, धारा १८ र २५',
-              ],
-              language: 'NP',
-            )
-          : buildResult(
-              answer:
-                  'Muluki Dewani Samhita 2074 (Part 3, Ch. 10–11 — Partition):\n'
-                  '01. **Equal Coparceners**: Spouses, parents, sons, and daughters share ancestral property equally [Muluki Dewani Samhita 2074, Part 3 Ch. 10].\n'
-                  '02. **Non-Discrimination**: Daughters retain equal inheritance rights regardless of marital status [Constitution of Nepal 2072, Art. 18 & Art. 25].\n'
-                  '03. **Malpot Registration**: Partition deeds must be written and registered at the Land Revenue Office [Muluki Dewani Samhita 2074, Part 3 Ch. 10].',
-              citations: const <String>[
-                'Muluki Dewani Samhita 2074, Part 3 Ch. 10 (Partition)',
-                'Constitution of Nepal 2072, Art. 18 & Art. 25',
-              ],
-              language: 'EN',
-            );
-    }
-
-    if (q.contains('company') ||
-        q.contains('register') ||
-        q.contains('kathmandu') ||
-        q.contains('ngo') ||
-        q.contains('कम्पनी') ||
-        q.contains('दर्ता')) {
-      return isNp
-          ? buildResult(
-              answer:
-                  'कम्पनी ऐन, २०६३ (दफा ४–६) अन्तर्गत कम्पनी दर्ता प्रक्रिया:\n'
-                  '०१. **नाम स्वीकृति**: OCR अनलाइन पोर्टलमार्फत कम्पनीको नाम स्वीकृत गराउनुपर्छ [कम्पनी ऐन, २०६३, दफा ४–६]।\n'
-                  '०२. **कागजात पेश**: MOA, AOA, नागरिकता र शुल्क बुझाई दर्ता प्रमाणपत्र लिनुपर्छ [कम्पनी ऐन, २०६३, दफा ४–६]।\n'
-                  '०३. **कर र वडा दर्ता**: PAN/VAT तथा स्थानीय वडा व्यवसाय दर्ता अनिवार्य छ [औद्योगिक व्यवसाय ऐन, २०७६]।',
-              citations: const <String>[
-                'कम्पनी ऐन, २०६३, दफा ४–६',
-                'औद्योगिक व्यवसाय ऐन, २०७६',
-              ],
-              language: 'NP',
-            )
-          : buildResult(
-              answer:
-                  'Companies Act 2063 (Sections 4–6) registration steps in Kathmandu:\n'
-                  '01. **Name Reservation**: Reserve the company name on the Office of the Company Registrar (OCR) portal [Companies Act 2063, Sections 4–6].\n'
-                  '02. **Incorporation Filing**: Submit MOA, AOA, shareholder citizenship IDs, and fees [Companies Act 2063, Sections 4–6].\n'
-                  '03. **PAN/VAT & Ward**: Register for PAN/VAT at Inland Revenue and ward-level municipal licensing [Industrial Enterprises Act 2076].',
-              citations: const <String>[
-                'Companies Act 2063, Sections 4–6',
-                'Industrial Enterprises Act 2076',
-              ],
-              language: 'EN',
-            );
-    }
-
-    if (q.contains('constitution') ||
-        q.contains('fundamental') ||
-        q.contains('citizenship') ||
-        q.contains('samvidhan') ||
-        q.contains('sambidhan') ||
-        q.contains('nagarikta') ||
-        q.contains('संविधान') ||
-        q.contains('मौलिक हक') ||
-        q.contains('नागरिकता')) {
-      return isNp
-          ? buildResult(
-              answer:
-                  'नेपालको संविधान, २०७२ (नागरिकता र मौलिक हक):\n'
-                  '०१. **नागरिकता हक (भाग २)**: धारा १०–१५ ले नागरिकताको अधिकार सुनिश्चित गर्दछ [नेपालको संविधान, २०७२, धारा १०–१५]।\n'
-                  '०२. **समानता र न्याय (भाग ३)**: धारा १८ (समानता), २० (न्याय) र २८ (गोपनीयता) सुरक्षित छन् [नेपालको संविधान, २०७२, धारा १८ र २८]।\n'
-                  '०३. **संवैधानिक उपचार**: हक हननमा धारा ४६ र १३३ बमोजिम सर्वोच्च अदालतमा रिट लाग्दछ [नेपालको संविधान, २०७२, धारा १८ र २८]।',
-              citations: const <String>[
-                'नेपालको संविधान, २०७२, धारा १०–१५',
-                'नेपालको संविधान, २०७२, धारा १८ र २८',
-              ],
-              language: 'NP',
-            )
-          : buildResult(
-              answer:
-                  'Constitution of Nepal 2072 (Citizenship & Fundamental Rights):\n'
-                  '01. **Citizenship (Part 2)**: Articles 10–15 protect every Nepali citizen\'s right to citizenship [Constitution of Nepal 2072, Art. 10–15].\n'
-                  '02. **Fundamental Rights (Part 3)**: Guarantees equality (Art. 18), fair justice (Art. 20), and privacy (Art. 28) [Constitution of Nepal 2072, Art. 18 & Art. 28].\n'
-                  '03. **Writ Remedies**: Enforce violated rights via petitions to the Supreme or High Courts (Art. 46, 133, 144) [Constitution of Nepal 2072, Art. 18 & Art. 28].',
-              citations: const <String>[
-                'Constitution of Nepal 2072, Art. 10–15',
-                'Constitution of Nepal 2072, Art. 18 & Art. 28',
-              ],
-              language: 'EN',
-            );
-    }
-
-    if (q.contains('cyber') ||
-        q.contains('bail') ||
-        q.contains('electronic') ||
-        q.contains('criminal') ||
-        q.contains('apradh') ||
-        q.contains('धरौटी') ||
-        q.contains('साइबर')) {
-      return isNp
-          ? buildResult(
-              answer:
-                  'विद्युतीय कारोबार ऐन, २०६३ र मुलुकी फौजदारी कार्यविधि संहिता, २०७४:\n'
-                  '०१. **अधिकारक्षेत्र**: अनलाइन मानहानी वा साइबर कसुर मुद्दा अधिकारप्राप्त अदालतमा दायर हुन्छ [विद्युतीय कारोबार ऐन, २०६३, दफा ४७]।\n'
-                  '०२. **धरौटी मूल्याङ्कन**: कसुरको गम्भीरता, प्रमाण र फरार जोखिम हेरी धरौटी वा तारेख तय गरिन्छ [मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८]।\n'
-                  '०३. **कार्यविधि म्याद**: थुनछेक वा धरौटी आदेशउपर प्रचलित म्यादभित्र माथिल्लो अदालतमा समीक्षा हुन्छ [मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८]।',
-              citations: const <String>[
-                'विद्युतीय कारोबार ऐन, २०६३, दफा ४७',
-                'मुलुकी फौजदारी कार्यविधि संहिता, २०७४, दफा ६७–६८',
-              ],
-              language: 'NP',
-            )
-          : buildResult(
-              answer:
-                  'Electronic Transactions Act 2063 & Muluki Criminal Procedure Code 2074:\n'
-                  '01. **Cyber Offence Forum**: Online defamation and cyber charges are tried by Kathmandu District or designated courts [Electronic Transactions Act 2063, Sec. 47].\n'
-                  '02. **Bail Assessment**: Courts weigh sentence severity, prima facie evidence, and flight/tampering risk [Muluki Criminal Procedure Code 2074, Sec. 67–68].\n'
-                  '03. **Procedural Review**: Detention and bail orders remain reviewable within statutory criminal procedure deadlines [Muluki Criminal Procedure Code 2074, Sec. 67–68].',
-              citations: const <String>[
-                'Electronic Transactions Act 2063, Sec. 47',
-                'Muluki Criminal Procedure Code 2074, Sec. 67–68',
-              ],
-              language: 'EN',
-            );
-    }
-
-    return isNp
-        ? buildResult(
-            answer:
-                'तपाईंको जिज्ञासा ("$query") सम्बन्धित नेपाल कानून समीक्षा:\n'
-                '०१. **मूल संहिता**: संविधान २०७२, मुलुकी देवानी संहिता २०७४ र अपराध संहिता २०७४ लागू हुन्छन् [नेपालको संविधान, २०७२]।\n'
-                '०२. **प्रमाण र हदम्याद**: लिखित सम्झौता, परिचय र हदम्याद समयमै यकिन गर्नुहोस् [मुलुकी देवानी संहिता, २०७४]।\n'
-                '०३. **सक्षम निकाय**: स्थानीय न्यायिक समिति वा जिल्ला अदालतमा निवेदन दिनुहोस् [मुलुकी अपराध संहिता, २०७४]।',
-            citations: const <String>[
-              'नेपालको संविधान, २०७२',
-              'मुलुकी देवानी संहिता, २०७४',
-              'मुलुकी अपराध संहिता, २०७४',
-            ],
-            language: 'NP',
-          )
-        : buildResult(
-            answer:
-                'Statutory review for "$query" under Nepalese law:\n'
-                '01. **Governing Codes**: Constitution of Nepal 2072, Muluki Dewani Samhita 2074, and Apradh Samhita 2074 [Constitution of Nepal 2072].\n'
-                '02. **Records & Limits**: Verify written contracts, IDs, and statutory limitation periods before filing [Muluki Dewani Samhita 2074].\n'
-                '03. **Competent Forum**: Approach the municipal Judicial Committee or District Court [Muluki Apradh Samhita 2074].',
-            citations: const <String>[
-              'Constitution of Nepal 2072',
-              'Muluki Dewani Samhita 2074',
-              'Muluki Apradh Samhita 2074',
-            ],
-            language: 'EN',
-          );
   }
 }

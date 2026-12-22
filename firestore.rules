@@ -128,6 +128,30 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    // 8. MemoryEntry Validation Blueprint
+    function isValidMemoryEntry(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.bucket is string && (data.bucket == 'user' || data.bucket == 'memory') &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 600 &&
+             data.pinned is bool &&
+             data.source is string && (data.source == 'auto' || data.source == 'manual') &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 9. PersonalizationPrefs Validation Blueprint
+    function isValidPersonalizationPrefs(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.memoryPaused is bool &&
+             data.hideSuggestedTopics is bool &&
+             data.dismissedTopicKeys is list && data.dismissedTopicKeys.size() <= 100 &&
+             (data.dismissedTopicKeys.size() == 0 || (data.dismissedTopicKeys[0] is string && data.dismissedTopicKeys[0].size() <= 160)) &&
+             data.preferredScript is string && (data.preferredScript == 'auto' || data.preferredScript == 'EN' || data.preferredScript == 'NP' || data.preferredScript == 'NEPGLISH') &&
+             data.responseStyle is string && (data.responseStyle == 'concise' || data.responseStyle == 'balanced' || data.responseStyle == 'detailed') &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // User-scoped Collections Hierarchy
     match /users/{userId} {
 
@@ -339,6 +363,65 @@ service cloud.firestore {
         );
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(settingId);
+      }
+
+      // 8. Hermes Memory Entries Collection
+      match /memory/{entryId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(entryId) &&
+                         incoming().keys().hasAll(['userId', 'bucket', 'content', 'pinned', 'source', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'bucket', 'content', 'pinned', 'source', 'createdAt', 'updatedAt']) &&
+                         isValidMemoryEntry(incoming());
+
+        allow update: if (
+          isSignedIn() && isValidMemoryEntry(incoming()) &&
+          isOwner(userId) && isValidId(userId) && isValidId(entryId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            // Action: Update memory entry content, bucket, pin status, or source
+            incoming().diff(existing()).affectedKeys().hasOnly(['content', 'bucket', 'pinned', 'source', 'updatedAt'])
+          )
+        );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+      }
+
+      // 9. Personalization Preferences Collection
+      match /personalization/{prefId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(prefId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(prefId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'memoryPaused', 'hideSuggestedTopics', 'dismissedTopicKeys',
+                           'preferredScript', 'responseStyle', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'memoryPaused', 'hideSuggestedTopics', 'dismissedTopicKeys',
+                           'preferredScript', 'responseStyle', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPersonalizationPrefs(incoming());
+
+        allow update: if (
+          isSignedIn() && isValidPersonalizationPrefs(incoming()) &&
+          isOwner(userId) && isValidId(userId) && isValidId(prefId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            // Action: Update personalization preferences
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memoryPaused', 'hideSuggestedTopics', 'dismissedTopicKeys',
+              'preferredScript', 'responseStyle', 'updatedAt'
+            ])
+          )
+        );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(prefId);
       }
     }
   }

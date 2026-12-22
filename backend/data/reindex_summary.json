@@ -1,0 +1,14 @@
+{
+ "md_root": "C:\\Users\\bhugo\\Downloads\\law_commission_pdfs-20261216T024839Z-1-001\\law_commission_md_clean",
+ "pdf_root": "C:\\Users\\bhugo\\Downloads\\law_commission_pdfs-20261216T024839Z-1-001\\law_commission_pdfs",
+ "out": "C:\\Users\\bhugo\\OneDrive\\Documents\\Wakil\\WakilAI\\backend\\data",
+ "md_files_total": 744,
+ "skipped_already_converted": 744,
+ "docs_processed": 0,
+ "errors": [],
+ "removed_old_chunks": 0,
+ "added_new_chunks": 0,
+ "manifest_documents": 748,
+ "bm25_chunks": 53775,
+ "qdrant_points": 53775
+}

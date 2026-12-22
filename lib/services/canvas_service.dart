@@ -1,0 +1,227 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import '../models/canvas_document.dart';
+import 'backend_discovery.dart';
+import 'session_service.dart';
+
+/// Persists Gemini Canvas documents locally and calls `/api/v1/canvas/*` and
+/// `/api/v1/documents/extract` on the Wakil backend.
+class CanvasService {
+  CanvasService({SecureKeyValueStore? localStore})
+    : _store = localStore ?? ResilientSecureStorage();
+
+  final SecureKeyValueStore _store;
+  final Map<String, List<CanvasDocument>> _cache =
+      <String, List<CanvasDocument>>{};
+
+  static String _keyFor(String userId) =>
+      'wakil.canvas.docs.v1.${userId.trim()}';
+
+  Future<String> _resolveBaseUrl() async {
+    final existing =
+        BackendDiscovery.configuredOverride ?? BackendDiscovery.active;
+    if (existing != null && existing.trim().isNotEmpty) {
+      return existing.trim().replaceAll(RegExp(r'/+$'), '');
+    }
+    final discovered = await BackendDiscovery.discover(
+      timeout: const Duration(milliseconds: 1200),
+      scanLocalNetwork: false,
+    );
+    return (discovered ?? BackendDiscovery.platformFallback).replaceAll(
+      RegExp(r'/+$'),
+      '',
+    );
+  }
+
+  Future<Map<String, dynamic>> _postJson(
+    String path,
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 120),
+  }) async {
+    final base = await _resolveBaseUrl();
+    final uri = Uri.parse('$base$path');
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await client.postUrl(uri);
+      req.headers.contentType = ContentType.json;
+      req.add(utf8.encode(jsonEncode(body)));
+      final resp = await req.close().timeout(timeout);
+      final raw = await resp.transform(utf8.decoder).join();
+      final decoded = raw.isNotEmpty ? jsonDecode(raw) : <String, dynamic>{};
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        final detail = decoded is Map
+            ? (decoded['detail'] ?? 'Request failed (${resp.statusCode})')
+            : 'Request failed (${resp.statusCode})';
+        throw Exception(detail.toString());
+      }
+      return decoded is Map<String, dynamic>
+          ? decoded
+          : Map<String, dynamic>.from(decoded as Map);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<List<CanvasDocument>> loadDocuments(String userId) async {
+    final cached = _cache[userId];
+    if (cached != null) return List<CanvasDocument>.unmodifiable(cached);
+    try {
+      final raw = await _store.read(_keyFor(userId));
+      if (raw != null && raw.isNotEmpty) {
+        final list = jsonDecode(raw);
+        if (list is List) {
+          final parsed = list
+              .whereType<Map>()
+              .map((m) => CanvasDocument.fromJson(Map<String, dynamic>.from(m)))
+              .toList();
+          _cache[userId] = parsed;
+          return List<CanvasDocument>.unmodifiable(parsed);
+        }
+      }
+    } catch (e) {
+      debugPrint('CanvasService load error: $e');
+    }
+    _cache[userId] = <CanvasDocument>[];
+    return const <CanvasDocument>[];
+  }
+
+  Future<CanvasDocument?> getDocument(String userId, String docId) async {
+    final docs = await loadDocuments(userId);
+    for (final doc in docs) {
+      if (doc.id == docId) return doc;
+    }
+    return null;
+  }
+
+  Future<void> saveDocument(String userId, CanvasDocument doc) async {
+    final current = List<CanvasDocument>.from(await loadDocuments(userId));
+    current.removeWhere((d) => d.id == doc.id);
+    current.insert(0, doc);
+    if (current.length > 60) {
+      current.removeRange(60, current.length);
+    }
+    _cache[userId] = current;
+    await _store.write(
+      _keyFor(userId),
+      jsonEncode(current.map((d) => d.toJson()).toList()),
+    );
+  }
+
+  Future<CanvasDocument> generateDocument({
+    required String userId,
+    required String prompt,
+    String docType = 'document',
+    String language = 'auto',
+    String chatId = '',
+  }) async {
+    final data = await _postJson('/api/v1/canvas/generate', <String, dynamic>{
+      'prompt': prompt,
+      'doc_type': docType,
+      'language': language,
+    });
+    final now = DateTime.now().toUtc();
+    final content = (data['content_markdown'] ?? '').toString();
+    final title = (data['title'] ?? 'Untitled Document').toString();
+    final doc = CanvasDocument(
+      id: (data['doc_id'] ?? 'doc_${now.microsecondsSinceEpoch}').toString(),
+      title: title,
+      docType: (data['doc_type'] ?? docType).toString(),
+      language: (data['language'] ?? 'EN').toString(),
+      contentMarkdown: content,
+      summary: (data['summary'] ?? '').toString(),
+      citations: (data['citations'] is List)
+          ? (data['citations'] as List).map((e) => e.toString()).toList()
+          : const <String>[],
+      versions: <CanvasVersion>[
+        CanvasVersion(
+          version: 1,
+          title: title,
+          contentMarkdown: content,
+          note: 'Initial draft',
+          createdAt: now,
+        ),
+      ],
+      chatId: chatId,
+      updatedAt: now,
+    );
+    await saveDocument(userId, doc);
+    return doc;
+  }
+
+  Future<({CanvasDocument doc, String changeSummary})> editDocument({
+    required String userId,
+    required CanvasDocument current,
+    String instruction = '',
+    String? quickAction,
+    String? selectedText,
+  }) async {
+    final body = <String, dynamic>{
+      'title': current.title,
+      'content_markdown': current.contentMarkdown,
+      'instruction': instruction,
+      if (quickAction != null && quickAction.isNotEmpty)
+        'quick_action': quickAction,
+      if (selectedText != null && selectedText.trim().isNotEmpty)
+        'selected_text': selectedText.trim(),
+      'language': current.language == 'NP' ? 'NP' : 'EN',
+    };
+    final data = await _postJson('/api/v1/canvas/edit', body);
+    final now = DateTime.now().toUtc();
+    final nextTitle = (data['title'] ?? current.title).toString().trim();
+    final nextContent = (data['content_markdown'] ?? current.contentMarkdown)
+        .toString();
+    final changeSummary = (data['change_summary'] ?? 'Updated document.')
+        .toString();
+    final newCitations = <String>{
+      ...current.citations,
+      if (data['citations'] is List)
+        ...(data['citations'] as List).map((e) => e.toString()),
+    }.toList(growable: false);
+    final nextVersionNum = current.versions.isEmpty
+        ? 1
+        : current.versions.last.version + 1;
+    final nextDoc = current.copyWith(
+      title: nextTitle.isNotEmpty ? nextTitle : current.title,
+      contentMarkdown: nextContent,
+      citations: newCitations,
+      versions: <CanvasVersion>[
+        ...current.versions,
+        CanvasVersion(
+          version: nextVersionNum,
+          title: nextTitle.isNotEmpty ? nextTitle : current.title,
+          contentMarkdown: nextContent,
+          note: changeSummary,
+          createdAt: now,
+        ),
+      ],
+      updatedAt: now,
+    );
+    await saveDocument(userId, nextDoc);
+    return (doc: nextDoc, changeSummary: changeSummary);
+  }
+
+  Future<DocumentExtractionResult> extractDocument({
+    required String name,
+    required String mimeType,
+    required String base64Data,
+    String? instruction,
+    String language = 'auto',
+  }) async {
+    final data = await _postJson('/api/v1/documents/extract', <String, dynamic>{
+      'attachment': <String, dynamic>{
+        'name': name,
+        'mime_type': mimeType,
+        'data': base64Data,
+      },
+      if (instruction != null && instruction.trim().isNotEmpty)
+        'instruction': instruction.trim(),
+      'language': language,
+    });
+    return DocumentExtractionResult.fromJson(data);
+  }
+}

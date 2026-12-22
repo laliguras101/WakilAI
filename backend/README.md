@@ -144,10 +144,3 @@ docker compose up --build -d
 cd D:\Codes\WakilAI\backend
 .\.venv\Scripts\python.exe -m pytest -v
 ```
-
-
-## Sprint 5 — Statute Provenance & Canvas Bridge APIs
-
-- `GET /api/v1/statutes` — List verified Nepal Law Commission statutes and Supreme Court NKP precedents in the offline provenance store.
-- `GET /api/v1/statutes/lookup?citation=...` — Resolve an inline citation chip (English or Devanagari, e.g. `Muluki Dewani 2074, Sec. 391` or `दफा ३८६`) to full verbatim Nepali/English text, Act No., Chapter, and linked NKP precedent metadata (`US-30`).
-- `POST /api/v1/canvas/insert-citation` — Format a verified verbatim quote block for appending into an active Drafting Canvas document with duplicate-insert protection (`US-34`).
