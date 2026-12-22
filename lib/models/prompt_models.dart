@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'statute_citation.dart';
 import 'statutory_takeaway.dart';
 
+export 'drafting_canvas_document.dart';
+export 'nepal_statute_catalog.dart';
 export 'statute_citation.dart'
     show
         StatuteCitationDetail,
@@ -10,6 +12,7 @@ export 'statute_citation.dart'
         normalizeCitationDigits,
         normalizeCitationSection,
         parseStatuteCitationDetails;
+export 'statute_models.dart';
 export 'statutory_takeaway.dart';
 
 /// Input modality used to compose or submit a user prompt in `US-17`.

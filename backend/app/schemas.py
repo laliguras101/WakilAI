@@ -688,3 +688,75 @@ class DictationNormalizeResponse(BaseModel):
         default_factory=list,
         description="Bilingual Nepglish/Devanagari legal search tokens.",
     )
+
+
+class StatutePrecedentSchema(BaseModel):
+    """Linked Supreme Court NKP precedent interpretation (`US-32`)."""
+
+    decision_id: str = Field(..., description="NKP decision identifier.")
+    bench_type: str = Field(default="Division Bench", description="Supreme Court bench type.")
+    summary: str = Field(..., description="Concise holding summary.")
+    nepali_summary: Optional[str] = Field(default=None, description="Optional Nepali summary.")
+    year_bs: Optional[str] = Field(default=None, description="Decision year in BS.")
+
+
+class StatuteDetailResponse(BaseModel):
+    """Verified verbatim statute provenance record (`US-30`)."""
+
+    id: str = Field(..., description="Stable statute entry ID.")
+    citation_label: str = Field(..., description="Inline citation badge text.")
+    kind: Literal["STATUTE", "NKP", "DIRECTIVE"] = Field(
+        default="STATUTE",
+        description="Citation classification.",
+    )
+    provenance_source: str = Field(
+        default="Nepal Law Commission",
+        description="Official provenance header label.",
+    )
+    act_name: str = Field(..., description="Official Act name in English.")
+    act_name_nepali: str = Field(default="", description="Official Act name in Nepali.")
+    act_no: str = Field(..., description="Act number and enactment year.")
+    chapter: str = Field(..., description="Part/Chapter metadata.")
+    section_number: str = Field(default="", description="Section (Dafa) or Article (Dhara) number.")
+    section_title: str = Field(..., description="Section heading.")
+    verbatim_nepali: str = Field(..., description="Authentic Nepali statutory text.")
+    authorized_english: str = Field(..., description="Authorized English translation.")
+    precedent_note: Optional[StatutePrecedentSchema] = Field(
+        default=None,
+        description="Optional linked Supreme Court NKP precedent.",
+    )
+    source_url: Optional[str] = Field(default=None, description="Official source URL.")
+    is_verified: bool = Field(
+        default=True,
+        description="True when matched against verified Nepal law records.",
+    )
+
+
+class CanvasInsertCitationRequest(BaseModel):
+    """Request to format a verified statute quote for Drafting Canvas insertion (`US-34`)."""
+
+    citation: str = Field(..., min_length=1, description="Citation label to resolve and format.")
+    doc_id: str = Field(default="", description="Active Drafting Canvas document ID.")
+    language: Literal["EN", "NP"] = Field(
+        default="EN",
+        description="Quote text language (`EN` authorized translation or `NP` verbatim Nepali).",
+    )
+    existing_text: str = Field(
+        default="",
+        description="Existing target clause text to prevent duplicate insertion.",
+    )
+
+
+class CanvasInsertCitationResponse(BaseModel):
+    """Formatted verbatim quote ready to append to the active Drafting Canvas (`US-34`)."""
+
+    doc_id: str = Field(..., description="Target Canvas document ID.")
+    citation_label: str = Field(..., description="Resolved citation label.")
+    language: Literal["EN", "NP"] = Field(..., description="Language of the formatted quote.")
+    quote_block: str = Field(..., description="Formatted quote header and verbatim text.")
+    appended_text: str = Field(..., description="Resulting clause text after insertion.")
+    inserted: bool = Field(
+        default=True,
+        description="False if the identical quote block was already present.",
+    )
+    statute: StatuteDetailResponse = Field(..., description="Full statute metadata record.")
