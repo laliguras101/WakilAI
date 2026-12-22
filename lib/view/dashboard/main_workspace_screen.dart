@@ -60,6 +60,22 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   final ScrollController _chatScrollController = ScrollController();
   final GlobalKey<FloatingPromptBarState> _promptBarKey =
       GlobalKey<FloatingPromptBarState>();
+  BuildContext? _scaffoldBodyContext;
+
+  void _closeDrawerSafely() {
+    final ctx = _scaffoldBodyContext;
+    if (ctx != null && ctx.mounted) {
+      final scaffold = Scaffold.maybeOf(ctx);
+      if (scaffold != null && scaffold.isDrawerOpen) {
+        scaffold.closeDrawer();
+        return;
+      }
+    }
+    final nav = Navigator.maybeOf(context);
+    if (nav != null && nav.canPop()) {
+      nav.pop();
+    }
+  }
 
   late final ChatHistoryService _chatService;
   late PromptBackendService _backendService;
@@ -543,14 +559,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       }),
     );
     if (closeDrawer) {
-      Navigator.of(context).pop();
+      _closeDrawerSafely();
     } else {
       _queryFocusNode.requestFocus();
     }
   }
 
   Future<void> _selectThread(ChatThread thread) async {
-    Navigator.of(context).pop();
+    _closeDrawerSafely();
     try {
       final loadedMessages = await _chatService.loadMessages(
         _effectiveUserId,
@@ -575,7 +591,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 
   Future<void> _selectExternalSession(String sessionId) async {
-    Navigator.of(context).pop();
+    _closeDrawerSafely();
     try {
       await _backendService.loadSession(sessionId);
     } catch (error) {
@@ -764,6 +780,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       drawer: _buildWorkspaceDrawer(),
       body: Builder(
         builder: (scaffoldContext) {
+          _scaffoldBodyContext = scaffoldContext;
           return SafeArea(
             child: Column(
               children: [
@@ -954,6 +971,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   chatId: _activeThreadId,
                   temporaryChat: _isTemporaryChat,
                   onLiveTurnCompleted: _handleLiveTurnCompleted,
+                  chatHistoryProvider: _buildLiveHistorySnapshot,
                   onCreateDocument: () =>
                       unawaited(_openCreateCanvasDialog()),
                   onExtractAttachment: (att) =>
@@ -1201,6 +1219,23 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
+  List<Map<String, String>> _buildLiveHistorySnapshot() {
+    if (_messages.isEmpty) {
+      return const <Map<String, String>>[];
+    }
+    final recent = _messages.length > 40
+        ? _messages.sublist(_messages.length - 40)
+        : _messages;
+    final out = <Map<String, String>>[];
+    for (final m in recent) {
+      final text = m.content.trim();
+      if (text.isEmpty) continue;
+      final role = m.sender.toUpperCase() == 'ASSISTANT' ? 'assistant' : 'user';
+      out.add(<String, String>{'role': role, 'text': text});
+    }
+    return out;
+  }
+
   Future<void> _handleLiveTurnCompleted(
     String userText,
     String assistantText,
@@ -1340,6 +1375,221 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     await _openCanvasDocument(created);
   }
 
+  Future<String?> _pickOfficialTemplate({required String docType}) async {
+    final searchCtrl = TextEditingController();
+    var local = await _canvasService.listTemplates(docType: docType);
+    var web = const <Map<String, dynamic>>[];
+    var busy = false;
+    if (!mounted) {
+      searchCtrl.dispose();
+      return null;
+    }
+    final result = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surfacePure,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.72,
+          minChildSize: 0.45,
+          maxChildSize: 0.92,
+          builder: (_, scrollCtrl) => Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _tr('Official Nepal Templates', 'आधिकारिक नेपाली ढाँचाहरू'),
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: searchCtrl,
+                        textInputAction: TextInputAction.search,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: _tr(
+                            'Search local & .gov.np forms…',
+                            'स्थानीय र .gov.np ढाँचा खोज्नुहोस्…',
+                          ),
+                          prefixIcon: const Icon(Icons.search, size: 18),
+                        ),
+                        onSubmitted: (q) async {
+                          final trimmed = q.trim();
+                          if (trimmed.isEmpty) return;
+                          setSheet(() => busy = true);
+                          final found = await _canvasService.searchTemplates(
+                            query: trimmed,
+                            docType: docType,
+                          );
+                          setSheet(() {
+                            local = found.localTemplates;
+                            web = found.webResults;
+                            busy = false;
+                          });
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              final trimmed = searchCtrl.text.trim();
+                              if (trimmed.isEmpty) return;
+                              setSheet(() => busy = true);
+                              final found = await _canvasService
+                                  .searchTemplates(
+                                    query: trimmed,
+                                    docType: docType,
+                                  );
+                              setSheet(() {
+                                local = found.localTemplates;
+                                web = found.webResults;
+                                busy = false;
+                              });
+                            },
+                      icon: busy
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.arrow_forward_rounded, size: 20),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: ListView(
+                    controller: scrollCtrl,
+                    children: [
+                      for (final item in local)
+                        ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          leading: Icon(
+                            item['is_official_download'] == true
+                                ? Icons.verified_outlined
+                                : Icons.description_outlined,
+                            size: 20,
+                            color: AppColors.textPrimary,
+                          ),
+                          title: Text(
+                            (item['title'] ?? 'Template').toString(),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          subtitle: Text(
+                            '${item['language'] ?? 'EN'} · ${item['authority'] ?? ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          onTap: () => Navigator.of(ctx).pop(
+                            'Use official template "${item['title']}" (${item['authority']}) and draft a complete ready-to-sign document.',
+                          ),
+                        ),
+                      if (web.isNotEmpty) ...[
+                        const Divider(height: 18),
+                        Text(
+                          _tr('Live .gov.np Forms (tap to download & use)', '.gov.np बाट डाउनलोड गरी प्रयोग गर्नुहोस्'),
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                        for (final item in web)
+                          ListTile(
+                            dense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 2,
+                            ),
+                            leading: const Icon(
+                              Icons.cloud_download_outlined,
+                              size: 20,
+                              color: AppColors.textPrimary,
+                            ),
+                            title: Text(
+                              (item['title'] ?? '').toString(),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                            subtitle: Text(
+                              (item['authority'] ?? item['url'] ?? '')
+                                  .toString(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            onTap: busy
+                                ? null
+                                : () async {
+                                    setSheet(() => busy = true);
+                                    try {
+                                      final downloaded = await _canvasService
+                                          .downloadOfficialTemplate(
+                                            url: (item['url'] ?? '').toString(),
+                                            title: (item['title'] ?? '')
+                                                .toString(),
+                                            docType:
+                                                (item['doc_type'] ?? docType)
+                                                    .toString(),
+                                            authority: (item['authority'] ?? '')
+                                                .toString(),
+                                          );
+                                      if (ctx.mounted) {
+                                        Navigator.of(ctx).pop(
+                                          'Use downloaded official template "${downloaded['title'] ?? item['title']}" and customize cleanly for Nepal law.',
+                                        );
+                                      }
+                                    } catch (e) {
+                                      setSheet(() => busy = false);
+                                      _showFeedbackSnackBar(
+                                        e.toString().replaceFirst(
+                                          'Exception: ',
+                                          '',
+                                        ),
+                                        isError: true,
+                                      );
+                                    }
+                                  },
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    searchCtrl.dispose();
+    return result;
+  }
+
   Future<void> _openCreateCanvasDialog() async {
     final ctrl = TextEditingController();
     var docType = 'agreement';
@@ -1385,8 +1635,25 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 autofocus: true,
                 decoration: InputDecoration(
                   hintText: _tr(
-                    'Describe the document (parties, purpose, Nepal law context)…',
-                    'कागजातको विवरण लेख्नुहोस्…',
+                    'Describe the document (official Nepal templates apply automatically)…',
+                    'कागजातको विवरण लेख्नुहोस् (आधिकारिक ढाँचा स्वतः प्रयोग हुन्छ)…',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () async {
+                    final picked = await _pickOfficialTemplate(docType: docType);
+                    if (picked != null && picked.isNotEmpty) {
+                      ctrl.text = picked;
+                    }
+                  },
+                  icon: const Icon(Icons.library_books_outlined, size: 17),
+                  label: Text(
+                    _tr('Browse official templates', 'आधिकारिक ढाँचाहरू'),
+                    style: const TextStyle(fontSize: 12.5),
                   ),
                 ),
               ),
@@ -2429,13 +2696,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
     if (confirmed == true && mounted) {
       InteractionFeedback.destructive();
-      Navigator.of(context).pop();
+      _closeDrawerSafely();
       widget.onSignOut?.call();
     }
   }
 
   void _openPersonalizationScreen() {
-    Navigator.of(context).pop();
+    _closeDrawerSafely();
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 280),
@@ -2720,7 +2987,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                                 size: 24,
                                 color: AppColors.textPrimary,
                               ),
-                              onPressed: () => Navigator.of(context).pop(),
+                              onPressed: _closeDrawerSafely,
                             ),
                           ],
                         ),

@@ -68,6 +68,10 @@ class FloatingPromptBar extends StatefulWidget {
   /// directly inside the normal chat conversation thread & Recent Chats.
   final void Function(String userText, String assistantText)? onLiveTurnCompleted;
 
+  /// Supplies the active chat's full message history (text + prior voice turns)
+  /// so reopening Wakil Live seamlessly continues the conversation.
+  final List<Map<String, String>> Function()? chatHistoryProvider;
+
   /// Invoked when the user chooses "Create document (Canvas)" inside `+`.
   final VoidCallback? onCreateDocument;
 
@@ -98,6 +102,7 @@ class FloatingPromptBar extends StatefulWidget {
     this.temporaryChat = false,
     this.onMemoryEvent,
     this.onLiveTurnCompleted,
+    this.chatHistoryProvider,
     this.onCreateDocument,
     this.onExtractAttachment,
     this.onAttachmentsChanged,
@@ -317,6 +322,9 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
     }
     if (oldWidget.onLiveTurnCompleted != widget.onLiveTurnCompleted) {
       _liveService.onTurnCompleted = widget.onLiveTurnCompleted;
+    }
+    if (oldWidget.chatId != widget.chatId) {
+      _liveService.updateActiveChatId(widget.chatId);
     }
     if (oldWidget.dictationService != widget.dictationService) {
       oldWidget.dictationService?.removeListener(_onDictationChanged);
@@ -571,6 +579,7 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
       userId: widget.userId,
       chatId: widget.chatId,
       temporaryChat: widget.temporaryChat,
+      chatHistory: widget.chatHistoryProvider?.call() ?? const [],
     );
   }
 
@@ -593,6 +602,7 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
       userId: widget.userId,
       chatId: widget.chatId,
       temporaryChat: widget.temporaryChat,
+      chatHistory: widget.chatHistoryProvider?.call() ?? const [],
     );
   }
 
@@ -602,39 +612,50 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
     if (_videoFullScreenOpen || !_liveService.isVideoActive) {
       return;
     }
-    _videoFullScreenOpen = true;
-    await Navigator.of(context).push<void>(
-      PageRouteBuilder<void>(
-        opaque: true,
-        transitionDuration: const Duration(milliseconds: 260),
-        reverseTransitionDuration: const Duration(milliseconds: 210),
-        pageBuilder: (routeCtx, _, _) {
-          return _FullScreenLiveVideoPage(
-            liveService: _liveService,
-            isNepali: _isNepali,
-            onAttach: (ctx) => unawaited(
-              openAttachmentSheet(sendToLive: true, sheetContext: ctx),
-            ),
-            onEndLive: () => unawaited(_exitInlineLiveMode()),
-          );
-        },
-        transitionsBuilder: (_, animation, _, child) {
-          final curved = CurvedAnimation(
-            parent: animation,
-            curve: Curves.easeOutCubic,
-            reverseCurve: Curves.easeInCubic,
-          );
-          return FadeTransition(
-            opacity: curved,
-            child: ScaleTransition(
-              scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
-              child: child,
-            ),
-          );
-        },
-      ),
-    );
-    _videoFullScreenOpen = false;
+    setState(() {
+      _videoFullScreenOpen = true;
+    });
+    try {
+      await Navigator.of(context).push<void>(
+        PageRouteBuilder<void>(
+          opaque: true,
+          transitionDuration: const Duration(milliseconds: 260),
+          reverseTransitionDuration: const Duration(milliseconds: 210),
+          pageBuilder: (routeCtx, _, _) {
+            return _FullScreenLiveVideoPage(
+              liveService: _liveService,
+              isNepali: _isNepali,
+              onAttach: (ctx) => unawaited(
+                openAttachmentSheet(sendToLive: true, sheetContext: ctx),
+              ),
+              onEndLive: () => unawaited(_exitInlineLiveMode()),
+            );
+          },
+          transitionsBuilder: (_, animation, _, child) {
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: Curves.easeOutCubic,
+              reverseCurve: Curves.easeInCubic,
+            );
+            return FadeTransition(
+              opacity: curved,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+                child: child,
+              ),
+            );
+          },
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _videoFullScreenOpen = false;
+        });
+      } else {
+        _videoFullScreenOpen = false;
+      }
+    }
   }
 
   /// Renders the Gemini-style inline Live mode directly inside the prompt bar:
@@ -715,7 +736,7 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          if (videoTextureId != null)
+                          if (videoTextureId != null && !_videoFullScreenOpen)
                             _buildCameraTextureView(
                               textureId: videoTextureId,
                               quarterTurns: videoQuarterTurns,
@@ -2157,13 +2178,15 @@ class _FullScreenLiveVideoPageState extends State<_FullScreenLiveVideoPage> {
   }
 
   void _handleServiceChanged() {
-    if (!mounted) return;
-    if ((!widget.liveService.isVideoActive || !widget.liveService.isActive) &&
-        !_popped) {
+    if (!mounted || _popped) return;
+    if (!widget.liveService.isVideoActive || !widget.liveService.isActive) {
       _popped = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          Navigator.of(context).maybePop();
+        if (!mounted) return;
+        final route = ModalRoute.of(context);
+        final nav = Navigator.maybeOf(context);
+        if (route != null && route.isCurrent && nav != null && nav.canPop()) {
+          nav.pop();
         }
       });
       return;
@@ -2172,9 +2195,13 @@ class _FullScreenLiveVideoPageState extends State<_FullScreenLiveVideoPage> {
   }
 
   void _closePage() {
-    if (_popped) return;
-    _popped = true;
-    Navigator.of(context).pop();
+    if (_popped || !mounted) return;
+    final route = ModalRoute.of(context);
+    final nav = Navigator.maybeOf(context);
+    if (route != null && route.isCurrent && nav != null && nav.canPop()) {
+      _popped = true;
+      nav.pop();
+    }
   }
 
   Widget _buildFrostedCircleButton({
@@ -2567,8 +2594,8 @@ class _FullScreenLiveVideoPageState extends State<_FullScreenLiveVideoPage> {
                               size: 48,
                               iconSize: 22,
                               onTap: () {
-                                widget.onEndLive();
                                 _closePage();
+                                widget.onEndLive();
                               },
                             ),
                           ],

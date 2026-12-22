@@ -1,6 +1,66 @@
-# Wakil AI (वकील AI)
+# Wakil AI (वाकिल AI)
 
-**Legal Intelligence for Nepal** — Flutter 3 / Dart 3 client application aligned for Sprint 1–2 Phase 0 (onboarding, statutory compliance consent, multi-modal authentication, OTP verification, password recovery with global session revocation, role-based workspace routing, Firebase/Firestore security foundations, and Swiss / Gemini Light Monochrome design system alignment).
+**Legal Intelligence for Nepal** — Flutter 3 / Dart 3 mobile app paired with a FastAPI agentic Nepal-law backend combining Hybrid RAG (`53,775` indexed statutory chunks on standalone Qdrant Server), `1,074` structured Supreme Court NKP rulings, `138` official `.gov.np` legal document templates, live SearXNG web verification, **Gemini 4 / Gemini 3 + Gemma 4** adaptive difficulty routing, **Gemini 4 Live** continuous multimodal voice/video, Hermes-style personal memory, and deterministic Nepal legal calculators/case tracking.
+
+---
+
+## Complete Feature Inventory
+
+### 1. Grounded Nepal Law Chat & Hybrid RAG
+- **53,775 consolidated statutory chunks** across Nepalese Constitution, Muluki Civil/Criminal/Procedure Codes 2074, and Acts/Rules (English, Nepali Devanagari, and Romanized Nepglish).
+- **Local GPU Hybrid Retrieval:** `Qwen/Qwen3-Embedding-0.6B` (`1024`-dim) dense vectors served from standalone Windows **Qdrant Server** (`http://127.0.0.1:6333`, no Docker) fused with BM25 via RRF (`k=60`), bilingual query expansion, and deterministic cross-feature reranking.
+- **Verified Benchmarks:**
+  - Curated 95-case suite: **`95/95 (100.00%)`** Act Recall@6, **`95/95 (100.00%)`** strict exact section Recall@6, **`MRR 0.9811`**, `0` misses.
+  - Expanded 333-case blind benchmark (`205` distinct statutes + `108` golden + `20` adversarial abstentions): **`205/205 (100.00%)`** exact Act + Section Recall@6 (**`98.05%` Top-1**, **`MRR 0.9902`**, `EN 178/178`, `NE 27/27`, `1.53s` avg).
+- **Empty-filter recovery & RAG safety nets:** mismatched LLM sub-filters (e.g. English `act_name` against Nepali-titled Acts) auto-retry unfiltered, and web-first statutory queries automatically attach consolidated local statutes.
+- **Multi-layer grounding verifier (`grounding_verifier.py`):** verifies cited section/article numbers, durations, NPR amounts (including English/Nepali number words), deterministic `tool_evidence` outputs, sentence-level semantic claim support, and flags foreign-law leaks.
+- **Strict abstention & current-facts verification:** native Windows **SearXNG** (`http://127.0.0.1:8888`, no Docker) verifies current officeholders/news/amendments and user corrections; foreign-law and imaginary-statute prompts refuse cleanly without citing foreign codes from memory.
+- **Inline thinking trace & numbered takeaways:** collapsible Gemini-style thinking block with live tool steps, inline clickable citation badges (`StatuteCitationBottomSheet`), and scannable `01`–`03` statutory takeaway cards.
+
+### 2. Adaptive Multi-Model Routing & Quota Failover
+- **Gemini 4 / Gemini 3 primary + Gemma 4 massive-RPD fallback** (`backend/app/llm/providers.py`), matching `ThinkingLevel` (`MINIMAL` / `LOW` / `MEDIUM` / `HIGH`) to query difficulty:
+  - **`high`** (Canvas drafts, petitions, PDFs/images, complex multi-statute): `gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemma-4-31b-it` → `gemma-4-26b-a4b-it` → `gemini-2.5-flash-lite`
+  - **`medium`** (standard Nepal law Q&A): `gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemma-4-31b-it` → `gemma-4-26b-a4b-it` → `gemini-2.5-flash-lite`
+  - **`low`** (general lookups): `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.6-flash` → `gemma-4-31b-it` → `gemma-4-26b-a4b-it` → `gemini-2.5-flash-lite`
+  - **`minimal`** (greetings/casual chat): `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemma-4-31b-it` → `gemma-4-26b-a4b-it` → `gemini-4-helium` → `gemini-4-hydrogen` → `gemini-2.5-flash-lite`
+- **Zero-quota models excluded** (`gemini-4-neon`, `gemini-4-carbon`, `gemini-3.1-pro`).
+- **Gemma 4 `16K` TPM protection:** disables `thinking_config` and automatically compacts verbose tool payloads and older history so `gemma-4-31b-it` and `gemma-4-26b-a4b-it` (`14.4K` RPD) stay within budget.
+- **Round-robin key pool & cooldowns:** supports `GEMINI_API_KEYS` + `GEMINI_API_KEY` in gitignored `backend/.env` with automatic `429`/quota/`403` cooldowns and all-key secret scrubbing in error messages.
+
+### 3. Wakil Live (`gemini-4-live` Continuous Multimodal Voice & Video)
+- **Inline Gemini-style Live prompt bar** (no separate blocking modal) with fullscreen camera preview toggle, screen-awake handling, speaker routing, minimal haptics/SFX, portrait lock, and live scrollable captions.
+- **On-demand video (proactive video disabled):** streams camera frames when video is turned on so Wakil sees documents/contracts/notices when asked, without unsolicited proactive interruptions.
+- **Continuous talking (cloud only, no local AI):** `sessionResumption` + `contextWindowCompression` sliding window (`25,600` → `12,800` tokens), transparent server-side `goAway`/drop auto-reconnect (`MAX_SEAMLESS_RECONNECTS = 6`), `NON_BLOCKING` async tool calls with automatic fallback, and key-pool failover.
+- **Per-chat conversation memory across close & reopen:** caches `resumeHandle` per `chatId` (including newly created threads) and seeds the last 40 voice + typed chat messages via a `history` frame (`hasHistory=1`) plus SQLite `get_recent_turns()` fallback if new messages were typed, a handle expired, or the app restarted.
+- **Wakil STT biasing & clean output:** biases transcription toward `"Wakil"` / `"वाकिल"` (never `"Vakil"`/`"Bakil"`, preserving `"वकील"`), strips `<canvas-doc>` / `<canvas>` / XML tags on both backend (chunk-boundary safe) and client, and never reads raw markup aloud.
+- **Full chat sync:** every completed Live turn persists straight into the normal chat thread and Recent Chats.
+
+### 4. Canvas Legal Document Drafting & `138` Official `.gov.np` Templates
+- **Gemini-style Canvas documents (`<canvas-doc>`):** single-turn research-first drafting shows **Facts identified / Not known** + cited **कानुन & नजिर**, followed by a complete ready-to-use Markdown document with `[PLACEHOLDER]` blanks (zero invented facts), follow-up clause editing, versioning, and Unicode DOCX/PDF export.
+- **Multimodal Document Extraction:** upload images, PDFs, DOCX, or text files from the `+` menu; supports multimodal OCR on scanned PDFs/images and opens extracted content directly in Canvas.
+- **`138` cached official Nepal templates (`backend/data/templates.db` + `templates_files/`):**
+  - `16` authoritative bilingual Nepal statutory blueprints.
+  - `122` downloaded official `.gov.np` forms (Supreme Court A2JC `~74` District Court `.docx` formats, Form 16 Free Legal Aid, Form 39 Guardian, Schedule 5 FIR PDF, `25` OCR Schedules `अनुसूची १–२८क` for MOA/AOA, OCR Company Directives 2072 2nd Amend, Lalitpur MC Rental Tax 2080, DAO Kathmandu/Siraha NGO Statutes, DAO Bhaktapur Minor ID DOCX/PDF, Land Survey Rules 2058, Legal Drafting LED 210).
+  - Live `.gov.np` discovery & auto-download via SearXNG (no approval needed), SSRF/size/CAPTCHA guards, Devanagari URL handling, **Preeti legacy-font detection**, and **repealed-statute warnings** (`Contract Act 2056` / `Muluki Ain 2020` → `Muluki Civil Code 2074`).
+  - Integrated `"Browse official templates"` picker inside the Canvas dialog.
+
+### 5. Structured Supreme Court NKP Precedents (`1,074` Rulings)
+- SQLite + FTS5 store (`backend/data/nkp_cache.db`) holding **`1,074` real structured Supreme Court decisions** spanning **BS 2028–2082** parsed from `nkp.gov.np/full_detail/{id}` (Decision No., BS year, volume/issue, case number, bench/judges, parties, cited precedents, related laws, holding excerpt) with zero generic stubs.
+- Runs in the background alongside statutory RAG searches, supports bilingual EN→NP FTS5 expansion, and grows automatically on live queries.
+
+### 6. Agentic Legal OS Tools (Chat & Live Voice — Zero Extra UI Clutter)
+All Hello Wokil-style workflows work purely by asking Wakil in English, Nepali, or Nepglish:
+- **`nepal_legal_calculator`**: progressive CPC 2074 court-fee slabs (`Sec. 69/70/73/74/76`), Hill/Terai/sq ft/sq m land converter, bilingual EN/NP lakh-crore amount-in-words, exact **BS ↔ AD** date conversion (`nepali-datetime`), `myad_deadline` (with Saturday/holiday note), and `days_between` (`हदम्याद` check).
+- **`search_nkp_precedents`**: keyword or `नि.नं.` lookup plus side-by-side comparison of two NKP decisions.
+- **`lookup_legal_glossary`**: 60+ curated EN/NP/Romanized Nepal legal terms for definitions and legal translation (`Legal terms matched`).
+- **`validate_company_registration`**: Companies Act 2063 Private Ltd validation (1–101 shareholders, 1–11 directors, capital hierarchy, share math, Sec. 12 restrictions, OCR fee estimate) prior to MOA/AOA drafting.
+- **`manage_cases`**: per-user SQLite tracker (`मुद्दा`, `पेशी`, `तारेख`, `म्याद`, reschedule history, `today`, outcome logging) + `check_peshi` live public cause-list search on `supremecourt.gov.np` (confirmation required before updating dates).
+- **Structured formats & study mode:** IRAC legal analysis, FIRAC case briefs, judgment summaries (`Case / Parties / Main issue / Finding / Basis / Next step`), study guides, FAQs, flashcards, and MCQ practice.
+- **Gemini-style clarifying questions:** asks 1–2 short questions with **`A / B / C` quick-pick options** (or concise spoken choices in Live voice) whenever key facts are missing.
+
+### 7. Hermes-Style Personal Memory & Gemini-Style UX
+- Per-user bounded SQLite + FTS5 memory (`user` profile + `memory` facts, sensitive-data guard, pinned entries, one-tap Undo, pause/clear controls, episodic `session_search`).
+- Clean, minimal Gemini-style light monochrome chat UI: removable personalized suggested topics, sleek new-chat greeting, smooth swipe-to-open Recent Chats drawer with detailed previews, sign-out confirmation, `+` upload menu (images, PDFs, DOCX, files, Canvas), and bilingual **`EN | ने`** toggle.
 
 ---
 

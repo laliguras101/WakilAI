@@ -290,7 +290,7 @@ class _WakilAppState extends State<WakilApp> {
         layoutBuilder: (currentChild, previousChildren) => Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            ...previousChildren,
+            for (final prev in previousChildren) IgnorePointer(child: prev),
             ?currentChild,
           ],
         ),
