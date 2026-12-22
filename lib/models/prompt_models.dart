@@ -1,10 +1,8 @@
 import 'package:flutter/foundation.dart';
 
-import 'grounding_citation.dart';
 import 'statute_citation.dart';
 import 'statutory_takeaway.dart';
 
-export 'grounding_citation.dart';
 export 'statute_citation.dart'
     show
         StatuteCitationDetail,
@@ -529,12 +527,6 @@ class PromptMessageRecord {
   /// (`US-25`).
   final List<StatutoryTakeaway> takeaways;
 
-  /// Extracted or backend-hydrated tappable grounding citation chips (`US-29`).
-  ///
-  /// Persisted locally in JSON and `PromptDatabaseService`, never added to the
-  /// strict Firestore `ChatMessage` field payload.
-  final List<GroundingCitationChip> groundingChips;
-
   /// Whether this message links to a drafted legal canvas document.
   final bool hasCanvasDoc;
 
@@ -553,6 +545,14 @@ class PromptMessageRecord {
   /// UTC timestamp of message creation.
   final DateTime createdAt;
 
+  /// Transient real Gemini thought text, tool-step log, grounding flags, and
+  /// discovered NKP precedents. Kept out of [toFirestoreMap].
+  final String thinking;
+  final List<String> toolSteps;
+  final bool usedRag;
+  final bool usedNkp;
+  final List<NkpPrecedentItem> nkpPrecedents;
+
   /// Creates a [PromptMessageRecord].
   PromptMessageRecord({
     required this.id,
@@ -567,7 +567,11 @@ class PromptMessageRecord {
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail> citationDetails =
         const <StatuteCitationDetail>[],
-    List<GroundingCitationChip>? groundingChips,
+    this.thinking = '',
+    List<String> toolSteps = const <String>[],
+    this.usedRag = false,
+    this.usedNkp = false,
+    List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
     this.hasCanvasDoc = false,
     this.canvasDocId = '',
     this.flagged = false,
@@ -575,24 +579,16 @@ class PromptMessageRecord {
     this.isStreaming = false,
   })  : sender = _normalizeMessageSender(sender),
         citations = List<String>.unmodifiable(citations),
-       citationDetails = List<StatuteCitationDetail>.unmodifiable(
-         citationDetails,
-       ),
+        citationDetails = List<StatuteCitationDetail>.unmodifiable(
+          citationDetails,
+        ),
+        toolSteps = List<String>.unmodifiable(toolSteps),
+        nkpPrecedents = List<NkpPrecedentItem>.unmodifiable(nkpPrecedents),
         takeaways = List<StatutoryTakeaway>.unmodifiable(
           takeaways ??
               (_normalizeMessageSender(sender) == 'ASSISTANT'
-                 ? StatutoryTakeawayParser.parse(content, citations: citations)
+                  ? StatutoryTakeawayParser.parse(content, citations: citations)
                   : const <StatutoryTakeaway>[]),
-        ),
-        groundingChips = List<GroundingCitationChip>.unmodifiable(
-          groundingChips ??
-              (_normalizeMessageSender(sender) == 'ASSISTANT'
-                  ? GroundingCitationExtractor.extract(
-                      content: content,
-                      citations: citations,
-                      takeaways: takeaways ?? const <StatutoryTakeaway>[],
-                    )
-                  : const <GroundingCitationChip>[]),
         );
 
   /// Returns a copy of this message record with selected fields replaced.
@@ -607,7 +603,11 @@ class PromptMessageRecord {
     List<String>? citations,
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail>? citationDetails,
-    List<GroundingCitationChip>? groundingChips,
+    String? thinking,
+    List<String>? toolSteps,
+    bool? usedRag,
+    bool? usedNkp,
+    List<NkpPrecedentItem>? nkpPrecedents,
     bool? hasCanvasDoc,
     String? canvasDocId,
     bool? flagged,
@@ -629,27 +629,6 @@ class PromptMessageRecord {
                   )
                 : const <StatutoryTakeaway>[])
             : this.takeaways);
-    final List<GroundingCitationChip> nextGroundingChips;
-    if (groundingChips != null) {
-      nextGroundingChips = groundingChips;
-    } else if (content != null || citations != null || takeaways != null) {
-      if (nextSender == 'ASSISTANT') {
-        final extracted = GroundingCitationExtractor.extract(
-          content: nextContent,
-          citations: nextCitations,
-          takeaways: nextTakeaways,
-        );
-        nextGroundingChips = _enrichWithExistingChips(
-          extracted,
-          this.groundingChips,
-          retainExtrasWhenCitationsUnchanged: citations == null,
-        );
-      } else {
-        nextGroundingChips = const <GroundingCitationChip>[];
-      }
-    } else {
-      nextGroundingChips = this.groundingChips;
-    }
     return PromptMessageRecord(
       id: id ?? this.id,
       userId: userId ?? this.userId,
@@ -661,7 +640,11 @@ class PromptMessageRecord {
       citations: nextCitations,
       takeaways: nextTakeaways,
       citationDetails: citationDetails ?? this.citationDetails,
-      groundingChips: nextGroundingChips,
+      thinking: thinking ?? this.thinking,
+      toolSteps: toolSteps ?? this.toolSteps,
+      usedRag: usedRag ?? this.usedRag,
+      usedNkp: usedNkp ?? this.usedNkp,
+      nkpPrecedents: nkpPrecedents ?? this.nkpPrecedents,
       hasCanvasDoc: hasCanvasDoc ?? this.hasCanvasDoc,
       canvasDocId: canvasDocId ?? this.canvasDocId,
       flagged: flagged ?? this.flagged,
@@ -671,8 +654,7 @@ class PromptMessageRecord {
     );
   }
 
-  /// Serializes this message for local JSON persistence (preserving [takeaways]
-  /// and [groundingChips]).
+  /// Serializes this message for local JSON persistence (preserving [takeaways]).
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -684,9 +666,12 @@ class PromptMessageRecord {
         'citationDetails': citationDetails
             .map((item) => item.toJson())
             .toList(),
-      if (groundingChips.isNotEmpty)
-        'groundingChips':
-            groundingChips.map((chip) => chip.toJson()).toList(),
+      if (thinking.isNotEmpty) 'thinking': thinking,
+      if (toolSteps.isNotEmpty) 'toolSteps': toolSteps,
+      if (usedRag) 'usedRag': true,
+      if (usedNkp) 'usedNkp': true,
+      if (nkpPrecedents.isNotEmpty)
+        'nkpPrecedents': nkpPrecedents.map((item) => item.toJson()).toList(),
     };
   }
 
@@ -709,8 +694,7 @@ class PromptMessageRecord {
   }
 
   /// Reconstructs a [PromptMessageRecord] from JSON or Firestore data,
-  /// restoring [takeaways] and [groundingChips] or hydrating them from
-  /// [content] and [citations] when absent.
+  /// restoring [takeaways] or parsing them from [content] when absent.
   factory PromptMessageRecord.fromJson(
     Map<String, dynamic> json, {
     String? id,
@@ -727,20 +711,6 @@ class PromptMessageRecord {
         : (normalizedSender == 'ASSISTANT'
             ? StatutoryTakeawayParser.parse(content, citations: citations)
             : const <StatutoryTakeaway>[]);
-    final explicitChips = _parseGroundingChipList(
-      json['groundingChips'] ??
-          json['grounding_chips'] ??
-          json['citation_chips'],
-    );
-    final resolvedChips = explicitChips.isNotEmpty
-        ? explicitChips
-        : (normalizedSender == 'ASSISTANT'
-            ? GroundingCitationExtractor.extract(
-                content: content,
-                citations: citations,
-                takeaways: resolvedTakeaways,
-              )
-            : const <GroundingCitationChip>[]);
     final scriptRaw = (json['detectedScript'] as String? ?? '').trim();
     final detectedScript = DetectedInputScript.values.firstWhere(
       (value) => value.name == scriptRaw,
@@ -757,7 +727,13 @@ class PromptMessageRecord {
       citations: citations,
       takeaways: resolvedTakeaways,
       citationDetails: parseStatuteCitationDetails(json['citationDetails']),
-      groundingChips: resolvedChips,
+      thinking: (json['thinking'] as String?) ?? '',
+      toolSteps: (json['toolSteps'] is List)
+          ? (json['toolSteps'] as List).map((e) => e.toString()).toList()
+          : const <String>[],
+      usedRag: json['usedRag'] == true,
+      usedNkp: json['usedNkp'] == true,
+      nkpPrecedents: parseNkpPrecedents(json['nkpPrecedents']),
       hasCanvasDoc: json['hasCanvasDoc'] as bool? ?? false,
       canvasDocId: json['canvasDocId'] as String? ?? '',
       flagged: json['flagged'] as bool? ?? false,
@@ -780,7 +756,6 @@ class PromptMessageRecord {
         listEquals(other.citations, citations) &&
         listEquals(other.citationDetails, citationDetails) &&
         listEquals(other.takeaways, takeaways) &&
-        listEquals(other.groundingChips, groundingChips) &&
         other.hasCanvasDoc == hasCanvasDoc &&
         other.canvasDocId == canvasDocId &&
         other.flagged == flagged &&
@@ -799,12 +774,72 @@ class PromptMessageRecord {
         Object.hashAll(citations),
     Object.hashAll(citationDetails),
         Object.hashAll(takeaways),
-        Object.hashAll(groundingChips),
         hasCanvasDoc,
         canvasDocId,
         flagged,
         createdAt.toUtc(),
       );
+}
+
+/// Structured NKP / Supreme Court precedent discovered by the server's
+/// background lookup or growing SQLite precedent cache.
+@immutable
+class NkpPrecedentItem {
+  final String id;
+  final String decisionId;
+  final String title;
+  final String snippet;
+  final String url;
+  final String domain;
+  final String source;
+
+  const NkpPrecedentItem({
+    this.id = '',
+    this.decisionId = '',
+    required this.title,
+    this.snippet = '',
+    required this.url,
+    this.domain = 'nkp.gov.np',
+    this.source = 'nkp_web',
+  });
+
+  String get displayLabel => decisionId.trim().isNotEmpty ? decisionId.trim() : title.trim();
+
+  factory NkpPrecedentItem.fromJson(Map<String, dynamic> json) {
+    return NkpPrecedentItem(
+      id: (json['id'] ?? '').toString(),
+      decisionId: (json['decision_id'] ?? json['decisionId'] ?? '').toString(),
+      title: (json['title'] ?? '').toString(),
+      snippet: (json['snippet'] ?? '').toString(),
+      url: (json['url'] ?? '').toString(),
+      domain: (json['domain'] ?? 'nkp.gov.np').toString(),
+      source: (json['source'] ?? 'nkp_web').toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'decision_id': decisionId,
+    'title': title,
+    'snippet': snippet,
+    'url': url,
+    'domain': domain,
+    'source': source,
+  };
+}
+
+List<NkpPrecedentItem> parseNkpPrecedents(dynamic raw) {
+  if (raw is! List) return const <NkpPrecedentItem>[];
+  final out = <NkpPrecedentItem>[];
+  for (final item in raw) {
+    if (item is Map) {
+      final parsed = NkpPrecedentItem.fromJson(Map<String, dynamic>.from(item));
+      if (parsed.url.trim().isNotEmpty && parsed.title.trim().isNotEmpty) {
+        out.add(parsed);
+      }
+    }
+  }
+  return out;
 }
 
 /// Structured assistant response returned by FastAPI `/api/v1/chat` or the
@@ -827,20 +862,29 @@ class PromptRagReply {
   /// Numbered statutory takeaways parsed from backend JSON or [answer].
   final List<StatutoryTakeaway> takeaways;
 
-  /// Extracted or backend-hydrated grounding citation chips (`US-29`).
-  final List<GroundingCitationChip> groundingChips;
-
   /// Backend LLM provider identifier (e.g. `gemini`, `kilo`, `wakil-local-fallback`).
   final String provider;
 
   /// Model identifier used to generate [answer].
   final String model;
 
-  /// Whether hybrid Qdrant + BM25 RAG retrieval ran.
+  /// Whether hybrid Qdrant + BM25 RAG retrieval returned real grounded sources.
   final bool usedRag;
 
   /// Whether live web search supplemented RAG retrieval.
   final bool usedWebSearch;
+
+  /// Whether real NKP / Supreme Court precedents were matched.
+  final bool usedNkp;
+
+  /// Real NKP precedents discovered from server cache or live web lookup.
+  final List<NkpPrecedentItem> nkpPrecedents;
+
+  /// Real Gemini reasoning/thought summary text emitted during generation.
+  final String thinking;
+
+  /// Ordered log of real tool/search steps executed for this turn.
+  final List<String> toolSteps;
 
   /// Whether this reply came from local statutory fallback rather than HTTP.
   final bool isFallback;
@@ -856,41 +900,33 @@ class PromptRagReply {
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail> citationDetails =
         const <StatuteCitationDetail>[],
-    List<GroundingCitationChip>? groundingChips,
     this.provider = 'wakil-local-fallback',
     this.model = 'nepal-statutes-v1',
     this.usedRag = false,
     this.usedWebSearch = false,
+    this.usedNkp = false,
+    List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
+    this.thinking = '',
+    List<String> toolSteps = const <String>[],
     this.isFallback = false,
     this.latencyMs,
   })  : language = _normalizeBlueprintLanguage(language),
         citations = List<String>.unmodifiable(citations),
-       citationDetails = List<StatuteCitationDetail>.unmodifiable(
-         citationDetails,
-       ),
+        citationDetails = List<StatuteCitationDetail>.unmodifiable(
+          citationDetails,
+        ),
+        nkpPrecedents = List<NkpPrecedentItem>.unmodifiable(nkpPrecedents),
+        toolSteps = List<String>.unmodifiable(toolSteps),
         takeaways = List<StatutoryTakeaway>.unmodifiable(
           takeaways ??
-              StatutoryTakeawayParser.parse(
-                answer,
-                citations: citations,
-              ),
-        ),
-        groundingChips = List<GroundingCitationChip>.unmodifiable(
-          groundingChips ??
-              GroundingCitationExtractor.extract(
-                content: answer,
-                citations: citations,
-                takeaways: takeaways ?? const <StatutoryTakeaway>[],
-                language: _normalizeBlueprintLanguage(language),
-              ),
+              StatutoryTakeawayParser.parse(answer, citations: citations),
         );
 
   /// Parses a FastAPI `ChatResponse` JSON payload into a [PromptRagReply],
-  /// reading `decoded['takeaways']`, `decoded['citation_chips']`,
-  /// `decoded['groundingChips']`, and `decoded['chunks']` metadata.
+  /// reading `decoded['takeaways']` with fallback to
+  /// `StatutoryTakeawayParser.parse(answer, citations: citations)`.
   factory PromptRagReply.fromChatResponseJson(Map<String, dynamic> json) {
     final answer = json['answer'] as String? ?? '';
-    final language = _normalizeBlueprintLanguage(json['language'] as String? ?? 'EN');
     final citations = _parseCitations(json['citations']);
     final explicitTakeaways = StatutoryTakeawayParser.fromJsonList(
       json['takeaways'],
@@ -899,27 +935,22 @@ class PromptRagReply {
     final resolvedTakeaways = explicitTakeaways.isNotEmpty
         ? explicitTakeaways
         : StatutoryTakeawayParser.parse(answer, citations: citations);
-
-    final chipCandidates = _parseResponseGroundingChips(json);
-    final resolvedChips = GroundingCitationExtractor.extract(
-      content: answer,
-      citations: citations,
-      takeaways: resolvedTakeaways,
-      explicitChips: chipCandidates.isEmpty ? null : chipCandidates,
-      language: language,
-    );
-
     return PromptRagReply(
       answer: answer,
-      language: language,
+      language: json['language'] as String? ?? 'EN',
       citations: citations,
       takeaways: resolvedTakeaways,
       citationDetails: parseStatuteCitationDetails(json['citations']),
-      groundingChips: resolvedChips,
       provider: json['provider'] as String? ?? 'fastapi-rag',
       model: json['model'] as String? ?? '',
       usedRag: json['used_rag'] as bool? ?? false,
       usedWebSearch: json['used_web_search'] as bool? ?? false,
+      usedNkp: json['used_nkp'] as bool? ?? false,
+      nkpPrecedents: parseNkpPrecedents(json['nkp_precedents']),
+      thinking: (json['thinking'] as String?) ?? '',
+      toolSteps: (json['tool_steps'] is List)
+          ? (json['tool_steps'] as List).map((e) => e.toString()).toList()
+          : const <String>[],
       isFallback: false,
       latencyMs: (json['latency_ms'] as num?)?.toDouble(),
     );
@@ -932,16 +963,18 @@ class PromptRagReply {
     List<String>? citations,
     List<StatutoryTakeaway>? takeaways,
     List<StatuteCitationDetail>? citationDetails,
-    List<GroundingCitationChip>? groundingChips,
     String? provider,
     String? model,
     bool? usedRag,
     bool? usedWebSearch,
+    bool? usedNkp,
+    List<NkpPrecedentItem>? nkpPrecedents,
+    String? thinking,
+    List<String>? toolSteps,
     bool? isFallback,
     double? latencyMs,
   }) {
     final nextAnswer = answer ?? this.answer;
-    final nextLanguage = _normalizeBlueprintLanguage(language ?? this.language);
     final nextCitations = citations ?? this.citations;
     final nextTakeaways =
         takeaways ??
@@ -951,226 +984,24 @@ class PromptRagReply {
                 citations: nextCitations,
               )
             : this.takeaways);
-    final List<GroundingCitationChip> nextChips;
-    if (groundingChips != null) {
-      nextChips = groundingChips;
-    } else if (answer != null || citations != null || takeaways != null) {
-      final extracted = GroundingCitationExtractor.extract(
-        content: nextAnswer,
-        citations: nextCitations,
-        takeaways: nextTakeaways,
-        language: nextLanguage,
-      );
-      nextChips = _enrichWithExistingChips(
-        extracted,
-        this.groundingChips,
-        retainExtrasWhenCitationsUnchanged: citations == null,
-      );
-    } else {
-      nextChips = this.groundingChips;
-    }
     return PromptRagReply(
       answer: nextAnswer,
-      language: nextLanguage,
+      language: language ?? this.language,
       citations: nextCitations,
       takeaways: nextTakeaways,
       citationDetails: citationDetails ?? this.citationDetails,
-      groundingChips: nextChips,
       provider: provider ?? this.provider,
       model: model ?? this.model,
       usedRag: usedRag ?? this.usedRag,
       usedWebSearch: usedWebSearch ?? this.usedWebSearch,
+      usedNkp: usedNkp ?? this.usedNkp,
+      nkpPrecedents: nkpPrecedents ?? this.nkpPrecedents,
+      thinking: thinking ?? this.thinking,
+      toolSteps: toolSteps ?? this.toolSteps,
       isFallback: isFallback ?? this.isFallback,
       latencyMs: latencyMs ?? this.latencyMs,
     );
   }
-}
-
-List<GroundingCitationChip> _parseGroundingChipList(Object? raw) {
-  if (raw is! List || raw.isEmpty) {
-    return const <GroundingCitationChip>[];
-  }
-  final parsed = <GroundingCitationChip>[];
-  for (final item in raw) {
-    if (item is Map<String, dynamic>) {
-      final chip = GroundingCitationChip.fromJson(item);
-      if (chip.label.isNotEmpty || (chip.url != null && chip.url!.isNotEmpty)) {
-        parsed.add(chip);
-      }
-    } else if (item is Map) {
-      final chip = GroundingCitationChip.fromJson(
-        Map<String, dynamic>.from(item),
-      );
-      if (chip.label.isNotEmpty || (chip.url != null && chip.url!.isNotEmpty)) {
-        parsed.add(chip);
-      }
-    }
-  }
-  return parsed;
-}
-
-List<GroundingCitationChip> _parseResponseGroundingChips(
-  Map<String, dynamic> json,
-) {
-  final primary = _parseGroundingChipList(
-    json['citation_chips'] ??
-        json['groundingChips'] ??
-        json['grounding_chips'],
-  );
-  final chunkChips = _parseGroundingChipList(json['chunks']);
-  final citationMaps = <GroundingCitationChip>[];
-  final rawCitations = json['citations'];
-  if (rawCitations is List) {
-    for (final entry in rawCitations) {
-      if (entry is Map<String, dynamic>) {
-        final chip = GroundingCitationChip.fromJson(entry);
-        if (chip.label.isNotEmpty ||
-            (chip.url != null && chip.url!.isNotEmpty)) {
-          citationMaps.add(chip);
-        }
-      } else if (entry is Map) {
-        final chip = GroundingCitationChip.fromJson(
-          Map<String, dynamic>.from(entry),
-        );
-        if (chip.label.isNotEmpty ||
-            (chip.url != null && chip.url!.isNotEmpty)) {
-          citationMaps.add(chip);
-        }
-      }
-    }
-  }
-  final webChips = _parseGroundingChipList(json['web_results']);
-
-  if (primary.isEmpty) {
-    return <GroundingCitationChip>[
-      ...citationMaps,
-      ...chunkChips,
-      ...webChips,
-    ];
-  }
-
-  final chunkByChunkId = <String, GroundingCitationChip>{};
-  for (final c in <GroundingCitationChip>[...chunkChips, ...citationMaps]) {
-    if (c.chunkId != null && c.chunkId!.isNotEmpty) {
-      chunkByChunkId[c.chunkId!] = c;
-    }
-  }
-
-  final enrichedPrimary = primary.map((chip) {
-    final matchingChunk =
-        (chip.chunkId != null && chunkByChunkId.containsKey(chip.chunkId))
-            ? chunkByChunkId[chip.chunkId!]
-            : null;
-    if (matchingChunk == null) {
-      return chip;
-    }
-    final mergedSources = <String>[
-      ...chip.retrievalSources,
-      for (final s in matchingChunk.retrievalSources)
-        if (!chip.retrievalSources.contains(s)) s,
-    ];
-    return chip.copyWith(
-      actName: (chip.actName != null && chip.actName!.isNotEmpty)
-          ? chip.actName
-          : matchingChunk.actName,
-      sectionNum: (chip.sectionNum != null && chip.sectionNum!.isNotEmpty)
-          ? chip.sectionNum
-          : matchingChunk.sectionNum,
-      decisionNumber:
-          (chip.decisionNumber != null && chip.decisionNumber!.isNotEmpty)
-              ? chip.decisionNumber
-              : matchingChunk.decisionNumber,
-      docId: (chip.docId != null && chip.docId!.isNotEmpty)
-          ? chip.docId
-          : matchingChunk.docId,
-      snippet: (chip.snippet != null && chip.snippet!.isNotEmpty)
-          ? chip.snippet
-          : matchingChunk.snippet,
-      retrievalSources: mergedSources,
-      score: chip.score ?? matchingChunk.score,
-      url: (chip.url != null && chip.url!.isNotEmpty)
-          ? chip.url
-          : matchingChunk.url,
-    );
-  }).toList();
-
-  return <GroundingCitationChip>[
-    ...enrichedPrimary,
-    ...chunkChips,
-    ...citationMaps,
-    ...webChips,
-  ];
-}
-
-List<GroundingCitationChip> _enrichWithExistingChips(
-  List<GroundingCitationChip> extracted,
-  List<GroundingCitationChip> existing, {
-  required bool retainExtrasWhenCitationsUnchanged,
-}) {
-  if (existing.isEmpty) {
-    return extracted;
-  }
-  final byKey = <String, GroundingCitationChip>{};
-  final byUrl = <String, GroundingCitationChip>{};
-  for (final chip in existing) {
-    final key = GroundingCitationExtractor.normalizeKey(chip.label);
-    if (key.isNotEmpty) {
-      byKey[key] = chip;
-    }
-    if (chip.url != null && chip.url!.isNotEmpty) {
-      byUrl[chip.url!.trim().toLowerCase()] = chip;
-    }
-  }
-
-  final merged = <GroundingCitationChip>[];
-  final seenKeys = <String>{};
-  for (final chip in extracted) {
-    final key = GroundingCitationExtractor.normalizeKey(chip.label);
-    final urlKey = chip.url?.trim().toLowerCase();
-    final match = byKey[key] ?? (urlKey != null ? byUrl[urlKey] : null);
-    if (match != null) {
-      final mergedSources = <String>[
-        ...match.retrievalSources,
-        for (final s in chip.retrievalSources)
-          if (!match.retrievalSources.contains(s)) s,
-      ];
-      merged.add(
-        match.copyWith(
-          label: chip.label.isNotEmpty ? chip.label : match.label,
-          actName: (match.actName != null && match.actName!.isNotEmpty)
-              ? match.actName
-              : chip.actName,
-          sectionNum:
-              (match.sectionNum != null && match.sectionNum!.isNotEmpty)
-                  ? match.sectionNum
-                  : chip.sectionNum,
-          decisionNumber: (match.decisionNumber != null &&
-                  match.decisionNumber!.isNotEmpty)
-              ? match.decisionNumber
-              : chip.decisionNumber,
-          retrievalSources: mergedSources,
-        ),
-      );
-    } else {
-      merged.add(chip);
-    }
-    if (key.isNotEmpty) {
-      seenKeys.add(key);
-    }
-  }
-
-  if (retainExtrasWhenCitationsUnchanged) {
-    for (final chip in existing) {
-      final key = GroundingCitationExtractor.normalizeKey(chip.label);
-      if (key.isNotEmpty &&
-          !seenKeys.contains(key) &&
-          merged.length < GroundingCitationExtractor.defaultMaxChips) {
-        merged.add(chip);
-        seenKeys.add(key);
-      }
-    }
-  }
-  return merged;
 }
 
 /// Numbered statutory takeaway item (`01`, `02`, `03`) rendered inside a
@@ -1323,55 +1154,12 @@ class LegalAssessmentSections {
 
     final cleanedAnalysis = analysisLines.join('\n').trim();
     final explicitNepaliSummary = nepaliSummaryLines.join('\n').trim();
-    final resolvedNepaliSummary = explicitNepaliSummary.isNotEmpty
-        ? explicitNepaliSummary
-        : _buildDefaultNepaliSummary(trimmed, citations: citations);
 
     return LegalAssessmentSections(
       englishAnalysis: cleanedAnalysis.isNotEmpty ? cleanedAnalysis : trimmed,
-      nepaliSummary: resolvedNepaliSummary,
+      nepaliSummary: explicitNepaliSummary,
       takeaways: List<LegalTakeaway>.unmodifiable(takeaways),
       note: noteLine,
     );
-  }
-
-  static String _buildDefaultNepaliSummary(
-    String content, {
-    List<String> citations = const <String>[],
-  }) {
-    final lower = content.toLowerCase();
-    if (lower.contains('tenancy') ||
-        lower.contains('landlord') ||
-        lower.contains('rent') ||
-        lower.contains('gharbeti') ||
-        lower.contains('386') ||
-        lower.contains('391') ||
-        lower.contains('394') ||
-        content.contains('घरबहाल')) {
-      return 'मुलुकी देवानी संहिता, २०७४ (दफा ३८६–३९४) अनुसार घरबहाल खाली गराउन कम्तीमा ३५ दिनको पूर्व लिखित सूचना दिनुपर्छ र सम्झौता अनुसार धरौटी फिर्ता गर्नुपर्छ।';
-    }
-    if (lower.contains('inheritance') ||
-        lower.contains('partition') ||
-        lower.contains('ansha') ||
-        lower.contains('205') ||
-        content.contains('अंश')) {
-      return 'मुलुकी देवानी संहिता, २०७४ (दफा २०५–२३९) अनुसार पैतृक सम्पत्तिमा छोरा, छोरी तथा पति/पत्नी सबै अंशियारको समान हक लाग्दछ।';
-    }
-    if (lower.contains('company') ||
-        lower.contains('registration') ||
-        lower.contains('ocr') ||
-        content.contains('कम्पनी')) {
-      return 'कम्पनी ऐन, २०६३ अनुसार प्राइभेट कम्पनी दर्ताका लागि कम्पनी रजिस्ट्रारको कार्यालय (OCR) मा प्रबन्धपत्र र नियमावली सहित निवेदन पेश गर्नुपर्छ।';
-    }
-    if (lower.contains('constitution') ||
-        lower.contains('privacy') ||
-        lower.contains('fundamental') ||
-        content.contains('संविधान')) {
-      return 'नेपालको संविधान, २०७२ ले मौलिक हक (समानता, न्याय र गोपनीयता) को संरक्षण तथा हनन भएमा संवैधानिक उपचारको हक सुनिश्चित गरेको छ।';
-    }
-    if (citations.isNotEmpty) {
-      return 'उल्लेखित नेपाली कानुनी सन्दर्भ (${citations.take(2).join(', ')}) अनुसार सम्बन्धित दफा र कार्यविधि पालना गर्नु आवश्यक हुन्छ।';
-    }
-    return 'नेपालको प्रचलित संविधान तथा संहिताहरूका आधारमा प्रस्तुत गरिएको संक्षिप्त कानुनी विश्लेषण।';
   }
 }

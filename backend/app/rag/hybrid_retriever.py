@@ -12,6 +12,11 @@ from app.config import Settings, get_settings
 from app.rag.bm25_store import BM25Store
 from app.rag.embeddings import EmbeddingProvider, create_embedding_provider
 from app.rag.qdrant_store import QdrantVectorStore
+from app.rag.query_enhancer import (
+    build_search_variants,
+    detect_query_concepts,
+    rerank_score,
+)
 from app.rag.tokenizer import (
     expand_query_tokens,
     extract_section_numbers,
@@ -120,8 +125,15 @@ class HybridRetriever:
 
         normalized = [_to_chunk_dict(c) for c in chunks]
         texts = [c["text"] for c in normalized]
+        titles = [
+            " - ".join(
+                p for p in (str(c.get("act_name") or "").strip(), str(c.get("section_title") or "").strip()) if p
+            )[:180]
+            or "none"
+            for c in normalized
+        ]
 
-        vectors = await self.embedding_provider.embed_documents(texts)
+        vectors = await self.embedding_provider.embed_documents(texts, titles=titles)
         if vectors and len(vectors[0]) != self.qdrant_store.dimension:
             self.qdrant_store.ensure_collection(dimension=len(vectors[0]))
 
@@ -158,27 +170,9 @@ class HybridRetriever:
             else SearchFilter.model_validate(filters)
         )
         expanded_tokens = expand_query_tokens(query)
-        candidate_limit = max(limit * 3, 20)
-
-        dense_hits: list[dict[str, Any]] = []
-        if use_dense and self.qdrant_store.count_points() > 0:
-            try:
-                query_vec = await self.embedding_provider.embed_query(query)
-                dense_hits = self.qdrant_store.search_dense(
-                    query_vec=query_vec,
-                    limit=candidate_limit,
-                    filters=sf,
-                )
-            except Exception as exc:
-                logger.warning("Dense retrieval failed; continuing with BM25: %s", exc)
-
-        bm25_hits: list[dict[str, Any]] = []
-        if use_bm25 and self.bm25_store.count_docs() > 0:
-            bm25_hits = self.bm25_store.search_bm25(
-                query=query,
-                limit=candidate_limit,
-                filters=sf,
-            )
+        expansion_terms, act_hints = detect_query_concepts(query)
+        query_variants = build_search_variants(query, max_variants=2)
+        candidate_limit = max(limit * 5, 30)
 
         query_sections = set(extract_section_numbers(query))
         if sf and sf.section_num:
@@ -186,47 +180,80 @@ class HybridRetriever:
 
         fused: dict[str, dict[str, Any]] = {}
 
-        for rank, hit in enumerate(dense_hits, start=1):
-            cid = str(hit["chunk_id"])
-            entry = fused.setdefault(
-                cid,
-                {
-                    "payload": hit,
-                    "rrf": 0.0,
-                    "dense_score": None,
-                    "bm25_score": None,
-                    "sources": [],
-                },
-            )
-            entry["rrf"] += self.dense_weight / (self.rrf_k + rank)
-            entry["dense_score"] = hit.get("dense_score")
-            if "dense" not in entry["sources"]:
-                entry["sources"].append("dense")
+        for v_idx, variant_q in enumerate(query_variants):
+            # Give the original user phrasing full weight and the bilingual expanded variant slightly less.
+            v_weight = 1.0 if v_idx == 0 else 0.72
+            if use_dense and self.qdrant_store.count_points() > 0:
+                try:
+                    query_vec = await self.embedding_provider.embed_query(variant_q)
+                    dense_hits = self.qdrant_store.search_dense(
+                        query_vec=query_vec,
+                        limit=candidate_limit,
+                        filters=sf,
+                    )
+                    for rank, hit in enumerate(dense_hits, start=1):
+                        cid = str(hit["chunk_id"])
+                        entry = fused.setdefault(
+                            cid,
+                            {
+                                "payload": hit,
+                                "rrf": 0.0,
+                                "dense_score": None,
+                                "bm25_score": None,
+                                "sources": [],
+                            },
+                        )
+                        entry["rrf"] += (self.dense_weight * v_weight) / (self.rrf_k + rank)
+                        prev_d = entry["dense_score"]
+                        cur_d = hit.get("dense_score")
+                        if cur_d is not None and (prev_d is None or float(cur_d) > float(prev_d)):
+                            entry["dense_score"] = cur_d
+                        if "dense" not in entry["sources"]:
+                            entry["sources"].append("dense")
+                except Exception as exc:
+                    logger.warning("Dense retrieval failed; continuing with BM25: %s", exc)
 
-        for rank, hit in enumerate(bm25_hits, start=1):
-            cid = str(hit["chunk_id"])
-            entry = fused.setdefault(
-                cid,
-                {
-                    "payload": hit,
-                    "rrf": 0.0,
-                    "dense_score": None,
-                    "bm25_score": None,
-                    "sources": [],
-                },
-            )
-            entry["rrf"] += self.bm25_weight / (self.rrf_k + rank)
-            entry["bm25_score"] = hit.get("bm25_score")
-            if "bm25" not in entry["sources"]:
-                entry["sources"].append("bm25")
+            if use_bm25 and self.bm25_store.count_docs() > 0:
+                bm25_hits = self.bm25_store.search_bm25(
+                    query=variant_q,
+                    limit=candidate_limit,
+                    filters=sf,
+                )
+                for rank, hit in enumerate(bm25_hits, start=1):
+                    cid = str(hit["chunk_id"])
+                    entry = fused.setdefault(
+                        cid,
+                        {
+                            "payload": hit,
+                            "rrf": 0.0,
+                            "dense_score": None,
+                            "bm25_score": None,
+                            "sources": [],
+                        },
+                    )
+                    entry["rrf"] += (self.bm25_weight * v_weight) / (self.rrf_k + rank)
+                    prev_b = entry["bm25_score"]
+                    cur_b = hit.get("bm25_score")
+                    if cur_b is not None and (prev_b is None or float(cur_b) > float(prev_b)):
+                        entry["bm25_score"] = cur_b
+                    if "bm25" not in entry["sources"]:
+                        entry["sources"].append("bm25")
 
-        # Apply explicit section-number boost uniformly across all candidate hits
+        # Deterministic cross-feature reranking (exact section, act hint, year, bilingual coverage, length).
         for entry in fused.values():
             sec = normalize_nepali_digits(str(entry["payload"].get("section_num") or "")).strip()
-            if sec and sec in query_sections:
-                entry["rrf"] += self.section_boost
-                if "section_exact" not in entry["sources"]:
-                    entry["sources"].append("section_exact")
+            if sec and sec in query_sections and "section_exact" not in entry["sources"]:
+                entry["sources"].append("section_exact")
+            entry["rrf"] = rerank_score(
+                query,
+                entry["payload"],
+                base_rrf=entry["rrf"],
+                query_sections=query_sections,
+                act_hints=act_hints,
+                expanded_terms=expansion_terms,
+            )
+            if "reranked" not in entry["sources"]:
+                entry["sources"].append("reranked")
 
         ranked = sorted(
             fused.values(),
@@ -238,28 +265,39 @@ class HybridRetriever:
             reverse=True,
         )
 
-        # Deduplicate near-identical text within the same doc/section if chunk_ids somehow differed
+        # Deduplicate near-identical text and diversify across distinct (doc_id, section_num)
+        # on the first pass so multi-chunk sections don't crowd out other relevant sections.
         results: list[RetrievedChunk] = []
+        overflow: list[RetrievedChunk] = []
         seen_text_keys: set[tuple[str, str]] = set()
+        seen_doc_sections: set[tuple[str, str]] = set()
         for entry in ranked:
             if min_score is not None and entry["rrf"] < min_score:
                 continue
             payload = entry["payload"]
-            dedupe_key = (str(payload.get("doc_id") or ""), str(payload.get("text") or "").strip())
+            doc_id = str(payload.get("doc_id") or "")
+            dedupe_key = (doc_id, str(payload.get("text") or "").strip())
             if dedupe_key in seen_text_keys:
                 continue
             seen_text_keys.add(dedupe_key)
-            results.append(
-                _to_retrieved_chunk(
-                    payload,
-                    score=entry["rrf"],
-                    dense_score=entry["dense_score"],
-                    bm25_score=entry["bm25_score"],
-                    retrieval_sources=entry["sources"],
-                )
+            chunk = _to_retrieved_chunk(
+                payload,
+                score=entry["rrf"],
+                dense_score=entry["dense_score"],
+                bm25_score=entry["bm25_score"],
+                retrieval_sources=entry["sources"],
             )
+            sec_key = (doc_id, normalize_nepali_digits(str(payload.get("section_num") or "")).strip())
+            if sec_key[1] and sec_key in seen_doc_sections:
+                overflow.append(chunk)
+                continue
+            if sec_key[1]:
+                seen_doc_sections.add(sec_key)
+            results.append(chunk)
             if len(results) >= limit:
                 break
+        if len(results) < limit and overflow:
+            results.extend(overflow[: limit - len(results)])
 
         latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
         return RAGSearchResponse(

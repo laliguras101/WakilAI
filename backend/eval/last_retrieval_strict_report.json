@@ -1,0 +1,100 @@
+{
+  "total_rag_items": 95,
+  "act_hits": 95,
+  "strict_section_hits": 94,
+  "overall_act_recall": 1.0,
+  "overall_strict_section_recall": 0.9895,
+  "by_category": {
+    "civil_tenancy": {
+      "total": 12,
+      "act_recall": 1.0,
+      "strict_sec_recall": 1.0,
+      "avg_ms": 1110.8
+    },
+    "companies_tax": {
+      "total": 10,
+      "act_recall": 1.0,
+      "strict_sec_recall": 0.9,
+      "avg_ms": 1211.2
+    },
+    "constitution": {
+      "total": 12,
+      "act_recall": 1.0,
+      "strict_sec_recall": 1.0,
+      "avg_ms": 1000.7
+    },
+    "consumer_traffic": {
+      "total": 10,
+      "act_recall": 1.0,
+      "strict_sec_recall": 1.0,
+      "avg_ms": 1234.2
+    },
+    "criminal_penal": {
+      "total": 12,
+      "act_recall": 1.0,
+      "strict_sec_recall": 1.0,
+      "avg_ms": 847.2
+    },
+    "cyber_eta": {
+      "total": 10,
+      "act_recall": 1.0,
+      "strict_sec_recall": 1.0,
+      "avg_ms": 1304.2
+    },
+    "family_property": {
+      "total": 10,
+      "act_recall": 1.0,
+      "strict_sec_recall": 1.0,
+      "avg_ms": 1090.7
+    },
+    "labour": {
+      "total": 10,
+      "act_recall": 1.0,
+      "strict_sec_recall": 1.0,
+      "avg_ms": 1149.7
+    },
+    "multilingual_edge": {
+      "total": 9,
+      "act_recall": 1.0,
+      "strict_sec_recall": 1.0,
+      "avg_ms": 1441.3
+    }
+  },
+  "failures": [
+    {
+      "id": "corp-01",
+      "cat": "companies_tax",
+      "act_hit": true,
+      "strict_sec_hit": false,
+      "exp_secs": [
+        "9"
+      ],
+      "got_secs": [
+        [
+          "कम्पनी ऐन २०६३",
+          "152"
+        ],
+        [
+          "कम्पनी ऐन २०६३",
+          "13"
+        ],
+        [
+          "कम्पनी ऐन २०६३",
+          "14"
+        ],
+        [
+          "कम्पनी ऐन २०६३",
+          "30"
+        ],
+        [
+          "कम्पनी ऐन २०६३",
+          "146"
+        ],
+        [
+          "नेपालको संविधान अनुकूल बनाउन केही नेपाल ऐनलाई संशोधन गर्ने ऐन २०७५",
+          "81"
+        ]
+      ]
+    }
+  ]
+}

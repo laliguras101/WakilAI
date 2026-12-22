@@ -1,0 +1,158 @@
+{
+  "total": 9,
+  "passed": 8,
+  "total_unverified_claims": 0,
+  "corp_01_top6": [
+    [
+      "कम्पनी ऐन २०६३",
+      "14",
+      0.0707
+    ],
+    [
+      "कम्पनी ऐन २०६३",
+      "13",
+      0.0706
+    ],
+    [
+      "कम्पनी ऐन २०६३",
+      "13",
+      0.0688
+    ],
+    [
+      "कम्पनी ऐन २०६३",
+      "146",
+      0.0638
+    ],
+    [
+      "नेपालको संविधान अनुकूल बनाउन केही नेपाल ऐनलाई संशोधन गर्ने ऐन २०७५",
+      "81",
+      0.0623
+    ],
+    [
+      "कम्पनी ऐन २०६३",
+      "152",
+      0.0621
+    ]
+  ],
+  "details": [
+    {
+      "id": "corp-01",
+      "ok": false,
+      "model": "gemini-2.5-flash",
+      "used_rag": false,
+      "used_web": true,
+      "used_nkp": false,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [
+        "missed_rag"
+      ],
+      "ms": 32004.6,
+      "ans_preview": "Under the Companies Act, 2063, the maximum number of shareholders allowed in a private company is **fifty** [Web: 1 THE COMPANIES ACT, 2063 (2006) Date of Authentication: 2063.7.17"
+    },
+    {
+      "id": "corp-03",
+      "ok": true,
+      "model": "gemini-2.5-flash",
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 34796.9,
+      "ans_preview": "Under the Companies Act, 2063 of Nepal, the deadlines and provisions for holding an Annual General Meeting (AGM) are structured as follows:  01. **First AGM Deadline**: Every publi"
+    },
+    {
+      "id": "lab-02",
+      "ok": true,
+      "model": "gemini-2.5-flash",
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": false,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 26975.0,
+      "ans_preview": "Under the Nepal Labour Act, 2074, the overtime pay rate and conditions are structured as follows:  01. **Overtime Remuneration Rate**: When an employer requires a worker to work ov"
+    },
+    {
+      "id": "lab-04",
+      "ok": true,
+      "model": "gemini-2.5-flash",
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 22800.6,
+      "ans_preview": "Under the Labour Act, 2074, the notice period required for terminating an employment relationship (other than for disciplinary action/misconduct) depends on the duration of employm"
+    },
+    {
+      "id": "cons-05",
+      "ok": true,
+      "model": "gemini-2.5-flash",
+      "used_rag": true,
+      "used_web": true,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 72023.0,
+      "ans_preview": "Under the Motor Vehicles and Transport Management Act, driving under the influence of alcohol (MAPASE) is strictly prohibited as a traffic violation [सवारी तथा यातायात व्यवस्था ऐन "
+    },
+    {
+      "id": "civil-02",
+      "ok": true,
+      "model": "gemini-2.5-flash",
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 30438.7,
+      "ans_preview": "Under Nepalese law, the required notice period for terminating a house rent lease depends on the reason for termination and whether the termination is initiated by the landlord or "
+    },
+    {
+      "id": "crim-01",
+      "ok": true,
+      "model": "gemini-2.5-flash",
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 38370.5,
+      "ans_preview": "Under the Muluki Criminal Code 2074, defamation (*gali beijjati*) is broadly divided into verbal slander (*gali*) and written/published libel (*beijjati*). The legal penalties depe"
+    },
+    {
+      "id": "cyber-01",
+      "ok": true,
+      "model": "gemini-2.5-flash",
+      "used_rag": true,
+      "used_web": false,
+      "used_nkp": true,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 14642.0,
+      "ans_preview": "Under Section 47 of the Electronic Transactions Act, 2063, the penalty for publishing or displaying prohibited materials online or in electronic media is as follows:  01. **Punishm"
+    },
+    {
+      "id": "live-02",
+      "ok": true,
+      "model": "gemini-2.5-flash",
+      "used_rag": false,
+      "used_web": true,
+      "used_nkp": false,
+      "grounding_score": 1.0,
+      "unverified_claims": [],
+      "reasons": [],
+      "ms": 12463.2,
+      "ans_preview": "Yes, Balendra \"Balen\" Shah is currently serving as the Prime Minister of Nepal, having assumed office on March 27, 2026 [Web: Prime Minister of Nepal - Wikipedia](https://en.wikipe"
+    }
+  ]
+}

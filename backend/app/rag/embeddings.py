@@ -189,10 +189,55 @@ class EmbeddingProvider:
                 )
         return self._fastembed_instance
 
-    def _embed_gemini_batch_sync(self, texts: list[str], task_type: str) -> list[list[float]]:
+    def _is_gemini_embedding_2(self) -> bool:
+        return "embedding-2" in (self.model_name or "").lower()
+
+    def _embed_gemini_batch_sync(
+        self,
+        texts: list[str],
+        task_type: str,
+        titles: Sequence[str | None] | None = None,
+    ) -> list[list[float]]:
         from google.genai import types
 
         client = self._get_gemini_client()
+        if self._is_gemini_embedding_2():
+            # Gemini Embedding 2 does not accept `task_type` and aggregates a bare
+            # list of strings into 1 vector; wrap each item in `types.Content` and
+            # apply the official asymmetric task prompt prefix.
+            if task_type == "RETRIEVAL_QUERY":
+                contents = [
+                    types.Content(
+                        parts=[
+                            types.Part.from_text(text=f"task: search result | query: {t}")
+                        ]
+                    )
+                    for t in texts
+                ]
+            else:
+                contents = []
+                for idx, t in enumerate(texts):
+                    raw_title = (
+                        titles[idx]
+                        if titles is not None and idx < len(titles) and titles[idx]
+                        else "none"
+                    )
+                    contents.append(
+                        types.Content(
+                            parts=[
+                                types.Part.from_text(text=f"title: {raw_title} | text: {t}")
+                            ]
+                        )
+                    )
+            response = client.models.embed_content(
+                model=self.model_name,
+                contents=contents,
+                config=types.EmbedContentConfig(
+                    output_dimensionality=self.dimension,
+                ),
+            )
+            return [_l2_normalize(item.values) for item in response.embeddings]
+
         response = client.models.embed_content(
             model=self.model_name,
             contents=texts,
@@ -220,11 +265,17 @@ class EmbeddingProvider:
         return min(60.0 + attempt * 5.0, 75.0)
 
     async def _embed_gemini_with_retry(
-        self, texts: list[str], task_type: str, max_attempts: int = 4
+        self,
+        texts: list[str],
+        task_type: str,
+        max_attempts: int = 4,
+        titles: Sequence[str | None] | None = None,
     ) -> list[list[float]]:
         for attempt in range(max_attempts):
             try:
-                return await asyncio.to_thread(self._embed_gemini_batch_sync, texts, task_type)
+                return await asyncio.to_thread(
+                    self._embed_gemini_batch_sync, texts, task_type, titles
+                )
             except Exception as exc:
                 if attempt >= max_attempts - 1:
                     raise
@@ -340,7 +391,12 @@ class EmbeddingProvider:
                 self._dimension_confirmed = True
         return self.dimension
 
-    async def embed_documents(self, texts: Sequence[str], batch_size: int = 64) -> list[list[float]]:
+    async def embed_documents(
+        self,
+        texts: Sequence[str],
+        batch_size: int = 64,
+        titles: Sequence[str | None] | None = None,
+    ) -> list[list[float]]:
         """Embed a sequence of document texts into L2-normalized dense vectors."""
         if not texts:
             return []
@@ -357,8 +413,13 @@ class EmbeddingProvider:
 
         for start in range(0, len(sanitized), effective_batch_size):
             batch = sanitized[start : start + effective_batch_size]
+            batch_titles = (
+                titles[start : start + effective_batch_size] if titles is not None else None
+            )
             if self.provider_name == "gemini":
-                vecs = await self._embed_gemini_with_retry(batch, "RETRIEVAL_DOCUMENT")
+                vecs = await self._embed_gemini_with_retry(
+                    batch, "RETRIEVAL_DOCUMENT", titles=batch_titles
+                )
             elif self.provider_name == "fastembed":
                 vecs = await asyncio.to_thread(
                     self._embed_fastembed_sync, batch, False, effective_batch_size

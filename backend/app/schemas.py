@@ -339,6 +339,14 @@ class ChatMessageItem(BaseModel):
     content: str = Field(..., description="Message text content.")
 
 
+class ChatAttachmentItem(BaseModel):
+    """Inline file/image/PDF attachment sent with a chat query."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    mime_type: str = Field(default="application/octet-stream", max_length=120)
+    data: str = Field(..., min_length=1, description="Base64-encoded file bytes.")
+
+
 class ChatRequest(BaseModel):
     """Native WakilAI legal chat request supporting hybrid RAG, web search, and any LLM."""
 
@@ -372,6 +380,22 @@ class ChatRequest(BaseModel):
         description="Client prompt input modality: `text`, `mic_dictation`, or `live_voice`.",
     )
     stream: bool = Field(default=False, description="Whether streaming SSE is requested.")
+    user_id: Optional[str] = Field(
+        default=None,
+        description="Optional caller user identifier for per-user Hermes memory isolation (overridden by verified Firebase sub when auth is required).",
+    )
+    chat_id: Optional[str] = Field(
+        default=None,
+        description="Optional chat session ID for FTS5 episodic recall indexing.",
+    )
+    temporary_chat: bool = Field(
+        default=False,
+        description="When true, skips reading/writing memory and past-chat indexing.",
+    )
+    attachments: list[ChatAttachmentItem] = Field(
+        default_factory=list,
+        description="Optional images, PDFs, or text documents attached to this turn.",
+    )
 
 
 _DEVANAGARI_DIGITS_MAP = str.maketrans("०१२३४५६७८९", "0123456789")
@@ -442,108 +466,16 @@ class StatutoryTakeaway(BaseModel):
         return self
 
 
-class CitationChipMeta(BaseModel):
-    """Structured inline citation badge metadata extracted for tappable grounding chips (`US-29`)."""
+class NkpPrecedentRecord(BaseModel):
+    """Real NKP / Supreme Court precedent discovered from server web search or cache."""
 
-    chip_id: str = Field(..., min_length=1, description="Deterministic identifier for the citation chip.")
-    label: str = Field(..., min_length=1, description="Canonical citation label.")
-    display_badge: str = Field(
-        default="",
-        description="Compact display badge text rendered inside UI citation pills.",
-    )
-    source_type: Literal["statute", "nkp_precedent", "regulation", "web"] = Field(
-        ...,
-        description="Legal source classification (`statute`, `nkp_precedent`, `regulation`, `web`).",
-    )
-    act_name: str = Field(default="", description="Normalized act, precedent, regulation, or web source title.")
-    section_num: Optional[str] = Field(
-        default=None,
-        description="Normalized ASCII section, article, or rule number if applicable.",
-    )
-    decision_number: Optional[str] = Field(
-        default=None,
-        description="Supreme Court NKP decision number (e.g., `10245`) if applicable.",
-    )
-    chunk_id: Optional[str] = Field(default=None, description="Linked retrieved chunk UUID if grounded in RAG.")
-    doc_id: Optional[str] = Field(default=None, description="Linked parent corpus document ID if grounded in RAG.")
-    snippet: Optional[str] = Field(
-        default=None,
-        description="Bounded verbatim excerpt from the matched statutory chunk or web result.",
-    )
-    retrieval_sources: list[str] = Field(
-        default_factory=list,
-        description="Retrieval signals or web providers that surfaced this source (e.g., `dense`, `bm25`, `tavily`).",
-    )
-    score: Optional[float] = Field(default=None, description="Relevance score from retrieval or web search.")
-    url: Optional[str] = Field(default=None, description="Authoritative source URL if available.")
-    language: str = Field(default="EN", description="Source or response language (`EN`, `NP`, `NE`, `BILINGUAL`).")
-
-    @field_validator("chip_id", "label", mode="before")
-    @classmethod
-    def _strip_required_chip_text(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            return value.strip()
-        return value
-
-    @field_validator("display_badge", "act_name", mode="before")
-    @classmethod
-    def _strip_string_default(cls, value: Any) -> str:
-        if value is None:
-            return ""
-        if isinstance(value, str):
-            return value.strip()
-        return str(value).strip()
-
-    @field_validator("language", mode="before")
-    @classmethod
-    def _normalize_chip_language(cls, value: Any) -> str:
-        if value is None:
-            return "EN"
-        if isinstance(value, str):
-            return value.strip() or "EN"
-        return str(value).strip() or "EN"
-
-    @field_validator("chunk_id", "doc_id", "snippet", "url", mode="before")
-    @classmethod
-    def _normalize_optional_chip_text(cls, value: Any) -> Any:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            stripped = value.strip()
-            return stripped or None
-        return value
-
-    @field_validator("section_num", "decision_number", mode="before")
-    @classmethod
-    def _normalize_ascii_identifier(cls, value: Any) -> Any:
-        if value is None:
-            return None
-        if isinstance(value, int) and not isinstance(value, bool):
-            return str(value)
-        if isinstance(value, str):
-            stripped = value.strip().translate(_DEVANAGARI_DIGITS_MAP)
-            return stripped or None
-        return value
-
-    @field_validator("retrieval_sources", mode="before")
-    @classmethod
-    def _normalize_retrieval_sources(cls, value: Any) -> list[str]:
-        if value is None:
-            return []
-        if isinstance(value, (list, tuple, set)):
-            seen: list[str] = []
-            for item in value:
-                cleaned = str(item).strip()
-                if cleaned and cleaned not in seen:
-                    seen.append(cleaned)
-            return seen
-        return value
-
-    @model_validator(mode="after")
-    def _sync_display_badge(self) -> CitationChipMeta:
-        if not self.display_badge:
-            self.display_badge = self.label
-        return self
+    id: str = Field(default="", description="Stable cache record ID.")
+    decision_id: str = Field(default="", description="Extracted NKP decision number if present.")
+    title: str = Field(..., description="Decision or page title.")
+    snippet: str = Field(default="", description="Short relevant excerpt from the ruling.")
+    url: str = Field(..., description="Source URL on nkp.gov.np or supremecourt.gov.np.")
+    domain: str = Field(default="nkp.gov.np", description="Source hostname.")
+    source: str = Field(default="nkp_web", description="`nkp_web` or `nkp_cache`.")
 
 
 class ChatResponse(BaseModel):
@@ -553,8 +485,9 @@ class ChatResponse(BaseModel):
     language: str = Field(default="EN", description="Resolved output language (`EN` or `NP`).")
     provider: str = Field(default="", description="Resolved LLM provider used.")
     model: str = Field(default="", description="Resolved LLM model ID used.")
-    used_rag: bool = Field(default=False, description="Whether hybrid RAG retrieval was executed.")
+    used_rag: bool = Field(default=False, description="Whether hybrid RAG retrieval returned real sources.")
     used_web_search: bool = Field(default=False, description="Whether live web search was executed.")
+    used_nkp: bool = Field(default=False, description="Whether real NKP / Supreme Court precedents were matched.")
     citations: list[RetrievedChunk] = Field(
         default_factory=list,
         description="Retrieved statutory chunks provided as grounding context.",
@@ -563,17 +496,33 @@ class ChatResponse(BaseModel):
         default_factory=list,
         description="Live web search results provided as supplementary context.",
     )
+    nkp_precedents: list[NkpPrecedentRecord] = Field(
+        default_factory=list,
+        description="Real NKP / Supreme Court precedents discovered from cache or live web lookup.",
+    )
     takeaways: list[StatutoryTakeaway] = Field(
         default_factory=list,
         description="Numbered statutory takeaways extracted from the grounded answer.",
     )
-    citation_chips: list[CitationChipMeta] = Field(
+    thinking: str = Field(
+        default="",
+        description="Real Gemini reasoning/thought summary text emitted during generation.",
+    )
+    tool_steps: list[str] = Field(
         default_factory=list,
-        description="Tappable inline citation badge metadata extracted from the answer and retrieved sources (`US-29`).",
+        description="Ordered log of real retrieval/search steps executed for this turn.",
+    )
+    grounding_report: Optional[dict[str, Any]] = Field(
+        default=None,
+        description="Lightweight deterministic claim verification summary (sections, deadlines, amounts).",
     )
     usage: dict[str, Any] = Field(
         default_factory=dict,
         description="Token usage stats if reported by the upstream provider.",
+    )
+    memory_events: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Audit events for memories saved/updated/removed during this turn (supports Undo pill).",
     )
     latency_ms: Optional[float] = Field(default=None, description="End-to-end request duration in milliseconds.")
 
@@ -738,118 +687,4 @@ class DictationNormalizeResponse(BaseModel):
     expanded_tokens: list[str] = Field(
         default_factory=list,
         description="Bilingual Nepglish/Devanagari legal search tokens.",
-    )
-
-
-class StatuteCopyRequest(BaseModel):
-    """Request payload for verbatim statutory copy formatting and lookup (`US-33`)."""
-
-    citation_label: str = Field(
-        default="",
-        description="Canonical legal citation label, e.g. `Muluki Civil Code 2074, Sec. 391`.",
-    )
-    act_name: str = Field(
-        default="",
-        description="Normalized statute or act name.",
-    )
-    section_num: Optional[str] = Field(
-        default=None,
-        description="Normalized ASCII section/article/dafa number (e.g. `391`).",
-    )
-    language: Literal["EN", "NP"] = Field(
-        default="EN",
-        description="Requested copy language tab (`EN` or `NP`).",
-    )
-    text_np: Optional[str] = Field(
-        default=None,
-        description="Authentic Nepali Devanagari statutory text, if supplied by caller.",
-    )
-    text_en: Optional[str] = Field(
-        default=None,
-        description="Authorized English statutory translation, if supplied by caller.",
-    )
-    text: Optional[str] = Field(
-        default=None,
-        description="Single-language raw chunk text fallback.",
-    )
-    include_attribution: bool = Field(
-        default=True,
-        description="Whether to append canonical `\\n— <citation_label>` attribution.",
-    )
-
-    @field_validator("citation_label", "act_name", mode="before")
-    @classmethod
-    def _strip_statute_copy_label(cls, value: Any) -> str:
-        if value is None:
-            return ""
-        if isinstance(value, str):
-            return value.strip()
-        return str(value).strip()
-
-    @field_validator("section_num", mode="before")
-    @classmethod
-    def _normalize_statute_copy_section(cls, value: Any) -> Any:
-        if value is None:
-            return None
-        if isinstance(value, int) and not isinstance(value, bool):
-            return str(value)
-        if isinstance(value, str):
-            stripped = value.strip().translate(_DEVANAGARI_DIGITS_MAP)
-            return stripped or None
-        return value
-
-    @field_validator("language", mode="before")
-    @classmethod
-    def _normalize_statute_copy_language(cls, value: Any) -> Any:
-        if value is None:
-            return "EN"
-        if isinstance(value, str):
-            upper = value.strip().upper()
-            if upper in {"NE", "NP", "NEPALI"}:
-                return "NP"
-            if upper in {"EN", "ENGLISH"}:
-                return "EN"
-            return upper
-        return value
-
-
-class StatuteCopyResponse(BaseModel):
-    """Formatted verbatim statutory text and canonical attribution for one-tap copy (`US-33`)."""
-
-    citation_label: str = Field(
-        default="",
-        description="Resolved statutory citation label.",
-    )
-    language: Literal["EN", "NP"] = Field(
-        ...,
-        description="Selected copy language (`EN` or `NP`).",
-    )
-    verbatim_text: str = Field(
-        default="",
-        description="Exact verbatim statutory text without fabrication (empty when unavailable).",
-    )
-    attribution: str = Field(
-        default="",
-        description="Canonical attribution label appended when `include_attribution` is true and text exists.",
-    )
-    formatted_copy_text: str = Field(
-        default="",
-        description="Final clipboard payload (`<verbatim_text>\\n— <attribution>` or `<verbatim_text>`, empty when unavailable).",
-    )
-    act_name: str = Field(default="", description="Statute or act name.")
-    section_num: Optional[str] = Field(
-        default=None,
-        description="Normalized ASCII section/article number when available.",
-    )
-    section_title: Optional[str] = Field(
-        default=None,
-        description="Statutory section heading when available.",
-    )
-    has_nepali_text: bool = Field(
-        default=False,
-        description="True when authentic Nepali Devanagari statutory text is available.",
-    )
-    has_english_text: bool = Field(
-        default=False,
-        description="True when authorized English statutory text is available.",
     )

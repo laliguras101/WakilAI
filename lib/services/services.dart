@@ -1,7 +1,7 @@
-export '../models/grounding_citation.dart';
 export '../models/prompt_models.dart';
 export '../models/statutory_takeaway.dart';
 export 'auth_service.dart';
+export 'backend_discovery.dart';
 export 'chat_history_service.dart';
 export 'dictation_service.dart';
 export 'firebase_bootstrap.dart';
