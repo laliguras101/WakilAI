@@ -18,6 +18,7 @@ from app.schemas import RetrievedChunk, WebSearchMode, WebSearchResponse, WebSea
 logger = logging.getLogger(__name__)
 
 NEPAL_LEGAL_DOMAINS: tuple[str, ...] = (
+    "nkp.gov.np",
     "lawcommission.gov.np",
     "supremecourt.gov.np",
     "rajpatra.dop.gov.np",
@@ -112,6 +113,93 @@ class LiveWebSearchService:
         """Convenience wrapper around module-level `should_run_web_search`."""
         return should_run_web_search(mode=mode, rag_hits=rag_hits, query=query)
 
+    async def _search_searxng(
+        self,
+        query: str,
+        max_results: int,
+        domains: list[str] | None,
+    ) -> list[WebSearchResult]:
+        """Query a SearXNG instance (JSON API, with HTML results-page fallback).
+
+        Public SearXNG deployments often disable the JSON format; when the
+        instance answers with its HTML results page we parse the standard
+        `article.result` markup instead of failing.
+        """
+        base = (self.settings.searxng_base_url or "").strip().rstrip("/")
+        if not base:
+            return []
+
+        params: dict[str, Any] = {
+            "q": query,
+            "format": "json",
+            "language": "all",
+            "safesearch": 0,
+        }
+        headers = {
+            "User-Agent": "Mozilla/5.0 (compatible; WakilLegalSearch/1.0)",
+            "Accept": "application/json, text/html;q=0.9",
+        }
+        async with httpx.AsyncClient(
+            timeout=float(self.settings.web_search_timeout),
+            follow_redirects=True,
+            headers=headers,
+        ) as client:
+            resp = await client.get(f"{base}/search", params=params)
+            resp.raise_for_status()
+            content_type = resp.headers.get("content-type", "").lower()
+
+            results: list[WebSearchResult] = []
+            seen_urls: set[str] = set()
+            if "json" in content_type:
+                payload = resp.json()
+                raw_items = payload.get("results", []) if isinstance(payload, dict) else []
+                for item in raw_items or []:
+                    if not isinstance(item, dict):
+                        continue
+                    url = str(item.get("url") or "").strip()
+                    if not url or url in seen_urls:
+                        continue
+                    seen_urls.add(url)
+                    results.append(
+                        WebSearchResult(
+                            title=str(item.get("title") or url).strip(),
+                            url=url,
+                            snippet=str(item.get("content") or "").strip(),
+                            source="searxng",
+                            domain=_extract_domain(url),
+                            published_date=item.get("publishedDate"),
+                        )
+                    )
+            else:
+                soup = BeautifulSoup(resp.text, "lxml")
+                for article in soup.select("article.result"):
+                    link = article.select_one("h3 a") or article.select_one("a.url_header")
+                    if link is None:
+                        continue
+                    url = str(link.get("href") or "").strip()
+                    if not url or not url.startswith(("http://", "https://")) or url in seen_urls:
+                        continue
+                    seen_urls.add(url)
+                    body = article.select_one("p.content")
+                    results.append(
+                        WebSearchResult(
+                            title=link.get_text(" ", strip=True) or url,
+                            url=url,
+                            snippet=body.get_text(" ", strip=True) if body else "",
+                            source="searxng",
+                            domain=_extract_domain(url),
+                        )
+                    )
+
+        if domains and results:
+            results.sort(key=lambda r: _domain_priority(r.domain or "", domains))
+            prioritized = [
+                r for r in results if _domain_priority(r.domain or "", domains) < 2
+            ]
+            if prioritized:
+                results = prioritized
+        return results[:max_results]
+
     async def _search_tavily(
         self,
         query: str,
@@ -181,7 +269,7 @@ class LiveWebSearchService:
         from ddgs import DDGS
 
         candidate_queries: list[str] = []
-        if domains and len(domains) <= 5:
+        if domains and len(domains) <= 5 and "site:" not in query.lower():
             site_clause = " OR ".join(f"site:{d}" for d in domains)
             candidate_queries.append(f"{query} ({site_clause})")
         if nepal_legal_only and "nepal" not in query.lower():
@@ -274,7 +362,7 @@ class LiveWebSearchService:
         include_domains: list[str] | None = None,
         fetch_page_content: bool = False,
     ) -> WebSearchResponse:
-        """Execute live web search using Tavily when configured, falling back to `ddgs`."""
+        """Execute live web search via SearXNG (if configured), then Tavily, then `ddgs`."""
         started = time.perf_counter()
         domains = (
             list(include_domains)
@@ -286,7 +374,21 @@ class LiveWebSearchService:
         provider = "none"
         errors: list[str] = []
 
-        if self.settings.tavily_api_key:
+        if self.settings.searxng_base_url:
+            try:
+                results = await self._search_searxng(
+                    query=query,
+                    max_results=max_results,
+                    domains=domains,
+                )
+                if results:
+                    provider = "searxng"
+            except Exception as exc:
+                safe_msg = f"SearXNG search error ({type(exc).__name__})"
+                logger.warning("%s", safe_msg)
+                errors.append(safe_msg)
+
+        if not results and self.settings.tavily_api_key:
             try:
                 results = await self._search_tavily(
                     query=query,

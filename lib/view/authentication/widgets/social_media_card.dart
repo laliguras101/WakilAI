@@ -1,8 +1,9 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../../constants/app_colors.dart';
+import '../../../widgets/modern_ui.dart';
 
-/// Social Media Sign-In Pill Card in Swiss / Gemini Light Monochrome styling.
+/// Social Media Sign-In Pill Card with a soft elevated modern surface.
 class SocialMediaCard extends StatelessWidget {
   final String label;
   final IconData icon;
@@ -22,41 +23,49 @@ class SocialMediaCard extends StatelessWidget {
     final Widget resolvedLeading = leading ??
         (label.toLowerCase().contains('google')
             ? const SizedBox(
-                width: 16,
-                height: 16,
+                width: 18,
+                height: 18,
                 child: CustomPaint(painter: _GoogleLogoPainter()),
               )
             : Icon(icon, size: 18, color: AppColors.primaryBlack));
 
-    return Material(
-      color: AppColors.surfaceLow,
-      shape: const StadiumBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          height: 48,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          alignment: Alignment.center,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              resolvedLeading,
-              const SizedBox(width: 10),
-              Flexible(
-                child: Text(
-                  label,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w500,
-                    fontSize: 13,
-                    height: 18 / 13,
-                    color: AppColors.primaryBlack,
+    return PressableScale(
+      onTap: onTap,
+      child: Material(
+        color: AppColors.surfacePure,
+        shape: StadiumBorder(
+          side: BorderSide(color: AppColors.outlineVariant.withValues(alpha: 0.8)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            height: 52,
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              boxShadow: AppColors.softShadow(alpha: 0.05, blur: 18, y: 6),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                resolvedLeading,
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                      height: 18 / 14,
+                      color: AppColors.textPrimary,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

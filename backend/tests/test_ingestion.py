@@ -144,6 +144,28 @@ def test_preeti_detection_and_unicode_conversion() -> None:
     assert PreetiConverter.is_preeti_text(converted) is False
 
 
+def test_prefer_better_page_text_picks_cleaner_reader() -> None:
+    from app.ingestion.extractors import _prefer_better_page_text
+
+    good = "दफा ३९१. घरबहालको भाडा बढाउन लिखित सूचना आवश्यक छ।"
+    bad = "दफा ३९१. घरबहालको भाडा बढाउन िलखत सचूना आवश्यक छ।"
+
+    assert _prefer_better_page_text(bad, good) == good
+    assert _prefer_better_page_text(good, bad) == good
+    assert _prefer_better_page_text("", good) == good
+    assert _prefer_better_page_text(good, "") == good
+    assert _prefer_better_page_text(good, good) == good
+
+
+def test_preeti_conversion_collapses_multi_drawn_glyphs() -> None:
+    # Some PDFs draw each glyph ~4 times; conversion must not quadruple matras.
+    quadrupled = "".join(ch * 4 for ch in 'g]kfn sfg"g')
+    converted = PreetiConverter.convert(quadrupled)
+    assert "नेपाल" in converted
+    assert "अअअअ" not in converted
+    assert "नननन" not in converted
+
+
 def test_devanagari_digit_normalization_and_section_chunking() -> None:
     assert normalize_devanagari_digits("दफा ३९१") == "दफा 391"
     assert build_citation_label("Muluki Civil Code 2074", section_num="३९१") == (

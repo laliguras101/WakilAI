@@ -1,7 +1,7 @@
 export '../models/prompt_models.dart';
 export '../models/statutory_takeaway.dart';
 export 'auth_service.dart';
-export 'canvas_database_service.dart';
+export 'backend_discovery.dart';
 export 'chat_history_service.dart';
 export 'dictation_service.dart';
 export 'firebase_bootstrap.dart';
@@ -9,4 +9,3 @@ export 'prompt_backend_service.dart';
 export 'prompt_database_service.dart';
 export 'role_routing_service.dart';
 export 'session_service.dart';
-export 'statute_cache_service.dart';

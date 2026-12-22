@@ -1,9 +1,17 @@
 import 'package:flutter/foundation.dart';
 
+import 'statute_citation.dart';
 import 'statutory_takeaway.dart';
 
-export 'canvas_document.dart';
+export 'drafting_canvas_document.dart';
 export 'nepal_statute_catalog.dart';
+export 'statute_citation.dart'
+    show
+        StatuteCitationDetail,
+        SupremeCourtPrecedentNote,
+        normalizeCitationDigits,
+        normalizeCitationSection,
+        parseStatuteCitationDetails;
 export 'statute_models.dart';
 export 'statutory_takeaway.dart';
 
@@ -225,8 +233,7 @@ class PromptScriptDetector {
     return DetectedInputScript.english;
   }
 
-  static const Map<String, String> _nepglishToStatutoryTerm =
-      <String, String>{
+  static const Map<String, String> _nepglishToStatutoryTerm = <String, String>{
         'gharbeti': 'landlord',
         'gharbheti': 'landlord',
         'gharbahal': 'house rent tenancy',
@@ -331,7 +338,8 @@ List<String> _parseCitations(dynamic raw) {
         citations.add(trimmed);
       }
     } else if (item is Map) {
-      final label = (item['citation_label'] ??
+      final label =
+          (item['citation_label'] ??
               item['citationLabel'] ??
               item['label'] ??
               '')
@@ -342,8 +350,9 @@ List<String> _parseCitations(dynamic raw) {
         continue;
       }
       final act = (item['act_name'] ?? item['actName'] ?? '').toString().trim();
-      final sec =
-          (item['section_num'] ?? item['sectionNum'] ?? '').toString().trim();
+      final sec = (item['section_num'] ?? item['sectionNum'] ?? '')
+          .toString()
+          .trim();
       if (act.isNotEmpty && sec.isNotEmpty) {
         citations.add('$act, Sec. $sec');
       } else if (act.isNotEmpty) {
@@ -419,10 +428,7 @@ class PromptChatSessionRecord {
 
   /// Serializes this session for local JSON persistence.
   Map<String, dynamic> toJson() {
-    return <String, dynamic>{
-      'id': id,
-      ...toFirestoreMap(),
-    };
+    return <String, dynamic>{'id': id, ...toFirestoreMap()};
   }
 
   /// Serializes this session matching the `ChatSession` schema in
@@ -515,6 +521,11 @@ class PromptMessageRecord {
   /// Bounded list of statutory citation labels referenced in the message.
   final List<String> citations;
 
+  /// Transient structured citation details (verbatim text + linked NKP
+  /// precedent notes, `US-32`) resolved from the backend payload. Kept out
+  /// of [toFirestoreMap] so the 9-field `ChatMessage` contract is unchanged.
+  final List<StatuteCitationDetail> citationDetails;
+
   /// Numbered statutory takeaways parsed from or attached to this message
   /// (`US-25`).
   final List<StatutoryTakeaway> takeaways;
@@ -537,6 +548,14 @@ class PromptMessageRecord {
   /// UTC timestamp of message creation.
   final DateTime createdAt;
 
+  /// Transient real Gemini thought text, tool-step log, grounding flags, and
+  /// discovered NKP precedents. Kept out of [toFirestoreMap].
+  final String thinking;
+  final List<String> toolSteps;
+  final bool usedRag;
+  final bool usedNkp;
+  final List<NkpPrecedentItem> nkpPrecedents;
+
   /// Creates a [PromptMessageRecord].
   PromptMessageRecord({
     required this.id,
@@ -549,6 +568,13 @@ class PromptMessageRecord {
     this.detectedScript = DetectedInputScript.english,
     List<String> citations = const <String>[],
     List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
+    this.thinking = '',
+    List<String> toolSteps = const <String>[],
+    this.usedRag = false,
+    this.usedNkp = false,
+    List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
     this.hasCanvasDoc = false,
     this.canvasDocId = '',
     this.flagged = false,
@@ -556,13 +582,15 @@ class PromptMessageRecord {
     this.isStreaming = false,
   })  : sender = _normalizeMessageSender(sender),
         citations = List<String>.unmodifiable(citations),
+        citationDetails = List<StatuteCitationDetail>.unmodifiable(
+          citationDetails,
+        ),
+        toolSteps = List<String>.unmodifiable(toolSteps),
+        nkpPrecedents = List<NkpPrecedentItem>.unmodifiable(nkpPrecedents),
         takeaways = List<StatutoryTakeaway>.unmodifiable(
           takeaways ??
               (_normalizeMessageSender(sender) == 'ASSISTANT'
-                  ? StatutoryTakeawayParser.parse(
-                      content,
-                      citations: citations,
-                    )
+                  ? StatutoryTakeawayParser.parse(content, citations: citations)
                   : const <StatutoryTakeaway>[]),
         );
 
@@ -577,6 +605,12 @@ class PromptMessageRecord {
     DetectedInputScript? detectedScript,
     List<String>? citations,
     List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail>? citationDetails,
+    String? thinking,
+    List<String>? toolSteps,
+    bool? usedRag,
+    bool? usedNkp,
+    List<NkpPrecedentItem>? nkpPrecedents,
     bool? hasCanvasDoc,
     String? canvasDocId,
     bool? flagged,
@@ -588,7 +622,8 @@ class PromptMessageRecord {
     final nextSender = _normalizeMessageSender(sender ?? this.sender);
     final nextContent = content ?? this.content;
     final nextCitations = citations ?? this.citations;
-    final nextTakeaways = takeaways ??
+    final nextTakeaways =
+        takeaways ??
         ((content != null || citations != null)
             ? (nextSender == 'ASSISTANT'
                 ? StatutoryTakeawayParser.parse(
@@ -607,6 +642,12 @@ class PromptMessageRecord {
       detectedScript: detectedScript ?? this.detectedScript,
       citations: nextCitations,
       takeaways: nextTakeaways,
+      citationDetails: citationDetails ?? this.citationDetails,
+      thinking: thinking ?? this.thinking,
+      toolSteps: toolSteps ?? this.toolSteps,
+      usedRag: usedRag ?? this.usedRag,
+      usedNkp: usedNkp ?? this.usedNkp,
+      nkpPrecedents: nkpPrecedents ?? this.nkpPrecedents,
       hasCanvasDoc: hasCanvasDoc ?? this.hasCanvasDoc,
       canvasDocId: canvasDocId ?? this.canvasDocId,
       flagged: flagged ?? this.flagged,
@@ -624,6 +665,16 @@ class PromptMessageRecord {
       ...toFirestoreMap(),
       if (takeaways.isNotEmpty)
         'takeaways': takeaways.map((item) => item.toJson()).toList(),
+      if (citationDetails.isNotEmpty)
+        'citationDetails': citationDetails
+            .map((item) => item.toJson())
+            .toList(),
+      if (thinking.isNotEmpty) 'thinking': thinking,
+      if (toolSteps.isNotEmpty) 'toolSteps': toolSteps,
+      if (usedRag) 'usedRag': true,
+      if (usedNkp) 'usedNkp': true,
+      if (nkpPrecedents.isNotEmpty)
+        'nkpPrecedents': nkpPrecedents.map((item) => item.toJson()).toList(),
     };
   }
 
@@ -678,6 +729,14 @@ class PromptMessageRecord {
       detectedScript: detectedScript,
       citations: citations,
       takeaways: resolvedTakeaways,
+      citationDetails: parseStatuteCitationDetails(json['citationDetails']),
+      thinking: (json['thinking'] as String?) ?? '',
+      toolSteps: (json['toolSteps'] is List)
+          ? (json['toolSteps'] as List).map((e) => e.toString()).toList()
+          : const <String>[],
+      usedRag: json['usedRag'] == true,
+      usedNkp: json['usedNkp'] == true,
+      nkpPrecedents: parseNkpPrecedents(json['nkpPrecedents']),
       hasCanvasDoc: json['hasCanvasDoc'] as bool? ?? false,
       canvasDocId: json['canvasDocId'] as String? ?? '',
       flagged: json['flagged'] as bool? ?? false,
@@ -698,6 +757,7 @@ class PromptMessageRecord {
         other.modality == modality &&
         other.detectedScript == detectedScript &&
         listEquals(other.citations, citations) &&
+        listEquals(other.citationDetails, citationDetails) &&
         listEquals(other.takeaways, takeaways) &&
         other.hasCanvasDoc == hasCanvasDoc &&
         other.canvasDocId == canvasDocId &&
@@ -715,12 +775,74 @@ class PromptMessageRecord {
         modality,
         detectedScript,
         Object.hashAll(citations),
+    Object.hashAll(citationDetails),
         Object.hashAll(takeaways),
         hasCanvasDoc,
         canvasDocId,
         flagged,
         createdAt.toUtc(),
       );
+}
+
+/// Structured NKP / Supreme Court precedent discovered by the server's
+/// background lookup or growing SQLite precedent cache.
+@immutable
+class NkpPrecedentItem {
+  final String id;
+  final String decisionId;
+  final String title;
+  final String snippet;
+  final String url;
+  final String domain;
+  final String source;
+
+  const NkpPrecedentItem({
+    this.id = '',
+    this.decisionId = '',
+    required this.title,
+    this.snippet = '',
+    required this.url,
+    this.domain = 'nkp.gov.np',
+    this.source = 'nkp_web',
+  });
+
+  String get displayLabel => decisionId.trim().isNotEmpty ? decisionId.trim() : title.trim();
+
+  factory NkpPrecedentItem.fromJson(Map<String, dynamic> json) {
+    return NkpPrecedentItem(
+      id: (json['id'] ?? '').toString(),
+      decisionId: (json['decision_id'] ?? json['decisionId'] ?? '').toString(),
+      title: (json['title'] ?? '').toString(),
+      snippet: (json['snippet'] ?? '').toString(),
+      url: (json['url'] ?? '').toString(),
+      domain: (json['domain'] ?? 'nkp.gov.np').toString(),
+      source: (json['source'] ?? 'nkp_web').toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'decision_id': decisionId,
+    'title': title,
+    'snippet': snippet,
+    'url': url,
+    'domain': domain,
+    'source': source,
+  };
+}
+
+List<NkpPrecedentItem> parseNkpPrecedents(dynamic raw) {
+  if (raw is! List) return const <NkpPrecedentItem>[];
+  final out = <NkpPrecedentItem>[];
+  for (final item in raw) {
+    if (item is Map) {
+      final parsed = NkpPrecedentItem.fromJson(Map<String, dynamic>.from(item));
+      if (parsed.url.trim().isNotEmpty && parsed.title.trim().isNotEmpty) {
+        out.add(parsed);
+      }
+    }
+  }
+  return out;
 }
 
 /// Structured assistant response returned by FastAPI `/api/v1/chat` or the
@@ -736,6 +858,10 @@ class PromptRagReply {
   /// Statutory citations returned alongside [answer].
   final List<String> citations;
 
+  /// Structured citation details (verbatim text + linked NKP precedent
+  /// notes, `US-32`) parsed from the same backend `citations` payload.
+  final List<StatuteCitationDetail> citationDetails;
+
   /// Numbered statutory takeaways parsed from backend JSON or [answer].
   final List<StatutoryTakeaway> takeaways;
 
@@ -745,11 +871,23 @@ class PromptRagReply {
   /// Model identifier used to generate [answer].
   final String model;
 
-  /// Whether hybrid Qdrant + BM25 RAG retrieval ran.
+  /// Whether hybrid Qdrant + BM25 RAG retrieval returned real grounded sources.
   final bool usedRag;
 
   /// Whether live web search supplemented RAG retrieval.
   final bool usedWebSearch;
+
+  /// Whether real NKP / Supreme Court precedents were matched.
+  final bool usedNkp;
+
+  /// Real NKP precedents discovered from server cache or live web lookup.
+  final List<NkpPrecedentItem> nkpPrecedents;
+
+  /// Real Gemini reasoning/thought summary text emitted during generation.
+  final String thinking;
+
+  /// Ordered log of real tool/search steps executed for this turn.
+  final List<String> toolSteps;
 
   /// Whether this reply came from local statutory fallback rather than HTTP.
   final bool isFallback;
@@ -763,20 +901,28 @@ class PromptRagReply {
     String language = 'EN',
     List<String> citations = const <String>[],
     List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail> citationDetails =
+        const <StatuteCitationDetail>[],
     this.provider = 'wakil-local-fallback',
     this.model = 'nepal-statutes-v1',
     this.usedRag = false,
     this.usedWebSearch = false,
+    this.usedNkp = false,
+    List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
+    this.thinking = '',
+    List<String> toolSteps = const <String>[],
     this.isFallback = false,
     this.latencyMs,
   })  : language = _normalizeBlueprintLanguage(language),
         citations = List<String>.unmodifiable(citations),
+        citationDetails = List<StatuteCitationDetail>.unmodifiable(
+          citationDetails,
+        ),
+        nkpPrecedents = List<NkpPrecedentItem>.unmodifiable(nkpPrecedents),
+        toolSteps = List<String>.unmodifiable(toolSteps),
         takeaways = List<StatutoryTakeaway>.unmodifiable(
           takeaways ??
-              StatutoryTakeawayParser.parse(
-                answer,
-                citations: citations,
-              ),
+              StatutoryTakeawayParser.parse(answer, citations: citations),
         );
 
   /// Parses a FastAPI `ChatResponse` JSON payload into a [PromptRagReply],
@@ -797,10 +943,17 @@ class PromptRagReply {
       language: json['language'] as String? ?? 'EN',
       citations: citations,
       takeaways: resolvedTakeaways,
+      citationDetails: parseStatuteCitationDetails(json['citations']),
       provider: json['provider'] as String? ?? 'fastapi-rag',
       model: json['model'] as String? ?? '',
       usedRag: json['used_rag'] as bool? ?? false,
       usedWebSearch: json['used_web_search'] as bool? ?? false,
+      usedNkp: json['used_nkp'] as bool? ?? false,
+      nkpPrecedents: parseNkpPrecedents(json['nkp_precedents']),
+      thinking: (json['thinking'] as String?) ?? '',
+      toolSteps: (json['tool_steps'] is List)
+          ? (json['tool_steps'] as List).map((e) => e.toString()).toList()
+          : const <String>[],
       isFallback: false,
       latencyMs: (json['latency_ms'] as num?)?.toDouble(),
     );
@@ -812,16 +965,22 @@ class PromptRagReply {
     String? language,
     List<String>? citations,
     List<StatutoryTakeaway>? takeaways,
+    List<StatuteCitationDetail>? citationDetails,
     String? provider,
     String? model,
     bool? usedRag,
     bool? usedWebSearch,
+    bool? usedNkp,
+    List<NkpPrecedentItem>? nkpPrecedents,
+    String? thinking,
+    List<String>? toolSteps,
     bool? isFallback,
     double? latencyMs,
   }) {
     final nextAnswer = answer ?? this.answer;
     final nextCitations = citations ?? this.citations;
-    final nextTakeaways = takeaways ??
+    final nextTakeaways =
+        takeaways ??
         ((answer != null || citations != null)
             ? StatutoryTakeawayParser.parse(
                 nextAnswer,
@@ -833,10 +992,15 @@ class PromptRagReply {
       language: language ?? this.language,
       citations: nextCitations,
       takeaways: nextTakeaways,
+      citationDetails: citationDetails ?? this.citationDetails,
       provider: provider ?? this.provider,
       model: model ?? this.model,
       usedRag: usedRag ?? this.usedRag,
       usedWebSearch: usedWebSearch ?? this.usedWebSearch,
+      usedNkp: usedNkp ?? this.usedNkp,
+      nkpPrecedents: nkpPrecedents ?? this.nkpPrecedents,
+      thinking: thinking ?? this.thinking,
+      toolSteps: toolSteps ?? this.toolSteps,
       isFallback: isFallback ?? this.isFallback,
       latencyMs: latencyMs ?? this.latencyMs,
     );
@@ -993,55 +1157,12 @@ class LegalAssessmentSections {
 
     final cleanedAnalysis = analysisLines.join('\n').trim();
     final explicitNepaliSummary = nepaliSummaryLines.join('\n').trim();
-    final resolvedNepaliSummary = explicitNepaliSummary.isNotEmpty
-        ? explicitNepaliSummary
-        : _buildDefaultNepaliSummary(trimmed, citations: citations);
 
     return LegalAssessmentSections(
       englishAnalysis: cleanedAnalysis.isNotEmpty ? cleanedAnalysis : trimmed,
-      nepaliSummary: resolvedNepaliSummary,
+      nepaliSummary: explicitNepaliSummary,
       takeaways: List<LegalTakeaway>.unmodifiable(takeaways),
       note: noteLine,
     );
-  }
-
-  static String _buildDefaultNepaliSummary(
-    String content, {
-    List<String> citations = const <String>[],
-  }) {
-    final lower = content.toLowerCase();
-    if (lower.contains('tenancy') ||
-        lower.contains('landlord') ||
-        lower.contains('rent') ||
-        lower.contains('gharbeti') ||
-        lower.contains('386') ||
-        lower.contains('391') ||
-        lower.contains('394') ||
-        content.contains('घरबहाल')) {
-      return 'मुलुकी देवानी संहिता, २०७४ (दफा ३८६–३९४) अनुसार घरबहाल खाली गराउन कम्तीमा ३५ दिनको पूर्व लिखित सूचना दिनुपर्छ र सम्झौता अनुसार धरौटी फिर्ता गर्नुपर्छ।';
-    }
-    if (lower.contains('inheritance') ||
-        lower.contains('partition') ||
-        lower.contains('ansha') ||
-        lower.contains('205') ||
-        content.contains('अंश')) {
-      return 'मुलुकी देवानी संहिता, २०७४ (दफा २०५–२३९) अनुसार पैतृक सम्पत्तिमा छोरा, छोरी तथा पति/पत्नी सबै अंशियारको समान हक लाग्दछ।';
-    }
-    if (lower.contains('company') ||
-        lower.contains('registration') ||
-        lower.contains('ocr') ||
-        content.contains('कम्पनी')) {
-      return 'कम्पनी ऐन, २०६३ अनुसार प्राइभेट कम्पनी दर्ताका लागि कम्पनी रजिस्ट्रारको कार्यालय (OCR) मा प्रबन्धपत्र र नियमावली सहित निवेदन पेश गर्नुपर्छ।';
-    }
-    if (lower.contains('constitution') ||
-        lower.contains('privacy') ||
-        lower.contains('fundamental') ||
-        content.contains('संविधान')) {
-      return 'नेपालको संविधान, २०७२ ले मौलिक हक (समानता, न्याय र गोपनीयता) को संरक्षण तथा हनन भएमा संवैधानिक उपचारको हक सुनिश्चित गरेको छ।';
-    }
-    if (citations.isNotEmpty) {
-      return 'उल्लेखित नेपाली कानुनी सन्दर्भ (${citations.take(2).join(', ')}) अनुसार सम्बन्धित दफा र कार्यविधि पालना गर्नु आवश्यक हुन्छ।';
-    }
-    return 'नेपालको प्रचलित संविधान तथा संहिताहरूका आधारमा प्रस्तुत गरिएको संक्षिप्त कानुनी विश्लेषण।';
   }
 }

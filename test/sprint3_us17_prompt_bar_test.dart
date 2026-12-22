@@ -410,7 +410,7 @@ void main() {
     );
 
     test(
-      'falls back to Nepal statutory intelligence offline and handles Live Voice + New Chat',
+      'surfaces a localized error offline (no fabricated reply) and handles Live Voice + New Chat',
       () async {
         final store = InMemoryKeyValueStore();
         final db = PromptDatabaseService(
@@ -429,38 +429,37 @@ void main() {
         );
         addTearDown(service.dispose);
 
-        // Nepali Devanagari offline fallback
-        final nepaliReply = await service.submitLiveVoicePrompt(
-          'घरबहाल धरौटी फिर्ता कानून के छ?',
-        );
-        expect(nepaliReply, isNotNull);
-        expect(service.lastReply?.isFallback, isTrue);
-        expect(service.lastReply?.language, 'NP');
-        expect(service.messages.length, 2);
-        expect(service.messages.first.sender, 'VOICE');
-        expect(service.messages.first.modality, PromptInputModality.liveVoice);
+        // Nepali Devanagari live voice prompt with unreachable backend must fail
+        // cleanly: localized error, restored draft, no assistant message stored.
+        const nepaliQuery = 'घरबहाल धरौटी फिर्ता कानून के छ?';
+        final nepaliReply = await service.submitLiveVoicePrompt(nepaliQuery);
+        expect(nepaliReply, isNull);
+        expect(service.lastReply, isNull);
+        expect(service.lastError, isNotNull);
+        expect(service.lastError, contains('वाकिल कानुनी सेवा'));
+        expect(service.messages, isEmpty);
+        expect(service.draft, nepaliQuery);
+        expect(service.detectedScript, DetectedInputScript.nepali);
         expect(
-          service.messages.first.detectedScript,
-          DetectedInputScript.nepali,
+          await db.getMessages('chat_fallback_1', userId: 'uid_fallback'),
+          isEmpty,
         );
-        expect(
-          nepaliReply!.citations,
-          contains('मुलुकी देवानी संहिता, २०७४, दफा ३९१'),
-        );
+        expect(await db.getSessions(userId: 'uid_fallback'), isEmpty);
 
         service.stopLiveVoice();
         expect(service.isLiveVoiceActive, isFalse);
         expect(service.modality, PromptInputModality.text);
 
-        // Start a fresh conversation and ensure previous session remains reloadable.
+        // Start a fresh conversation clears state; the failed session stays empty.
         await service.startNewConversation();
         expect(service.chatId, isNot('chat_fallback_1'));
         expect(service.messages, isEmpty);
         expect(service.hasMessages, isFalse);
+        expect(service.lastError, isNull);
 
         await service.loadSession('chat_fallback_1');
         expect(service.chatId, 'chat_fallback_1');
-        expect(service.messages.length, 2);
+        expect(service.messages, isEmpty);
       },
     );
 
@@ -593,10 +592,13 @@ void main() {
 
         expect(
           (capsuleDecoration().border! as Border).top.color,
-          AppColors.surfaceHighest,
+          AppColors.hairline,
         );
         expect((capsuleDecoration().border! as Border).top.width, 1.0);
-        expect(capsuleDecoration().color, AppColors.surfaceLow);
+        expect(
+          capsuleDecoration().color,
+          AppColors.surfaceLow.withValues(alpha: 0.9),
+        );
         expect(find.byKey(const Key('us17_script_badge')), findsNothing);
         expect(find.byKey(const Key('us17_live_voice_button')), findsOneWidget);
         expect(find.byKey(const Key('us17_send_button')), findsNothing);
@@ -615,15 +617,15 @@ void main() {
             .toList();
         expect(barHeights, <double>[8.0, 14.0, 16.0, 10.0]);
 
-        // Tapping prompt field highlights border with AppColors.primaryBlack
+        // Tapping prompt field highlights border with AppColors.accent
         await tester.tap(find.byKey(const Key('us17_prompt_text_field')));
         await tester.pumpAndSettle();
         expect(focusNode.hasFocus, isTrue);
         expect(
           (capsuleDecoration().border! as Border).top.color,
-          AppColors.primaryBlack,
+          AppColors.accent,
         );
-        expect((capsuleDecoration().border! as Border).top.width, 1.75);
+        expect((capsuleDecoration().border! as Border).top.width, 1.6);
         expect(capsuleDecoration().color, AppColors.surfacePure);
 
         // English input -> EN badge + Send button replaces Live Voice
