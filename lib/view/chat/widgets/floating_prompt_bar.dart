@@ -144,6 +144,7 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
   }) async {
     await showModalBottomSheet<void>(
       context: sheetContext ?? context,
+      isScrollControlled: true,
       backgroundColor: AppColors.surfacePure,
       showDragHandle: true,
       shape: const RoundedRectangleBorder(
@@ -160,7 +161,7 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
         }
 
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -2046,7 +2047,7 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
     return Tooltip(
       message: isSending
           ? _tr(
-              'Consulting Nepalese statutes...',
+              'Thinking...',
               'नेपाली कानुन विश्लेषण गरिँदै...',
             )
           : _tr('Live Voice Consultation', 'प्रत्यक्ष आवाज परामर्श'),
