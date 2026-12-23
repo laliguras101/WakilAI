@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../models/canvas_document.dart';
+import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 import 'session_service.dart';
 
@@ -49,6 +50,7 @@ class CanvasService {
     try {
       final req = await client.postUrl(uri);
       req.headers.contentType = ContentType.json;
+      await BackendAuthHeaders.applyTo(req.headers);
       req.add(utf8.encode(jsonEncode(body)));
       final resp = await req.close().timeout(timeout);
       final raw = await resp.transform(utf8.decoder).join();
@@ -243,6 +245,7 @@ class CanvasService {
       ..connectionTimeout = const Duration(seconds: 8);
     try {
       final req = await client.getUrl(uri);
+      await BackendAuthHeaders.applyTo(req.headers);
       final resp = await req.close().timeout(const Duration(seconds: 15));
       final raw = await resp.transform(utf8.decoder).join();
       if (resp.statusCode < 200 || resp.statusCode >= 300) {

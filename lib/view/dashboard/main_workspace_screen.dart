@@ -22,6 +22,7 @@ import '../chat/widgets/floating_prompt_bar.dart';
 import '../chat/widgets/legal_markdown_view.dart';
 import '../chat/widgets/statute_citation_bottom_sheet.dart';
 import '../chat/widgets/statutory_takeaways_card.dart';
+import '../chat/widgets/thinking_disclosure.dart';
 import '../settings/memory_personalization_screen.dart';
 import '../widgets/bouncy_press.dart';
 
@@ -93,15 +94,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   List<ChatMessage> _messages = const <ChatMessage>[];
   List<PromptChatSessionRecord> _recentSessions =
       const <PromptChatSessionRecord>[];
-  PromptMessageRecord? _pendingBridgeUserMessage;
+  final Map<String, _InFlightTurn> _inFlightTurns = <String, _InFlightTurn>{};
   String? _activeThreadId;
   String _drawerSearchQuery = '';
   bool _drawerSearchOpen = false;
   bool _drawerPinnedOnly = false;
   bool _hasUserLanguageChange = false;
   int _threadsGeneration = 0;
+  Timer? _chatScrollTimer;
   int _lastMessageCount = 0;
   int _lastTailContentLength = 0;
+  int _lastTailThinkingLength = 0;
+  int _lastTailToolStepCount = 0;
   bool _lastIsSending = false;
 
   bool get _usesExternalPromptBackend => widget.promptBackendService != null;
@@ -169,6 +173,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         defaultUserId: _effectiveUserId,
       ),
       transport: _bridgePromptTransport,
+      streamTransport: _chatService.canStreamFromBackend
+          ? _bridgePromptStreamTransport
+          : null,
     );
   }
 
@@ -177,6 +184,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     _lastTailContentLength = service.messages.isEmpty
         ? 0
         : service.messages.last.content.length;
+    _lastTailThinkingLength = service.messages.isEmpty
+        ? 0
+        : service.messages.last.thinking.length;
+    _lastTailToolStepCount = service.messages.isEmpty
+        ? 0
+        : service.messages.last.toolSteps.length;
     _lastIsSending = service.isSending;
     if (service.draft.isNotEmpty && _queryController.text.isEmpty) {
       _queryController.value = TextEditingValue(
@@ -222,7 +235,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       if (_ownsBackendService) {
         _backendService.dispose();
       }
-      _pendingBridgeUserMessage = null;
+      _inFlightTurns.clear();
       _initBackendService();
       if (_usesExternalPromptBackend) {
         unawaited(_initializeExternalBackendState());
@@ -246,6 +259,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     _queryController.dispose();
     _drawerSearchController.dispose();
     _queryFocusNode.dispose();
+    _chatScrollTimer?.cancel();
     _chatScrollController.dispose();
     super.dispose();
   }
@@ -365,7 +379,29 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         return;
       }
       setState(() {
-        _threads = loaded;
+        final loadedIds = loaded.map((t) => t.id).toSet();
+        final activeOptimistic = <ChatThread>[
+          for (final turn in _inFlightTurns.values)
+            if (!turn.isTemporary && !loadedIds.contains(turn.threadId))
+              ChatThread(
+                id: turn.threadId,
+                userId: _effectiveUserId,
+                title: ChatHistoryService.clampTitle(
+                  turn.userMessage.content,
+                  language: _language,
+                ),
+                lastMessage: ChatHistoryService.clampLastMessage(
+                  turn.userMessage.content,
+                ),
+                pinned: false,
+                language: _language,
+                createdAt: turn.userMessage.createdAt,
+                updatedAt: turn.userMessage.createdAt,
+              ),
+        ];
+        _threads = activeOptimistic.isEmpty
+            ? loaded
+            : <ChatThread>[...activeOptimistic, ...loaded];
       });
     } catch (error) {
       debugPrint('Wakil refresh threads warning: $error');
@@ -381,32 +417,33 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   void _onBackendChanged() {
     final currentCount = _backendService.messages.length;
-    final currentTailLength = _backendService.messages.isEmpty
-        ? 0
-        : _backendService.messages.last.content.length;
+    final tail = _backendService.messages.isEmpty
+        ? null
+        : _backendService.messages.last;
+    final currentTailLength = tail?.content.length ?? 0;
+    final currentTailThinkingLength = tail?.thinking.length ?? 0;
+    final currentTailToolStepCount = tail?.toolSteps.length ?? 0;
     final currentSending = _backendService.isSending;
     final isStreamingTailGrowth =
         currentCount == _lastMessageCount &&
         currentCount > 0 &&
-        currentTailLength > _lastTailContentLength &&
+        (currentTailLength > _lastTailContentLength ||
+            currentTailThinkingLength > _lastTailThinkingLength ||
+            currentTailToolStepCount > _lastTailToolStepCount) &&
         _isNearChatBottom();
     final shouldScroll =
         currentCount > _lastMessageCount ||
         (currentSending && !_lastIsSending) ||
         isStreamingTailGrowth;
 
-    if (!_usesExternalPromptBackend &&
-        currentSending &&
-        !_lastIsSending &&
-        _backendService.messages.isNotEmpty) {
-      _pendingBridgeUserMessage = _backendService.messages.last;
-    }
     if (_usesExternalPromptBackend && currentCount != _lastMessageCount) {
       unawaited(_refreshRecentSessions());
     }
 
     _lastMessageCount = currentCount;
     _lastTailContentLength = currentTailLength;
+    _lastTailThinkingLength = currentTailThinkingLength;
+    _lastTailToolStepCount = currentTailToolStepCount;
     _lastIsSending = currentSending;
 
     if (mounted) {
@@ -425,25 +462,432 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     return (position.maxScrollExtent - position.pixels) <= 120.0;
   }
 
-  Future<PromptRagReply> _bridgePromptTransport(
+  _InFlightTurn _beginInFlightTurn({
+    required String query,
+    required String sender,
+    required String language,
+  }) {
+    final isTemp = _isTemporaryChat;
+    final currentId = _activeThreadId?.trim();
+    final wasNewThread = currentId == null || currentId.isEmpty;
+    final targetThreadId = wasNewThread
+        ? (isTemp
+              ? 'temp_${DateTime.now().microsecondsSinceEpoch}'
+              : _chatService.generateChatId())
+        : currentId;
+    final now = DateTime.now().toUtc();
+    final turn = _InFlightTurn(
+      threadId: targetThreadId,
+      isTemporary: isTemp,
+      startedAt: DateTime.now(),
+      userMessage: ChatMessage(
+        id: 'pending_u_${now.microsecondsSinceEpoch}',
+        userId: _effectiveUserId,
+        chatId: targetThreadId,
+        sender: sender,
+        content: query,
+        citations: const <String>[],
+        hasCanvasDoc: false,
+        canvasDocId: '',
+        flagged: false,
+        createdAt: now,
+      ),
+      assistantMessage: ChatMessage(
+        id: 'pending_a_${now.microsecondsSinceEpoch + 1}',
+        userId: _effectiveUserId,
+        chatId: targetThreadId,
+        sender: 'ASSISTANT',
+        content: '',
+        citations: const <String>[],
+        hasCanvasDoc: false,
+        canvasDocId: '',
+        flagged: false,
+        isStreaming: true,
+        createdAt: now.add(const Duration(milliseconds: 1)),
+      ),
+    );
+    if (mounted) {
+      setState(() {
+        _inFlightTurns[targetThreadId] = turn;
+        if (wasNewThread) {
+          _activeThreadId = targetThreadId;
+        }
+        if (!isTemp && wasNewThread) {
+          final optimisticThread = ChatThread(
+            id: targetThreadId,
+            userId: _effectiveUserId,
+            title: ChatHistoryService.clampTitle(query, language: language),
+            lastMessage: ChatHistoryService.clampLastMessage(query),
+            pinned: false,
+            language: language,
+            createdAt: now,
+            updatedAt: now,
+          );
+          _threads = <ChatThread>[
+            optimisticThread,
+            ..._threads.where((t) => t.id != targetThreadId),
+          ];
+        }
+      });
+      _scrollChatToBottom(immediate: true);
+    } else {
+      _inFlightTurns[targetThreadId] = turn;
+    }
+    if (!isTemp) {
+      unawaited(
+        _chatService.ensureThread(
+          _effectiveUserId,
+          threadId: targetThreadId,
+          initialTitle: query,
+          lastMessage: query,
+          language: language,
+        ),
+      );
+    }
+    return turn;
+  }
+
+  Stream<PromptStreamEvent> _bridgePromptStreamTransport(
     String query,
     String language,
     PromptInputModality modality,
     List<PromptMessageRecord> history,
-  ) async {
+  ) async* {
     final effectiveLang = (_isNepali || language == 'NP') ? 'NP' : 'EN';
     final sender = modality == PromptInputModality.liveVoice ? 'VOICE' : 'USER';
-    final submitGeneration = ++_threadsGeneration;
+    final priorHistory = List<ChatMessage>.from(_messages);
+    final turn = _beginInFlightTurn(
+      query: query,
+      sender: sender,
+      language: effectiveLang,
+    );
+    final targetThreadId = turn.threadId;
+
+    _chatService.activeMemoryUserId = _effectiveUserId;
+    _chatService.activeMemoryChatId = turn.isTemporary ? null : targetThreadId;
+    _chatService.activeTemporaryChat = turn.isTemporary;
+
+    final answerBuf = StringBuffer();
+    final thinkingBuf = StringBuffer();
+    final toolSteps = <String>[];
+    var citations = const <String>[];
+    var citationDetails = const <StatuteCitationDetail>[];
+    var nkpPrecedents = const <NkpPrecedentItem>[];
+    var usedRag = false;
+    var usedNkp = false;
+    var resolvedLang = effectiveLang;
+    PromptRagReply? doneReply;
+    var emittedContentOrThinking = false;
+
+    try {
+      await for (final event in _chatService.streamBackendChat(
+        query: query,
+        history: priorHistory,
+        language: effectiveLang,
+      )) {
+        var changed = false;
+        if (event.citations != null) {
+          citations = event.citations!;
+          changed = true;
+        }
+        if (event.citationDetails != null) {
+          citationDetails = event.citationDetails!;
+          changed = true;
+        }
+        if (event.nkpPrecedents != null) {
+          nkpPrecedents = event.nkpPrecedents!;
+          changed = true;
+        }
+        if (event.usedRag != null) {
+          usedRag = event.usedRag!;
+          changed = true;
+        }
+        if (event.usedNkp != null) {
+          usedNkp = event.usedNkp!;
+          changed = true;
+        }
+        if (event.language != null && event.language!.isNotEmpty) {
+          resolvedLang = ChatHistoryService.normalizeLanguageCode(
+            event.language,
+          );
+        }
+        if (event.toolSteps != null) {
+          for (final step in event.toolSteps!) {
+            final clean = step.trim();
+            if (clean.isNotEmpty && !toolSteps.contains(clean)) {
+              toolSteps.add(clean);
+              changed = true;
+            }
+          }
+        }
+        if (event.thinkingDelta != null && event.thinkingDelta!.isNotEmpty) {
+          emittedContentOrThinking = true;
+          if (event.thinkingKind == 'step') {
+            final clean = event.thinkingDelta!.trim();
+            if (clean.isNotEmpty && !toolSteps.contains(clean)) {
+              toolSteps.add(clean);
+            }
+          } else {
+            thinkingBuf.write(event.thinkingDelta);
+          }
+          changed = true;
+        }
+        if (event.tokenDelta != null && event.tokenDelta!.isNotEmpty) {
+          emittedContentOrThinking = true;
+          answerBuf.write(event.tokenDelta);
+          changed = true;
+        }
+        if (event.finalReply != null) {
+          doneReply = event.finalReply;
+        } else {
+          if (changed && mounted) {
+            final isViewingTarget = _activeThreadId == targetThreadId;
+            final shouldAutoScroll = isViewingTarget && _isNearChatBottom();
+            setState(() {
+              turn.assistantMessage = turn.assistantMessage.copyWith(
+                content: answerBuf.toString(),
+                citations: citations,
+                citationDetails: citationDetails,
+                nkpPrecedents: nkpPrecedents,
+                usedRag: usedRag,
+                usedNkp: usedNkp,
+                thinking: thinkingBuf.toString(),
+                toolSteps: List<String>.from(toolSteps),
+                isStreaming: true,
+              );
+            });
+            if (shouldAutoScroll) {
+              _scrollChatToBottom();
+            }
+          }
+          yield event;
+        }
+      }
+    } catch (error) {
+      if (!emittedContentOrThinking && answerBuf.isEmpty) {
+        debugPrint(
+          'Wakil SSE stream unavailable ($error); falling back to HTTP /api/v1/chat.',
+        );
+        final fallback = await _bridgePromptTransport(
+          query,
+          language,
+          modality,
+          history,
+          existingTurn: turn,
+          priorHistoryOverride: priorHistory,
+        );
+        yield PromptStreamEvent(finalReply: fallback);
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          if (identical(_inFlightTurns[targetThreadId], turn)) {
+            _inFlightTurns.remove(targetThreadId);
+          }
+        });
+      }
+      rethrow;
+    }
+
+    final finalAnswer = (doneReply?.answer.trim().isNotEmpty == true)
+        ? doneReply!.answer
+        : answerBuf.toString();
+    if (finalAnswer.trim().isEmpty) {
+      final fallback = await _bridgePromptTransport(
+        query,
+        language,
+        modality,
+        history,
+        existingTurn: turn,
+        priorHistoryOverride: priorHistory,
+      );
+      yield PromptStreamEvent(finalReply: fallback);
+      return;
+    }
+
+    final finalCitations = doneReply != null && doneReply.citations.isNotEmpty
+        ? doneReply.citations
+        : citations;
+    final finalDetails =
+        doneReply != null && doneReply.citationDetails.isNotEmpty
+        ? doneReply.citationDetails
+        : citationDetails;
+    final finalNkp = doneReply != null && doneReply.nkpPrecedents.isNotEmpty
+        ? doneReply.nkpPrecedents
+        : nkpPrecedents;
+    final finalThinking = (doneReply?.thinking.trim().isNotEmpty == true)
+        ? doneReply!.thinking.trim()
+        : thinkingBuf.toString().trim();
+    final finalSteps = doneReply != null && doneReply.toolSteps.isNotEmpty
+        ? doneReply.toolSteps
+        : toolSteps;
+    final finalUsedRag =
+        (doneReply?.usedRag ?? usedRag) && finalCitations.isNotEmpty;
+    final finalUsedNkp = (doneReply?.usedNkp ?? usedNkp) && finalNkp.isNotEmpty;
+    final finalLang = doneReply?.language ?? resolvedLang;
+    final finalTakeaways = doneReply?.takeaways;
+
+    if (turn.isTemporary) {
+      final now = DateTime.now().toUtc();
+      final tempUser = ChatMessage(
+        id: 'temp_u_${now.microsecondsSinceEpoch}',
+        userId: _effectiveUserId,
+        chatId: targetThreadId,
+        sender: sender,
+        content: query,
+        citations: const <String>[],
+        hasCanvasDoc: false,
+        canvasDocId: '',
+        flagged: false,
+        createdAt: now,
+      );
+      final tempAssistant = ChatMessage(
+        id: 'temp_a_${now.microsecondsSinceEpoch + 1}',
+        userId: _effectiveUserId,
+        chatId: targetThreadId,
+        sender: 'ASSISTANT',
+        content: finalAnswer,
+        citations: finalCitations,
+        citationDetails: finalDetails,
+        takeaways: finalTakeaways,
+        thinking: finalThinking,
+        toolSteps: finalSteps,
+        usedRag: finalUsedRag,
+        usedNkp: finalUsedNkp,
+        nkpPrecedents: finalNkp,
+        hasCanvasDoc: false,
+        canvasDocId: '',
+        flagged: false,
+        createdAt: now.add(const Duration(milliseconds: 1)),
+      );
+      if (mounted) {
+        final isViewingTarget = _activeThreadId == targetThreadId;
+        setState(() {
+          if (identical(_inFlightTurns[targetThreadId], turn)) {
+            _inFlightTurns.remove(targetThreadId);
+          }
+          if (isViewingTarget) {
+            _messages = <ChatMessage>[..._messages, tempUser, tempAssistant];
+          }
+        });
+        if (isViewingTarget) {
+          _scrollChatToBottom();
+        }
+      }
+      yield PromptStreamEvent(
+        finalReply: PromptRagReply(
+          answer: finalAnswer,
+          language: finalLang,
+          citations: finalCitations,
+          takeaways: tempAssistant.takeaways,
+          citationDetails: finalDetails,
+          provider: doneReply?.provider ?? 'fastapi-rag-stream',
+          model: doneReply?.model ?? '',
+          usedRag: finalUsedRag,
+          usedWebSearch: doneReply?.usedWebSearch ?? false,
+          usedNkp: finalUsedNkp,
+          nkpPrecedents: finalNkp,
+          thinking: finalThinking,
+          toolSteps: finalSteps,
+        ),
+      );
+      return;
+    }
+
+    try {
+      final result = await _chatService.appendTurn(
+        _effectiveUserId,
+        targetThreadId,
+        query,
+        assistantResponse: finalAnswer,
+        citations: finalCitations,
+        takeaways: finalTakeaways,
+        citationDetails: finalDetails,
+        thinking: finalThinking,
+        toolSteps: finalSteps,
+        usedRag: finalUsedRag,
+        usedNkp: finalUsedNkp,
+        nkpPrecedents: finalNkp,
+        sender: sender,
+        language: finalLang,
+      );
+      final persistedMessages = await _chatService.loadMessages(
+        _effectiveUserId,
+        targetThreadId,
+      );
+      final updatedThreads = await _chatService.loadThreads(_effectiveUserId);
+      if (mounted) {
+        final isViewingTarget = _activeThreadId == targetThreadId;
+        setState(() {
+          if (identical(_inFlightTurns[targetThreadId], turn)) {
+            _inFlightTurns.remove(targetThreadId);
+          }
+          _threads = updatedThreads;
+          if (isViewingTarget) {
+            _messages = persistedMessages;
+          }
+        });
+        if (isViewingTarget) {
+          _scrollChatToBottom();
+        }
+      }
+
+      yield PromptStreamEvent(
+        finalReply: PromptRagReply(
+          answer: result.assistantMessage.content,
+          language: result.thread.language,
+          citations: result.assistantMessage.citations,
+          takeaways: result.assistantMessage.takeaways,
+          citationDetails: result.assistantMessage.citationDetails,
+          provider: doneReply?.provider ?? 'fastapi-rag-stream',
+          model: doneReply?.model ?? '',
+          usedRag: result.assistantMessage.usedRag,
+          usedWebSearch: doneReply?.usedWebSearch ?? false,
+          usedNkp: result.assistantMessage.usedNkp,
+          nkpPrecedents: result.assistantMessage.nkpPrecedents,
+          thinking: result.assistantMessage.thinking,
+          toolSteps: result.assistantMessage.toolSteps,
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          if (identical(_inFlightTurns[targetThreadId], turn)) {
+            _inFlightTurns.remove(targetThreadId);
+          }
+        });
+      }
+      rethrow;
+    }
+  }
+
+  Future<PromptRagReply> _bridgePromptTransport(
+    String query,
+    String language,
+    PromptInputModality modality,
+    List<PromptMessageRecord> history, {
+    _InFlightTurn? existingTurn,
+    List<ChatMessage>? priorHistoryOverride,
+  }) async {
+    final effectiveLang = (_isNepali || language == 'NP') ? 'NP' : 'EN';
+    final sender = modality == PromptInputModality.liveVoice ? 'VOICE' : 'USER';
+    final turn = existingTurn ??
+        _beginInFlightTurn(
+          query: query,
+          sender: sender,
+          language: effectiveLang,
+        );
+    final targetThreadId = turn.threadId;
 
     try {
       _chatService.activeMemoryUserId = _effectiveUserId;
-      _chatService.activeMemoryChatId = _activeThreadId;
-      _chatService.activeTemporaryChat = _isTemporaryChat;
+      _chatService.activeMemoryChatId = turn.isTemporary ? null : targetThreadId;
+      _chatService.activeTemporaryChat = turn.isTemporary;
 
-      if (_isTemporaryChat) {
+      if (turn.isTemporary) {
         final tempReply = await _chatService.appendTurn(
           _effectiveUserId,
-          _activeThreadId ?? '',
+          targetThreadId,
           query,
           sender: sender,
           language: effectiveLang,
@@ -451,7 +895,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         final tempUser = ChatMessage(
           id: 'temp_u_${DateTime.now().microsecondsSinceEpoch}',
           userId: _effectiveUserId,
-          chatId: 'temp',
+          chatId: targetThreadId,
           sender: sender,
           content: query,
           citations: const <String>[],
@@ -461,15 +905,22 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           createdAt: DateTime.now(),
         );
         if (mounted) {
+          final isViewingTarget = _activeThreadId == targetThreadId;
           setState(() {
-            _pendingBridgeUserMessage = null;
-            _messages = <ChatMessage>[
-              ..._messages,
-              tempUser,
-              tempReply.assistantMessage,
-            ];
+            if (identical(_inFlightTurns[targetThreadId], turn)) {
+              _inFlightTurns.remove(targetThreadId);
+            }
+            if (isViewingTarget) {
+              _messages = <ChatMessage>[
+                ...(priorHistoryOverride ?? _messages),
+                tempUser,
+                tempReply.assistantMessage,
+              ];
+            }
           });
-          _scrollChatToBottom();
+          if (isViewingTarget) {
+            _scrollChatToBottom();
+          }
         }
         return PromptRagReply(
           answer: tempReply.assistantMessage.content,
@@ -477,32 +928,41 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           citations: tempReply.assistantMessage.citations,
           takeaways: tempReply.assistantMessage.takeaways,
           citationDetails: tempReply.assistantMessage.citationDetails,
+          thinking: tempReply.assistantMessage.thinking,
+          toolSteps: tempReply.assistantMessage.toolSteps,
+          usedRag: tempReply.assistantMessage.usedRag,
+          usedNkp: tempReply.assistantMessage.usedNkp,
+          nkpPrecedents: tempReply.assistantMessage.nkpPrecedents,
         );
       }
 
       final result = await _chatService.appendTurn(
         _effectiveUserId,
-        _activeThreadId ?? '',
+        targetThreadId,
         query,
         sender: sender,
         language: effectiveLang,
       );
       final persistedMessages = await _chatService.loadMessages(
         _effectiveUserId,
-        result.thread.id,
+        targetThreadId,
       );
       final updatedThreads = await _chatService.loadThreads(_effectiveUserId);
 
       if (mounted) {
+        final isViewingTarget = _activeThreadId == targetThreadId;
         setState(() {
-          _pendingBridgeUserMessage = null;
-          _activeThreadId = result.thread.id;
-          _messages = persistedMessages;
-          if (_threadsGeneration == submitGeneration) {
-            _threads = updatedThreads;
+          if (identical(_inFlightTurns[targetThreadId], turn)) {
+            _inFlightTurns.remove(targetThreadId);
+          }
+          _threads = updatedThreads;
+          if (isViewingTarget) {
+            _messages = persistedMessages;
           }
         });
-        _scrollChatToBottom();
+        if (isViewingTarget) {
+          _scrollChatToBottom();
+        }
       }
 
       return PromptRagReply(
@@ -511,25 +971,49 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         citations: result.assistantMessage.citations,
         takeaways: result.assistantMessage.takeaways,
         citationDetails: result.assistantMessage.citationDetails,
+        thinking: result.assistantMessage.thinking,
+        toolSteps: result.assistantMessage.toolSteps,
+        usedRag: result.assistantMessage.usedRag,
+        usedNkp: result.assistantMessage.usedNkp,
+        nkpPrecedents: result.assistantMessage.nkpPrecedents,
       );
     } catch (error) {
       if (mounted) {
         setState(() {
-          _pendingBridgeUserMessage = null;
+          if (identical(_inFlightTurns[targetThreadId], turn)) {
+            _inFlightTurns.remove(targetThreadId);
+          }
         });
       }
       rethrow;
     }
   }
 
-  void _scrollChatToBottom() {
+  void _scrollChatToBottom({bool immediate = false}) {
+    if (immediate) {
+      _chatScrollTimer?.cancel();
+      _chatScrollTimer = null;
+      _runChatScrollToBottom();
+      return;
+    }
+    if (_chatScrollTimer?.isActive ?? false) return;
+    _chatScrollTimer = Timer(const Duration(milliseconds: 90), () {
+      _chatScrollTimer = null;
+      _runChatScrollToBottom();
+    });
+  }
+
+  void _runChatScrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_chatScrollController.hasClients) {
         return;
       }
+      final maxExtent = _chatScrollController.position.maxScrollExtent;
+      final delta = (maxExtent - _chatScrollController.offset).abs();
+      if (delta <= 1.5) return;
       _chatScrollController.animateTo(
-        _chatScrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 220),
+        maxExtent,
+        duration: Duration(milliseconds: delta > 300 ? 280 : 210),
         curve: Curves.easeOutCubic,
       );
     });
@@ -547,7 +1031,6 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     setState(() {
       _activeThreadId = null;
       _messages = const <ChatMessage>[];
-      _pendingBridgeUserMessage = null;
       _queryController.clear();
     });
     unawaited(
@@ -578,9 +1061,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       setState(() {
         _activeThreadId = thread.id;
         _messages = loadedMessages;
-        _pendingBridgeUserMessage = null;
       });
-      _scrollChatToBottom();
+      _scrollChatToBottom(immediate: true);
     } catch (error) {
       debugPrint('Wakil select thread warning: $error');
       _showFeedbackSnackBar(
@@ -629,11 +1111,11 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           if (!mounted) {
             return;
           }
+          _inFlightTurns.remove(thread.id);
           if (_activeThreadId == thread.id) {
             setState(() {
               _activeThreadId = null;
               _messages = const <ChatMessage>[];
-              _pendingBridgeUserMessage = null;
             });
           }
           await _refreshThreads();
@@ -756,11 +1238,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final activeInFlight = _activeThreadId == null
+        ? null
+        : _inFlightTurns[_activeThreadId!];
     final hasActiveConversation = _usesExternalPromptBackend
         ? (_backendService.hasMessages || _backendService.isSending)
-        : (_messages.isNotEmpty ||
-              _pendingBridgeUserMessage != null ||
-              _backendService.isSending);
+        : (_messages.isNotEmpty || activeInFlight != null);
 
     return Scaffold(
       key: const Key('citizen_workspace_screen'),
@@ -1055,9 +1538,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   Widget _buildActiveConversationView() {
     final isSending = _backendService.isSending;
-    final hasStreamingAssistant = _backendService.messages.any(
+    final streamingAssistants = _backendService.messages.where(
       (msg) => msg.sender == 'ASSISTANT' && msg.isStreaming,
     );
+    final hasStreamingAssistant = streamingAssistants.isNotEmpty;
+    final activeInFlight = _activeThreadId == null
+        ? null
+        : _inFlightTurns[_activeThreadId!];
 
     final List<Widget> threadItems = _usesExternalPromptBackend
         ? [
@@ -1068,10 +1555,13 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           ]
         : [
             for (final msg in _messages) _buildChatMessageBubble(msg),
-            if (_pendingBridgeUserMessage != null)
-              _buildPromptMessageBubble(_pendingBridgeUserMessage!),
-            if (isSending && !hasStreamingAssistant)
-              _buildAssistantLoadingBubble(),
+            if (activeInFlight != null) ...[
+              _buildChatMessageBubble(activeInFlight.userMessage),
+              _buildChatMessageBubble(
+                activeInFlight.assistantMessage,
+                startedAtOverride: activeInFlight.startedAt,
+              ),
+            ],
           ];
 
     // Clean Gemini active thread view: NO redundant double headers or static badges.
@@ -1126,7 +1616,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
-  Widget _buildChatMessageBubble(ChatMessage message) {
+  Widget _buildChatMessageBubble(
+    ChatMessage message, {
+    DateTime? startedAtOverride,
+  }) {
     if (message.sender == 'ASSISTANT') {
       return _buildAssistantBubble(
         bubbleKey: ValueKey<String>('chat_assistant_message_${message.id}'),
@@ -1142,6 +1635,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         usedRag: message.usedRag,
         usedNkp: message.usedNkp,
         nkpPrecedents: message.nkpPrecedents,
+        startedAtOverride: startedAtOverride,
       );
     }
     return _buildUserBubble(
@@ -1398,7 +1892,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
           minChildSize: 0.45,
           maxChildSize: 0.92,
           builder: (_, scrollCtrl) => Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              14,
+              16,
+              16 + MediaQuery.viewInsetsOf(ctx).bottom,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1597,6 +2096,11 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 20,
+          ),
           backgroundColor: AppColors.surfacePure,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
@@ -1605,59 +2109,67 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
             _tr('Create in Canvas', 'क्यान्भासमा बनाउनुहोस्'),
             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final t in const <(String, String)>[
-                    ('agreement', 'Agreement'),
-                    ('notice', 'Notice'),
-                    ('letter', 'Letter'),
-                    ('petition', 'Petition'),
-                    ('contract', 'Contract'),
-                    ('policy', 'Policy'),
-                  ])
-                    ChoiceChip(
-                      label: Text(t.$2, style: const TextStyle(fontSize: 12)),
-                      selected: docType == t.$1,
-                      onSelected: (_) => setDialogState(() => docType = t.$1),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final t in const <(String, String)>[
+                      ('agreement', 'Agreement'),
+                      ('notice', 'Notice'),
+                      ('letter', 'Letter'),
+                      ('petition', 'Petition'),
+                      ('contract', 'Contract'),
+                      ('policy', 'Policy'),
+                    ])
+                      ChoiceChip(
+                        label: Text(t.$2, style: const TextStyle(fontSize: 12)),
+                        selected: docType == t.$1,
+                        onSelected: (_) => setDialogState(() => docType = t.$1),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: ctrl,
+                  minLines: 2,
+                  maxLines: 4,
+                  autofocus: false,
+                  decoration: InputDecoration(
+                    hintText: _tr(
+                      'Describe the document (official Nepal templates apply automatically)…',
+                      'कागजातको विवरण लेख्नुहोस् (आधिकारिक ढाँचा स्वतः प्रयोग हुन्छ)…',
                     ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: ctrl,
-                maxLines: 3,
-                autofocus: true,
-                decoration: InputDecoration(
-                  hintText: _tr(
-                    'Describe the document (official Nepal templates apply automatically)…',
-                    'कागजातको विवरण लेख्नुहोस् (आधिकारिक ढाँचा स्वतः प्रयोग हुन्छ)…',
                   ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () async {
-                    final picked = await _pickOfficialTemplate(docType: docType);
-                    if (picked != null && picked.isNotEmpty) {
-                      ctrl.text = picked;
-                    }
-                  },
-                  icon: const Icon(Icons.library_books_outlined, size: 17),
-                  label: Text(
-                    _tr('Browse official templates', 'आधिकारिक ढाँचाहरू'),
-                    style: const TextStyle(fontSize: 12.5),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      final picked = await _pickOfficialTemplate(
+                        docType: docType,
+                      );
+                      if (picked != null && picked.isNotEmpty) {
+                        ctrl.text = picked;
+                      }
+                    },
+                    icon: const Icon(Icons.library_books_outlined, size: 17),
+                    label: Text(
+                      _tr('Browse official templates', 'आधिकारिक ढाँचाहरू'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -1894,6 +2406,35 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         ),
       ),
     );
+  }
+
+  static final RegExp _draftCueRegex = RegExp(
+    r'\b(?:agreement|contract|lease\s+deed|nda|affidavit|petition|legal\s+notice|'
+    r'demand\s+notice|termination\s+notice|written\s+notice|formal\s+letter|'
+    r'power\s+of\s+attorney|memorandum\s+of\s+association|articles\s+of\s+association|'
+    r'whereas|hereinafter|witnesseth|subject\s*:|dear\s+(?:sir|madam|mr|ms)|'
+    r'to,\s*\n)\b|(?:फिरादपत्र|प्रतिउत्तर|निवेदन|सम्झौता|करार|सूचना|वारेसनामा|'
+    r'प्रबन्धपत्र|नियमावली|विषय\s*:|महोदय|शपथपत्र|लिखित\s*जवाफ)',
+    caseSensitive: false,
+  );
+
+  /// Shows "Open in Canvas" only for grounded substantive legal analyses or
+  /// genuine document/draft content — never on casual or personal advice.
+  static bool shouldShowOpenInCanvas({
+    required bool hasCanvas,
+    required String content,
+    required List<String> citations,
+    required bool usedRag,
+    required bool usedNkp,
+    required List<NkpPrecedentItem> nkpPrecedents,
+  }) {
+    if (hasCanvas) return false;
+    final trimmed = content.trim();
+    if (trimmed.length < 280) return false;
+    final hasGrounding =
+        (usedRag && citations.isNotEmpty) || (usedNkp && nkpPrecedents.isNotEmpty);
+    if (hasGrounding && trimmed.length >= 420) return true;
+    return _draftCueRegex.hasMatch(trimmed);
   }
 
   /// Opens the verbatim statute sheet for a tapped citation chip (`US-32`).
@@ -2179,10 +2720,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     bool usedRag = false,
     bool usedNkp = false,
     List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
+    DateTime? startedAtOverride,
   }) {
     final canvasParsed = CanvasDocParser.parse(content);
     final displayContent = canvasParsed.surroundingText;
     final hasThinking = thinking.trim().isNotEmpty || toolSteps.isNotEmpty;
+    final showThinking = hasThinking || isStreaming;
     final isVerified =
         (usedRag && citations.isNotEmpty) || (usedNkp && nkpPrecedents.isNotEmpty);
     final parsed = canvasParsed.hasCanvas
@@ -2224,14 +2767,15 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   ? _tr('Streaming...', 'प्रसारण हुँदै...')
                   : _tr('Nepali Law V2.4', 'नेपाली कानुन'),
             ),
-            if (hasThinking) ...[
+            if (showThinking) ...[
               const SizedBox(height: 8),
-              _ThinkingDisclosure(
+              ThinkingDisclosure(
                 key: ValueKey<String>('thinking_block_$messageId'),
                 thinking: thinking,
                 toolSteps: toolSteps,
                 isStreaming: isStreaming,
                 isNepali: _isNepali,
+                startedAt: startedAtOverride,
               ),
             ],
             if (leadSummary.isNotEmpty || hasFallbackBody) ...[
@@ -2358,53 +2902,71 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 ],
               ),
               const SizedBox(height: 6),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (int i = 0; i < citations.length; i++) ...[
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => _showStatuteCitationForLabel(
-                          citations[i],
-                          citationDetails,
-                        ),
-                        child: Container(
-                          key: ValueKey<String>(
-                            'us17_citation_${messageId}_$i',
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceLow,
-                            borderRadius: BorderRadius.circular(9999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.link_rounded,
-                                size: 12,
-                                color: AppColors.textSecondary,
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                citations[i],
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: AppColors.textPrimary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (i < citations.length - 1) const SizedBox(width: 6),
-                    ],
+              ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (bounds) => const LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: <Color>[
+                    Colors.white,
+                    Colors.white,
+                    Color(0x00FFFFFF),
                   ],
+                  stops: <double>[0.0, 0.9, 1.0],
+                ).createShader(bounds),
+                child: SingleChildScrollView(
+                  key: ValueKey<String>('statutory_sources_scroll_$messageId'),
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                  padding: const EdgeInsets.only(right: 18),
+                  child: Row(
+                    children: [
+                      for (int i = 0; i < citations.length; i++) ...[
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => _showStatuteCitationForLabel(
+                            citations[i],
+                            citationDetails,
+                          ),
+                          child: Container(
+                            key: ValueKey<String>(
+                              'us17_citation_${messageId}_$i',
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 11,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceLow,
+                              borderRadius: BorderRadius.circular(9999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.link_rounded,
+                                  size: 12,
+                                  color: AppColors.textSecondary,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  citations[i],
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (i < citations.length - 1) const SizedBox(width: 6),
+                      ],
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -2433,55 +2995,76 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 ],
               ),
               const SizedBox(height: 6),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (int i = 0; i < nkpPrecedents.length; i++) ...[
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => _showNkpPrecedentSheet(nkpPrecedents[i]),
-                        child: Container(
-                          key: ValueKey<String>(
-                            'nkp_precedent_${messageId}_$i',
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceLow,
-                            borderRadius: BorderRadius.circular(9999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.gavel_outlined,
-                                size: 12,
-                                color: AppColors.textSecondary,
-                              ),
-                              const SizedBox(width: 5),
-                              ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 200),
-                                child: Text(
-                                  nkpPrecedents[i].displayLabel,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w500,
-                                    color: AppColors.textPrimary,
+              ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (bounds) => const LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: <Color>[
+                    Colors.white,
+                    Colors.white,
+                    Color(0x00FFFFFF),
+                  ],
+                  stops: <double>[0.0, 0.9, 1.0],
+                ).createShader(bounds),
+                child: SingleChildScrollView(
+                  key: ValueKey<String>('nkp_precedents_scroll_$messageId'),
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                  padding: const EdgeInsets.only(right: 18),
+                  child: Row(
+                    children: [
+                      for (int i = 0; i < nkpPrecedents.length; i++) ...[
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => _showNkpPrecedentSheet(nkpPrecedents[i]),
+                          child: Container(
+                            key: ValueKey<String>(
+                              'nkp_precedent_${messageId}_$i',
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 11,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceLow,
+                              borderRadius: BorderRadius.circular(9999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.gavel_outlined,
+                                  size: 12,
+                                  color: AppColors.textSecondary,
+                                ),
+                                const SizedBox(width: 5),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 200,
+                                  ),
+                                  child: Text(
+                                    nkpPrecedents[i].displayLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: AppColors.textPrimary,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                      if (i < nkpPrecedents.length - 1) const SizedBox(width: 6),
+                        if (i < nkpPrecedents.length - 1)
+                          const SizedBox(width: 6),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ],
@@ -2528,7 +3111,14 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     label: _tr('Share', 'सेयर'),
                     onTap: () => _handleShareOpinion(content, citations),
                   ),
-                  if (!canvasParsed.hasCanvas && content.trim().length > 260)
+                  if (shouldShowOpenInCanvas(
+                    hasCanvas: canvasParsed.hasCanvas,
+                    content: displayContent,
+                    citations: citations,
+                    usedRag: usedRag,
+                    usedNkp: usedNkp,
+                    nkpPrecedents: nkpPrecedents,
+                  ))
                     _buildActionChipButton(
                       buttonKey: ValueKey<String>('action_canvas_$messageId'),
                       icon: Icons.description_outlined,
@@ -2614,35 +3204,15 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           _buildAssistantBubbleHeader(
-            tagLabel: _tr('Analyzing Statutes', 'ऐन विश्लेषण'),
+            tagLabel: _tr('Streaming...', 'प्रसारण हुँदै...'),
           ),
-          const SizedBox(height: 10),
-          Row(
+          const SizedBox(height: 8),
+          ThinkingDisclosure(
             key: const Key('chat_loading_indicator'),
-            children: [
-              const SizedBox(
-                width: 15,
-                height: 15,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  _tr(
-                    'Consulting Nepalese statutes...',
-                    'नेपाली ऐन तथा संहिता विश्लेषण गरिँदै...',
-                  ),
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w400,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-              ),
-            ],
+            thinking: '',
+            toolSteps: const <String>[],
+            isStreaming: true,
+            isNepali: _isNepali,
           ),
         ],
       ),
@@ -3214,6 +3784,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     required DateTime updatedAt,
     required bool pinned,
     required bool isSelected,
+    bool isStreaming = false,
     required VoidCallback onTap,
     VoidCallback? onLongPress,
   }) {
@@ -3258,6 +3829,17 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                       ),
                     ),
                   ),
+                  if (isStreaming) ...[
+                    const SizedBox(width: 6),
+                    const SizedBox(
+                      width: 10,
+                      height: 10,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.5,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
                   if (pinned) ...[
                     const SizedBox(width: 6),
                     const Icon(
@@ -3310,6 +3892,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
 
   Widget _buildChatThreadTile(ChatThread thread) {
     final isSelected = thread.id == _activeThreadId;
+    final isStreaming = _inFlightTurns.containsKey(thread.id);
     return _buildRecentPreviewTile(
       tileKey: Key('chat_thread_tile_${thread.id}'),
       title: thread.title,
@@ -3317,6 +3900,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       updatedAt: thread.updatedAt,
       pinned: thread.pinned,
       isSelected: isSelected,
+      isStreaming: isStreaming,
       onTap: () => unawaited(_selectThread(thread)),
       onLongPress: () => _showThreadOptionsSheet(thread),
     );
@@ -3564,7 +4148,6 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   if (_isTemporaryChat) {
                     _activeThreadId = null;
                     _messages = const <ChatMessage>[];
-                    _pendingBridgeUserMessage = null;
                   }
                 });
               },
@@ -3806,180 +4389,20 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   }
 }
 
-class _ThinkingDisclosure extends StatefulWidget {
-  final String thinking;
-  final List<String> toolSteps;
-  final bool isStreaming;
-  final bool isNepali;
+class _InFlightTurn {
+  final String threadId;
+  final bool isTemporary;
+  final DateTime startedAt;
+  final ChatMessage userMessage;
+  ChatMessage assistantMessage;
 
-  const _ThinkingDisclosure({
-    super.key,
-    required this.thinking,
-    required this.toolSteps,
-    required this.isStreaming,
-    required this.isNepali,
+  _InFlightTurn({
+    required this.threadId,
+    required this.isTemporary,
+    required this.startedAt,
+    required this.userMessage,
+    required this.assistantMessage,
   });
-
-  @override
-  State<_ThinkingDisclosure> createState() => _ThinkingDisclosureState();
-}
-
-class _ThinkingDisclosureState extends State<_ThinkingDisclosure> {
-  bool _expanded = false;
-
-  String _previewLabel() {
-    if (widget.isStreaming) {
-      if (widget.toolSteps.isNotEmpty) {
-        return widget.toolSteps.last;
-      }
-      final lines = widget.thinking
-          .split('\n')
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-      if (lines.isNotEmpty) {
-        return lines.last;
-      }
-      return widget.isNepali ? 'सोच्दै...' : 'Thinking...';
-    }
-    if (widget.thinking.trim().isNotEmpty) {
-      return widget.isNepali ? 'सोचाइ प्रक्रिया हेर्नुहोस्' : 'Show thinking';
-    }
-    return widget.isNepali
-        ? '${widget.toolSteps.length} चरण प्रयोग गरियो'
-        : '${widget.toolSteps.length} search step(s)';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: () => setState(() => _expanded = !_expanded),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (widget.isStreaming)
-                  const Padding(
-                    padding: EdgeInsets.only(right: 6),
-                    child: SizedBox(
-                      width: 11,
-                      height: 11,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.5,
-                        color: AppColors.textMuted,
-                      ),
-                    ),
-                  )
-                else
-                  const Padding(
-                    padding: EdgeInsets.only(right: 5),
-                    child: Icon(
-                      Icons.auto_awesome_outlined,
-                      size: 13,
-                      color: AppColors.textMuted,
-                    ),
-                  ),
-                Flexible(
-                  child: Text(
-                    _previewLabel(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                      color: AppColors.textMuted,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 2),
-                AnimatedRotation(
-                  turns: _expanded ? 0.5 : 0.0,
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOutCubic,
-                  child: const Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 18,
-                    color: AppColors.textMuted,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.topLeft,
-          child: _expanded
-              ? Padding(
-                  padding: const EdgeInsets.fromLTRB(6, 4, 4, 6),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                    decoration: const BoxDecoration(
-                      border: Border(
-                        left: BorderSide(color: AppColors.hairline, width: 2),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final step in widget.toolSteps)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 4),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Padding(
-                                  padding: EdgeInsets.only(top: 3),
-                                  child: Icon(
-                                    Icons.search_rounded,
-                                    size: 12,
-                                    color: AppColors.textMuted,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    step,
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      height: 1.38,
-                                      color: AppColors.textSecondary,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        if (widget.thinking.trim().isNotEmpty) ...[
-                          if (widget.toolSteps.isNotEmpty)
-                            const SizedBox(height: 4),
-                          Text(
-                            widget.thinking.trim(),
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              height: 1.48,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                )
-              : const SizedBox.shrink(),
-        ),
-      ],
-    );
-  }
 }
 
 class _RenameThreadDialog extends StatefulWidget {
@@ -4033,6 +4456,8 @@ class _RenameThreadDialogState extends State<_RenameThreadDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
       backgroundColor: AppColors.surfacePure,
       surfaceTintColor: Colors.transparent,
       title: Text(
