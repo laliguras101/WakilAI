@@ -132,6 +132,8 @@ class _CanvasDocumentScreenState extends State<CanvasDocumentScreen> {
     final next = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
         backgroundColor: AppColors.surfacePure,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         title: Text(
