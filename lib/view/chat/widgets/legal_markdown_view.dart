@@ -592,7 +592,7 @@ List<_MdBlock> _parseBlocks(String raw) {
     }
 
     // Headings
-    final hMatch = RegExp(r'^(#{1,3})\s+(.+)$').firstMatch(trimmed);
+    final hMatch = RegExp(r'^(#{1,6})\s+(.+)$').firstMatch(trimmed);
     if (hMatch != null) {
       flushPara();
       final lvl = hMatch.group(1)!.length;
@@ -694,27 +694,76 @@ TextSpan _buildInlineSpan(
         ),
       );
     } else if (code != null) {
-      spans.add(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceLow,
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Text(
-              code,
-              style: baseStyle.copyWith(
-                fontFamily: 'monospace',
-                fontSize: (baseStyle.fontSize ?? 15) - 1.5,
-                height: 1.25,
-                color: AppColors.textPrimary,
+      final trimmedCode = code.trim();
+      final wrappedCit = RegExp(r'^\[([^\[\]]+)\]$').firstMatch(trimmedCode);
+      final innerCit = wrappedCit?.group(1)?.trim();
+      final looksLikeCitation =
+          innerCit != null &&
+          !RegExp(r'^(PLACEHOLDER|unclear)$', caseSensitive: false)
+              .hasMatch(innerCit) &&
+          (innerCit.contains(',') ||
+              innerCit.contains('Sec') ||
+              innerCit.contains('Art') ||
+              innerCit.contains('ऐन') ||
+              innerCit.contains('संहिता') ||
+              innerCit.contains('संविधान'));
+      if (looksLikeCitation) {
+        spans.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: GestureDetector(
+              onTap: onCitationTap == null
+                  ? null
+                  : () => onCitationTap(innerCit),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceLow,
+                    borderRadius: BorderRadius.circular(9999),
+                    border: Border.all(color: AppColors.hairline, width: 0.7),
+                  ),
+                  child: Text(
+                    innerCit,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      height: 1.2,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      );
+        );
+      } else {
+        spans.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceLow,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                code,
+                style: baseStyle.copyWith(
+                  fontFamily: 'monospace',
+                  fontSize: (baseStyle.fontSize ?? 15) - 1.5,
+                  height: 1.25,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+            ),
+          ),
+        );
+      }
     } else if (webTitle != null) {
       spans.add(
         WidgetSpan(
