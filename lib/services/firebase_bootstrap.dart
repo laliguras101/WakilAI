@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
@@ -32,6 +33,9 @@ class FirebaseBootstrapState {
   /// Target Firestore database ID configured for Wakil.
   final String firestoreDatabaseId;
 
+  /// Whether Firebase App Check (`Play Integrity` / `Debug`) activated safely.
+  final bool isAppCheckActivated;
+
   /// Diagnostic reason when running in [FirebaseBackendMode.localFallback].
   final String? failureReason;
 
@@ -44,6 +48,7 @@ class FirebaseBootstrapState {
     required this.mode,
     required this.firestoreDatabaseId,
     required this.checkedAt,
+    this.isAppCheckActivated = false,
     this.appName,
     this.projectId,
     this.failureReason,
@@ -114,6 +119,7 @@ class FirebaseBootstrap {
     String firestoreDatabaseId = defaultFirestoreDatabaseId,
     bool forceLocalFallback = false,
     bool configureEmulators = false,
+    bool enableAppCheck = true,
     String emulatorHost = '127.0.0.1',
     int firestoreEmulatorPort = 8085,
     int authEmulatorPort = 9099,
@@ -143,6 +149,7 @@ class FirebaseBootstrap {
       appName: appName,
       firestoreDatabaseId: firestoreDatabaseId,
       configureEmulators: configureEmulators,
+      enableAppCheck: enableAppCheck,
       emulatorHost: emulatorHost,
       firestoreEmulatorPort: firestoreEmulatorPort,
       authEmulatorPort: authEmulatorPort,
@@ -160,6 +167,7 @@ class FirebaseBootstrap {
     required String? appName,
     required String firestoreDatabaseId,
     required bool configureEmulators,
+    required bool enableAppCheck,
     required String emulatorHost,
     required int firestoreEmulatorPort,
     required int authEmulatorPort,
@@ -181,12 +189,21 @@ class FirebaseBootstrap {
         _emulatorsConfigured = true;
       }
 
+      var appCheckActivated = false;
+      if (enableAppCheck &&
+          !configureEmulators &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android) {
+        appCheckActivated = await _activateAppCheckSafely(app);
+      }
+
       _state = FirebaseBootstrapState(
         isInitialized: true,
         mode: FirebaseBackendMode.live,
         appName: app.name,
         projectId: app.options.projectId,
         firestoreDatabaseId: firestoreDatabaseId,
+        isAppCheckActivated: appCheckActivated,
         checkedAt: DateTime.now(),
       );
       return _state;
@@ -228,6 +245,23 @@ class FirebaseBootstrap {
     }
 
     return Firebase.initializeApp(name: appName, options: options);
+  }
+
+  static Future<bool> _activateAppCheckSafely(FirebaseApp app) async {
+    try {
+      final appCheck = FirebaseAppCheck.instanceFor(app: app);
+      await appCheck.activate(
+        providerAndroid: kDebugMode
+            ? const AndroidDebugProvider()
+            : const AndroidPlayIntegrityProvider(),
+      );
+      return true;
+    } catch (error) {
+      // Never block app startup if Play Integrity SHA-256 or debug token has not
+      // been registered in Firebase Console yet (`US-63`).
+      debugPrint('Wakil Firebase App Check activation skipped: $error');
+      return false;
+    }
   }
 
   static Future<void> _configureLocalEmulators({
