@@ -101,4 +101,6 @@ backend/data/*.db-shm
 backend/data/*.db-wal
 backend/data/raw/
 backend/data/templates_files/
+docker/qdrant_storage/
+.run_logs/
 artifacts/

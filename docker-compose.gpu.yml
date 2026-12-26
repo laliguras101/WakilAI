@@ -1,0 +1,15 @@
+# Enable NVIDIA GPU passthrough for WakilAI FastAPI (Qwen3-Embedding-0.6B on CUDA).
+# Requires NVIDIA Container Toolkit (Linux) or Docker Desktop with WSL2 backend (Windows).
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+
+services:
+  wakil-api:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
