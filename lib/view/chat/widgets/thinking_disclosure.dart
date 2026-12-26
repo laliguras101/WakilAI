@@ -447,13 +447,10 @@ class _ThinkingDisclosureState extends State<ThinkingDisclosure> {
                   ),
                 Flexible(
                   child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 180),
-                    layoutBuilder: (currentChild, previousChildren) => Stack(
+                    duration: const Duration(milliseconds: 140),
+                    layoutBuilder: (currentChild, _) => Align(
                       alignment: Alignment.centerLeft,
-                      children: [
-                        ...previousChildren,
-                        if (currentChild != null) currentChild,
-                      ],
+                      child: currentChild ?? const SizedBox.shrink(),
                     ),
                     child: Text(
                       previewHeading,

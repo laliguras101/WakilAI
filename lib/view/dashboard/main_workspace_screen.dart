@@ -1,11 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../constants/app_colors.dart';
 import '../../models/canvas_document.dart';
+import '../../models/clarifying_choices.dart';
 import '../../models/prompt_models.dart';
+import '../../services/backend_auth_headers.dart';
+import '../../services/backend_discovery.dart';
 import '../../services/canvas_service.dart';
 import '../../services/chat_history_service.dart';
 import '../../services/dictation_service.dart';
@@ -18,6 +23,7 @@ import '../../services/user_memory_service.dart';
 import '../../widgets/modern_ui.dart';
 import '../../widgets/wakil_logo.dart';
 import '../canvas/canvas_document_screen.dart';
+import '../chat/widgets/clarifying_choices_card.dart';
 import '../chat/widgets/floating_prompt_bar.dart';
 import '../chat/widgets/legal_markdown_view.dart';
 import '../chat/widgets/statute_citation_bottom_sheet.dart';
@@ -31,6 +37,7 @@ import '../widgets/bouncy_press.dart';
 class MainWorkspaceScreen extends StatefulWidget {
   final String userIdentifier;
   final VoidCallback? onSignOut;
+  final VoidCallback? onOpenAdminConsole;
   final ChatHistoryService? chatHistoryService;
   final PromptBackendService? promptBackendService;
   final DictationService? dictationService;
@@ -42,6 +49,7 @@ class MainWorkspaceScreen extends StatefulWidget {
     super.key,
     this.userIdentifier = '',
     this.onSignOut,
+    this.onOpenAdminConsole,
     this.chatHistoryService,
     this.promptBackendService,
     this.dictationService,
@@ -49,6 +57,24 @@ class MainWorkspaceScreen extends StatefulWidget {
     this.initialLanguage = 'EN',
     this.onLanguageChanged,
   });
+
+  /// Shows "Open in Canvas" only for genuine standalone drafted documents
+  /// (when `<canvas-doc>` was omitted), never for ordinary legal Q&A answers.
+  static bool shouldShowOpenInCanvas({
+    required bool hasCanvas,
+    required String content,
+    required List<String> citations,
+    required bool usedRag,
+    required bool usedNkp,
+    required List<NkpPrecedentItem> nkpPrecedents,
+  }) => _MainWorkspaceScreenState.shouldShowOpenInCanvas(
+    hasCanvas: hasCanvas,
+    content: content,
+    citations: citations,
+    usedRag: usedRag,
+    usedNkp: usedNkp,
+    nkpPrecedents: nkpPrecedents,
+  );
 
   @override
   State<MainWorkspaceScreen> createState() => _MainWorkspaceScreenState();
@@ -102,6 +128,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   bool _hasUserLanguageChange = false;
   int _threadsGeneration = 0;
   Timer? _chatScrollTimer;
+  double _drawerDragDx = 0;
   int _lastMessageCount = 0;
   int _lastTailContentLength = 0;
   int _lastTailThinkingLength = 0;
@@ -1249,7 +1276,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       key: const Key('citizen_workspace_screen'),
       backgroundColor: AppColors.surfacePure,
       drawerScrimColor: Colors.black.withValues(alpha: 0.24),
-      drawerEdgeDragWidth: MediaQuery.sizeOf(context).width * 0.9,
+      drawerEdgeDragWidth: 24.0,
       onDrawerChanged: (isOpened) {
         if (isOpened) {
           _queryFocusNode.unfocus();
@@ -1290,7 +1317,34 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                       : const SizedBox.shrink(),
                 ),
                 Expanded(
-                  child: AnimatedSwitcher(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onHorizontalDragStart: (_) {
+                      _drawerDragDx = 0;
+                    },
+                    onHorizontalDragUpdate: (details) {
+                      _drawerDragDx += details.delta.dx;
+                    },
+                    onHorizontalDragEnd: (details) {
+                      final vx = details.primaryVelocity ?? 0;
+                      final shouldOpen =
+                          _drawerDragDx > 56 ||
+                          (vx > 380 && _drawerDragDx > 20);
+                      _drawerDragDx = 0;
+                      if (shouldOpen) {
+                        final ctx = _scaffoldBodyContext;
+                        if (ctx != null && ctx.mounted) {
+                          final scaffold = Scaffold.maybeOf(ctx);
+                          if (scaffold != null && !scaffold.isDrawerOpen) {
+                            scaffold.openDrawer();
+                          }
+                        }
+                      }
+                    },
+                    onHorizontalDragCancel: () {
+                      _drawerDragDx = 0;
+                    },
+                    child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 340),
                     reverseDuration: const Duration(milliseconds: 220),
                     switchInCurve: Curves.easeOutCubic,
@@ -1342,6 +1396,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                           : _buildEmptyStarterView(),
                     ),
                   ),
+                ),
                 ),
                 if (_memoryService.lastEvent != null)
                   Padding(
@@ -1546,23 +1601,38 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         ? null
         : _inFlightTurns[_activeThreadId!];
 
-    final List<Widget> threadItems = _usesExternalPromptBackend
-        ? [
-            for (final msg in _backendService.messages)
-              _buildPromptMessageBubble(msg),
-            if (isSending && !hasStreamingAssistant)
-              _buildAssistantLoadingBubble(),
-          ]
-        : [
-            for (final msg in _messages) _buildChatMessageBubble(msg),
-            if (activeInFlight != null) ...[
-              _buildChatMessageBubble(activeInFlight.userMessage),
-              _buildChatMessageBubble(
-                activeInFlight.assistantMessage,
-                startedAtOverride: activeInFlight.startedAt,
-              ),
-            ],
-          ];
+    final List<Widget> threadItems;
+    if (_usesExternalPromptBackend) {
+      final msgs = _backendService.messages;
+      threadItems = [
+        for (var i = 0; i < msgs.length; i++)
+          _buildPromptMessageBubble(
+            msgs[i],
+            hasLaterUserMessage: msgs
+                .skip(i + 1)
+                .any((m) => m.sender != 'ASSISTANT'),
+          ),
+        if (isSending && !hasStreamingAssistant)
+          _buildAssistantLoadingBubble(),
+      ];
+    } else {
+      threadItems = [
+        for (var i = 0; i < _messages.length; i++)
+          _buildChatMessageBubble(
+            _messages[i],
+            hasLaterUserMessage:
+                activeInFlight != null ||
+                _messages.skip(i + 1).any((m) => m.sender != 'ASSISTANT'),
+          ),
+        if (activeInFlight != null) ...[
+          _buildChatMessageBubble(activeInFlight.userMessage),
+          _buildChatMessageBubble(
+            activeInFlight.assistantMessage,
+            startedAtOverride: activeInFlight.startedAt,
+          ),
+        ],
+      ];
+    }
 
     // Clean Gemini active thread view: NO redundant double headers or static badges.
     return Center(
@@ -1586,7 +1656,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
-  Widget _buildPromptMessageBubble(PromptMessageRecord message) {
+  Widget _buildPromptMessageBubble(
+    PromptMessageRecord message, {
+    bool hasLaterUserMessage = false,
+  }) {
     if (message.sender == 'ASSISTANT') {
       return _buildAssistantBubble(
         bubbleKey: ValueKey<String>('us17_assistant_message_${message.id}'),
@@ -1602,6 +1675,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         usedRag: message.usedRag,
         usedNkp: message.usedNkp,
         nkpPrecedents: message.nkpPrecedents,
+        hasLaterUserMessage: hasLaterUserMessage,
       );
     }
     final isVoice =
@@ -1619,6 +1693,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   Widget _buildChatMessageBubble(
     ChatMessage message, {
     DateTime? startedAtOverride,
+    bool hasLaterUserMessage = false,
   }) {
     if (message.sender == 'ASSISTANT') {
       return _buildAssistantBubble(
@@ -1636,6 +1711,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         usedNkp: message.usedNkp,
         nkpPrecedents: message.nkpPrecedents,
         startedAtOverride: startedAtOverride,
+        hasLaterUserMessage: hasLaterUserMessage,
       );
     }
     return _buildUserBubble(
@@ -2362,7 +2438,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     String content,
     List<String> citations,
   ) async {
-    final buffer = StringBuffer(content.trim());
+    final cleanContent = ClarifyingChoicesParser.stripRawTag(content);
+    final buffer = StringBuffer(cleanContent);
     if (citations.isNotEmpty) {
       buffer.writeln('\n\nCitations: ${citations.join(' • ')}');
     }
@@ -2386,9 +2463,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     String content,
     List<String> citations,
   ) async {
+    final cleanContent = ClarifyingChoicesParser.stripRawTag(content);
     final buffer = StringBuffer()
       ..writeln('WakilAI — Legal Assessment (Nepal)')
-      ..writeln(content.trim());
+      ..writeln(cleanContent);
     if (citations.isNotEmpty) {
       buffer.writeln('\nStatutory Sources: ${citations.join(' | ')}');
     }
@@ -2408,18 +2486,44 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     );
   }
 
-  static final RegExp _draftCueRegex = RegExp(
-    r'\b(?:agreement|contract|lease\s+deed|nda|affidavit|petition|legal\s+notice|'
-    r'demand\s+notice|termination\s+notice|written\s+notice|formal\s+letter|'
-    r'power\s+of\s+attorney|memorandum\s+of\s+association|articles\s+of\s+association|'
-    r'whereas|hereinafter|witnesseth|subject\s*:|dear\s+(?:sir|madam|mr|ms)|'
-    r'to,\s*\n)\b|(?:फिरादपत्र|प्रतिउत्तर|निवेदन|सम्झौता|करार|सूचना|वारेसनामा|'
-    r'प्रबन्धपत्र|नियमावली|विषय\s*:|महोदय|शपथपत्र|लिखित\s*जवाफ)',
+  static final RegExp _draftBoilerplateRegex = RegExp(
+    r'\b(?:whereas|hereinafter|witnesseth|in\s+witness\s+whereof|'
+    r'now\s+therefore|party\s+of\s+the\s+first\s+part|'
+    r'party\s+of\s+the\s+second\s+part)\b|'
+    r'(?:प्रथम\s+पक्ष|दोस्रो\s+पक्ष|देहाय\s+बमोजिम|तपसिल\s*[:：])',
     caseSensitive: false,
   );
+  static final RegExp _draftHeaderRegex = RegExp(
+    r'(?:^|\n)\s*(?:subject\s*:|dear\s+(?:sir|madam|mr|ms)|to,\s*(?:\n|$)|'
+    r'विषय\s*:|श्रीमान्|महोदय|इति\s+सम्वत्)',
+    caseSensitive: false,
+  );
+  static final RegExp _draftClosingRegex = RegExp(
+    r'\b(?:signature|signed\s+by|sincerely|faithfully|witness(?:es)?|'
+    r'hereby\s+(?:give|agree|demand|declare))\b|'
+    r'(?:हस्ताक्षर|साक्षी|निवेदक|भवदीय|दस्तखत)',
+    caseSensitive: false,
+  );
+  static final RegExp _draftHeadingRegex = RegExp(
+    r'(?:^|\n)#{1,3}\s+(?!what\b|how\b|why\b|when\b|rules?\b|overview\b|guide\b)'
+    r'[^\n]*\b(?:agreement|lease\s+deed|deed|nda|affidavit|petition|'
+    r'legal\s+notice|demand\s+notice|termination\s+notice|formal\s+letter|'
+    r'power\s+of\s+attorney|memorandum\s+of\s+association|'
+    r'articles\s+of\s+association)\b|'
+    r'(?:^|\n)#{1,3}\s+[^\n]*(?:फिरादपत्र|प्रतिउत्तर|सम्झौतापत्र|करारनामा|'
+    r'वारेसनामा|प्रबन्धपत्र|नियमावली|शपथपत्र|लिखित\s*जवाफ)',
+    caseSensitive: false,
+  );
+  static final RegExp _citationBracketStripRegex = RegExp(
+    r'\[[^\]]*(?:\d{4}|Sec\.|Art\.|Rule|Web:|दफा|धारा|नियम|नि\.नं\.)[^\]]*\]',
+    caseSensitive: false,
+  );
+  static final RegExp _placeholderBlankRegex = RegExp(
+    r'\[[A-Za-z\u0900-\u097F][A-Za-z0-9\u0900-\u097F\s/.,_\-]{2,40}\]',
+  );
 
-  /// Shows "Open in Canvas" only for grounded substantive legal analyses or
-  /// genuine document/draft content — never on casual or personal advice.
+  /// Shows "Open in Canvas" only for genuine standalone drafted documents
+  /// (when `<canvas-doc>` was omitted), never for ordinary legal Q&A answers.
   static bool shouldShowOpenInCanvas({
     required bool hasCanvas,
     required String content,
@@ -2431,23 +2535,228 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     if (hasCanvas) return false;
     final trimmed = content.trim();
     if (trimmed.length < 280) return false;
-    final hasGrounding =
-        (usedRag && citations.isNotEmpty) || (usedNkp && nkpPrecedents.isNotEmpty);
-    if (hasGrounding && trimmed.length >= 420) return true;
-    return _draftCueRegex.hasMatch(trimmed);
+
+    final withoutCitations = trimmed.replaceAll(_citationBracketStripRegex, '');
+    final blankCount = _placeholderBlankRegex.allMatches(withoutCitations).length;
+
+    if (_draftBoilerplateRegex.hasMatch(withoutCitations)) {
+      return true;
+    }
+    final hasHeader = _draftHeaderRegex.hasMatch(withoutCitations);
+    final hasClosing = _draftClosingRegex.hasMatch(withoutCitations);
+    if (hasHeader && (hasClosing || blankCount >= 1)) {
+      return true;
+    }
+    if (blankCount >= 2) {
+      return true;
+    }
+    if (_draftHeadingRegex.hasMatch(withoutCitations) &&
+        (hasClosing || hasHeader || blankCount >= 1)) {
+      return true;
+    }
+    return false;
   }
 
-  /// Opens the verbatim statute sheet for a tapped citation chip (`US-32`).
+  void _handleClarifyingReply(String reply) {
+    final trimmed = reply.trim();
+    if (trimmed.isEmpty || _backendService.isSending) return;
+    _scrollChatToBottom(immediate: true);
+    unawaited(
+      _backendService.submitPrompt(trimmed, _language).then((result) {
+        if (result != null && mounted) {
+          _scrollChatToBottom();
+          if (!_isTemporaryChat) {
+            unawaited(_memoryService.refreshSuggestions(language: _language));
+          }
+        }
+      }),
+    );
+  }
+
+  static final RegExp _nkpLabelRegex = RegExp(
+    r'\bNKP\b|ने\.?\s*का\.?\s*प\.?|नि\.?\s*नं\.?|निर्णय\s*(?:नं|नम्बर|पुस्तिका)|'
+    r'\bDecision\s*#?\s*[0-9\u0966-\u096F]+',
+    caseSensitive: false,
+  );
+
+  static String _toAsciiDigits(String text) {
+    const devZero = 0x0966;
+    final buf = StringBuffer();
+    for (final unit in text.codeUnits) {
+      if (unit >= devZero && unit <= devZero + 9) {
+        buf.writeCharCode(0x0030 + (unit - devZero));
+      } else {
+        buf.writeCharCode(unit);
+      }
+    }
+    return buf.toString();
+  }
+
+  final Map<String, StatuteCitationDetail> _statuteLookupCache =
+      <String, StatuteCitationDetail>{};
+  final Map<String, Map<String, dynamic>> _nkpLookupCache =
+      <String, Map<String, dynamic>>{};
+
+  Future<String?> _resolveLookupBaseUrl() async {
+    final override = BackendDiscovery.configuredOverride;
+    if (override != null && override.isNotEmpty) {
+      return override;
+    }
+    final active = BackendDiscovery.active;
+    if (active != null && active.isNotEmpty) {
+      return active;
+    }
+    return BackendDiscovery.discover(timeout: const Duration(milliseconds: 900));
+  }
+
+  Future<StatuteCitationDetail?> _lookupStatuteCitation(String label) async {
+    final key = label.trim().toLowerCase();
+    if (key.isEmpty) return null;
+    final cached = _statuteLookupCache[key];
+    if (cached != null) return cached;
+    final base = await _resolveLookupBaseUrl();
+    if (base == null || base.isEmpty) return null;
+    final uri = Uri.parse(base).replace(
+      path: '/api/v1/citations/lookup',
+      queryParameters: <String, String>{'label': label.trim()},
+    );
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 5));
+      await BackendAuthHeaders.applyTo(req.headers);
+      final res = await req.close().timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200) return null;
+      final body = await res.transform(utf8.decoder).join();
+      final decoded = jsonDecode(body);
+      if (decoded is! Map || decoded['found'] != true) return null;
+      final rawCit = decoded['citation'];
+      if (rawCit is! Map) return null;
+      final detail = StatuteCitationDetail.fromJson(rawCit);
+      _statuteLookupCache[key] = detail;
+      return detail;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<Map<String, dynamic>?> _lookupNkpPrecedent(String decisionNo) async {
+    final key = decisionNo.trim().toLowerCase();
+    if (key.isEmpty) return null;
+    final cached = _nkpLookupCache[key];
+    if (cached != null) return cached;
+    final base = await _resolveLookupBaseUrl();
+    if (base == null || base.isEmpty) return null;
+    final uri = Uri.parse(base).replace(
+      path: '/api/v1/nkp/lookup',
+      queryParameters: <String, String>{'decision_no': decisionNo.trim()},
+    );
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 5));
+      await BackendAuthHeaders.applyTo(req.headers);
+      final res = await req.close().timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200) return null;
+      final body = await res.transform(utf8.decoder).join();
+      final decoded = jsonDecode(body);
+      if (decoded is! Map || decoded['found'] != true) return null;
+      final raw = decoded['precedent'];
+      if (raw is! Map) return null;
+      final map = Map<String, dynamic>.from(raw);
+      _nkpLookupCache[key] = map;
+      return map;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static final RegExp _inlineBracketRegex = RegExp(r'\[([^\[\]]+)\](?!\()');
+
+  static List<NkpPrecedentItem> _mergeInlineNkpPrecedents(
+    String content,
+    List<NkpPrecedentItem> existing,
+  ) {
+    final merged = <NkpPrecedentItem>[...existing];
+    final seenNumbers = <String>{};
+    for (final item in existing) {
+      final digits = RegExp(r'\d{3,6}')
+          .allMatches(_toAsciiDigits('${item.decisionId} ${item.title}'))
+          .map((m) => m.group(0)!)
+          .where((d) => d.length >= 4);
+      seenNumbers.addAll(digits);
+    }
+    for (final match in _inlineBracketRegex.allMatches(content)) {
+      final label = (match.group(1) ?? '').trim();
+      if (!_nkpLabelRegex.hasMatch(label)) continue;
+      final digits = RegExp(r'\d{3,6}')
+          .allMatches(_toAsciiDigits(label))
+          .map((m) => m.group(0)!)
+          .where((d) => d.length >= 4)
+          .toList();
+      final decisionKey = digits.isNotEmpty ? digits.last : label.toLowerCase();
+      if (!seenNumbers.add(decisionKey)) continue;
+      merged.add(
+        NkpPrecedentItem(
+          decisionId: label,
+          title: label,
+          snippet: '',
+          url: '',
+          domain: 'nkp.gov.np',
+          source: 'inline_citation',
+        ),
+      );
+    }
+    return merged;
+  }
+
+  /// Opens the copyable NKP sheet for precedent pills, or the verbatim statute
+  /// bottom sheet for statutory corpus citation pills (`US-32`).
   void _showStatuteCitationForLabel(
     String label,
-    List<StatuteCitationDetail> citationDetails,
-  ) {
+    List<StatuteCitationDetail> citationDetails, {
+    List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
+  }) {
+    if (_nkpLabelRegex.hasMatch(label)) {
+      final labelDigits = RegExp(r'\d{3,6}')
+          .allMatches(_toAsciiDigits(label))
+          .map((m) => m.group(0)!)
+          .where((d) => d.length >= 4)
+          .toSet();
+      final targetNum = labelDigits.isNotEmpty ? labelDigits.last : '';
+      NkpPrecedentItem? matched;
+      for (final item in nkpPrecedents) {
+        final itemHay = _toAsciiDigits(
+          '${item.decisionId} ${item.title} ${item.url}',
+        );
+        if (targetNum.isNotEmpty && itemHay.contains(targetNum)) {
+          matched = item;
+          break;
+        }
+      }
+      matched ??= NkpPrecedentItem(
+        decisionId: label.trim(),
+        title: label.trim(),
+        snippet: '',
+        url: '',
+        domain: 'nkp.gov.np',
+      );
+      _showNkpPrecedentSheet(matched);
+      return;
+    }
     final detail = StatuteCitationDetail.resolveForLabel(
       citationDetails,
       label,
     );
     unawaited(
-      showStatuteCitationBottomSheet(context, detail, isNepali: _isNepali),
+      showStatuteCitationBottomSheet(
+        context,
+        detail,
+        isNepali: _isNepali,
+        onLoadDetail: () => _lookupStatuteCitation(label),
+      ),
     );
   }
 
@@ -2596,59 +2905,17 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   void _showNkpPrecedentSheet(NkpPrecedentItem item) {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppColors.surfacePure,
       showDragHandle: true,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
-      builder: (sheetCtx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.displayLabel,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  item.domain,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.textMuted,
-                  ),
-                ),
-                if (item.snippet.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    item.snippet,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      height: 1.5,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                SelectableText(
-                  item.url,
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    color: AppColors.accentDeep,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+      builder: (sheetCtx) => _NkpPrecedentSheet(
+        item: item,
+        isNepali: _isNepali,
+        onLoadFull: () => _lookupNkpPrecedent(item.displayLabel),
+      ),
     );
   }
 
@@ -2721,13 +2988,33 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     bool usedNkp = false,
     List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
     DateTime? startedAtOverride,
+    bool hasLaterUserMessage = false,
   }) {
     final canvasParsed = CanvasDocParser.parse(content);
-    final displayContent = canvasParsed.surroundingText;
+    final choicesParsed = ClarifyingChoicesParser.parse(
+      canvasParsed.surroundingText,
+      allowFallbackParsing: !isStreaming && !canvasParsed.hasCanvas,
+    );
+    final displayContent = choicesParsed.cleanedText;
+    final effectiveNkpPrecedents = _mergeInlineNkpPrecedents(
+      displayContent,
+      nkpPrecedents,
+    );
+    final filteredExplicitTakeaways =
+        explicitTakeaways == null || !choicesParsed.hasChoices
+        ? explicitTakeaways
+        : explicitTakeaways
+              .where(
+                (item) => !ClarifyingChoicesParser.isClarifyingQuestionText(
+                  item.summary,
+                ),
+              )
+              .toList(growable: false);
     final hasThinking = thinking.trim().isNotEmpty || toolSteps.isNotEmpty;
     final showThinking = hasThinking || isStreaming;
     final isVerified =
-        (usedRag && citations.isNotEmpty) || (usedNkp && nkpPrecedents.isNotEmpty);
+        (usedRag && citations.isNotEmpty) ||
+        (usedNkp && effectiveNkpPrecedents.isNotEmpty);
     final parsed = canvasParsed.hasCanvas
         ? (
             leadSummary: displayContent.trim(),
@@ -2737,7 +3024,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         : StatutoryTakeawayParser.splitContent(
             displayContent,
             citations: citations,
-            explicitTakeaways: explicitTakeaways,
+            explicitTakeaways: filteredExplicitTakeaways,
           );
     final sections = LegalAssessmentSections.parse(
       displayContent,
@@ -2784,8 +3071,11 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 markdown: leadSummary.isNotEmpty
                     ? leadSummary
                     : displayContent.trim(),
-                onCitationTap: (label) =>
-                    _showStatuteCitationForLabel(label, citationDetails),
+                onCitationTap: (label) => _showStatuteCitationForLabel(
+                  label,
+                  citationDetails,
+                  nkpPrecedents: effectiveNkpPrecedents,
+                ),
                 onOpenInCanvas: (title, body) => unawaited(
                   _openOrCreateCanvasFromMessage(
                     messageId: messageId,
@@ -2831,8 +3121,11 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 messageId: messageId,
                 takeaways: takeaways,
                 isNepali: _isNepali,
-                onCitationTap: (label) =>
-                    _showStatuteCitationForLabel(label, citationDetails),
+                onCitationTap: (label) => _showStatuteCitationForLabel(
+                  label,
+                  citationDetails,
+                  nkpPrecedents: effectiveNkpPrecedents,
+                ),
               ),
             ],
             if (sections.nepaliSummary.isNotEmpty) ...[
@@ -2875,6 +3168,18 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 messageId: messageId,
                 note: disclaimerNote,
                 isNepali: _isNepali,
+              ),
+            ],
+            if (!isStreaming && choicesParsed.hasChoices) ...[
+              const SizedBox(height: 12),
+              ClarifyingChoicesCard(
+                key: ValueKey<String>('choices_card_host_$messageId'),
+                messageId: messageId,
+                questions: choicesParsed.questions,
+                isNepali: _isNepali,
+                isSuperseded: hasLaterUserMessage,
+                isBusy: _backendService.isSending,
+                onSubmitReply: _handleClarifyingReply,
               ),
             ],
             if (citations.isNotEmpty) ...[
@@ -2970,7 +3275,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                 ),
               ),
             ],
-            if (nkpPrecedents.isNotEmpty) ...[
+            if (effectiveNkpPrecedents.isNotEmpty) ...[
               const SizedBox(height: 12),
               Row(
                 children: [
@@ -2982,8 +3287,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   const SizedBox(width: 5),
                   Text(
                     _tr(
-                      'NKP PRECEDENTS (${nkpPrecedents.length})',
-                      'नेकाप नजिरहरू (${nkpPrecedents.length})',
+                      'NKP PRECEDENTS (${effectiveNkpPrecedents.length})',
+                      'नेकाप नजिरहरू (${effectiveNkpPrecedents.length})',
                     ),
                     style: const TextStyle(
                       fontSize: 10,
@@ -3016,10 +3321,12 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   padding: const EdgeInsets.only(right: 18),
                   child: Row(
                     children: [
-                      for (int i = 0; i < nkpPrecedents.length; i++) ...[
+                      for (int i = 0; i < effectiveNkpPrecedents.length; i++) ...[
                         GestureDetector(
                           behavior: HitTestBehavior.opaque,
-                          onTap: () => _showNkpPrecedentSheet(nkpPrecedents[i]),
+                          onTap: () => _showNkpPrecedentSheet(
+                            effectiveNkpPrecedents[i],
+                          ),
                           child: Container(
                             key: ValueKey<String>(
                               'nkp_precedent_${messageId}_$i',
@@ -3046,7 +3353,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                                     maxWidth: 200,
                                   ),
                                   child: Text(
-                                    nkpPrecedents[i].displayLabel,
+                                    effectiveNkpPrecedents[i].displayLabel,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
@@ -3060,7 +3367,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                             ),
                           ),
                         ),
-                        if (i < nkpPrecedents.length - 1)
+                        if (i < effectiveNkpPrecedents.length - 1)
                           const SizedBox(width: 6),
                       ],
                     ],
@@ -3138,8 +3445,10 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                       buttonKey: ValueKey<String>('action_verify_$messageId'),
                       icon: Icons.verified_outlined,
                       label: _tr('Verified', 'प्रमाणित'),
-                      onTap: () =>
-                          _handleVerifyOpinion(citations, nkpPrecedents),
+                      onTap: () => _handleVerifyOpinion(
+                        citations,
+                        effectiveNkpPrecedents,
+                      ),
                     ),
                 ],
               ),
@@ -3339,6 +3648,28 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     _openPersonalizationScreen();
                   },
                 ),
+                if (widget.onOpenAdminConsole != null)
+                  ListTile(
+                    key: const Key('drawer_admin_console_button'),
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(
+                      Icons.admin_panel_settings_outlined,
+                      size: 20,
+                      color: AppColors.accentDeep,
+                    ),
+                    title: Text(
+                      _tr('Admin Console', 'प्रशासन कन्सोल'),
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.accentDeep,
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.of(sheetCtx).pop();
+                      widget.onOpenAdminConsole?.call();
+                    },
+                  ),
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   child: _buildLanguageToggleFooter(),
@@ -4403,6 +4734,316 @@ class _InFlightTurn {
     required this.userMessage,
     required this.assistantMessage,
   });
+}
+
+class _NkpPrecedentSheet extends StatefulWidget {
+  final NkpPrecedentItem item;
+  final bool isNepali;
+  final Future<Map<String, dynamic>?> Function() onLoadFull;
+
+  const _NkpPrecedentSheet({
+    required this.item,
+    required this.isNepali,
+    required this.onLoadFull,
+  });
+
+  @override
+  State<_NkpPrecedentSheet> createState() => _NkpPrecedentSheetState();
+}
+
+class _NkpPrecedentSheetState extends State<_NkpPrecedentSheet> {
+  late String _decisionLabel;
+  late String _title;
+  late String _domain;
+  late String _snippet;
+  late String _url;
+  String _caseNo = '';
+  String _decisionDate = '';
+  String _judges = '';
+  String _parties = '';
+  String _relatedLaws = '';
+  bool _isLoading = false;
+
+  String _tr(String en, String np) => widget.isNepali ? np : en;
+
+  @override
+  void initState() {
+    super.initState();
+    _decisionLabel = widget.item.displayLabel;
+    _title = widget.item.title.trim();
+    _domain = widget.item.domain.trim().isNotEmpty
+        ? widget.item.domain.trim()
+        : 'nkp.gov.np';
+    _snippet = widget.item.snippet.trim();
+    _url = widget.item.url.trim();
+    if (_snippet.isEmpty || _url.isEmpty) {
+      _hydrate();
+    }
+  }
+
+  Future<void> _hydrate() async {
+    setState(() => _isLoading = true);
+    try {
+      final full = await widget.onLoadFull();
+      if (!mounted || full == null) return;
+      setState(() {
+        final dec = (full['decision_id'] ?? '').toString().trim();
+        final t = (full['title'] ?? '').toString().trim();
+        final d = (full['domain'] ?? '').toString().trim();
+        final s = (full['snippet'] ?? '').toString().trim();
+        final u = (full['url'] ?? '').toString().trim();
+        if (dec.isNotEmpty) _decisionLabel = dec;
+        if (t.isNotEmpty) _title = t;
+        if (d.isNotEmpty) _domain = d;
+        if (s.isNotEmpty) _snippet = s;
+        if (u.isNotEmpty) _url = u;
+        _caseNo = (full['case_no'] ?? '').toString().trim();
+        _decisionDate = (full['decision_date'] ?? '').toString().trim();
+        _judges = (full['judges'] ?? '').toString().trim();
+        _parties = (full['parties'] ?? '').toString().trim();
+        _relatedLaws = (full['related_laws'] ?? '').toString().trim();
+      });
+    } catch (_) {
+      // Keep graceful offline state.
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  String _formattedCopy() {
+    final buf = StringBuffer()..writeln('Precedent: $_decisionLabel');
+    if (_title.isNotEmpty && _title != _decisionLabel) {
+      buf.writeln('Title: $_title');
+    }
+    if (_caseNo.isNotEmpty) buf.writeln('Case No.: $_caseNo');
+    if (_decisionDate.isNotEmpty) buf.writeln('Decision Date: $_decisionDate');
+    if (_judges.isNotEmpty) buf.writeln('Bench / Judges: $_judges');
+    if (_parties.isNotEmpty) buf.writeln('Parties: $_parties');
+    if (_relatedLaws.isNotEmpty) buf.writeln('Related Laws: $_relatedLaws');
+    buf.writeln('Source: $_domain');
+    if (_snippet.isNotEmpty) {
+      buf.writeln('\nSummary / Principle:\n$_snippet');
+    }
+    if (_url.isNotEmpty) {
+      buf.writeln('\nReference: $_url');
+    }
+    return buf.toString().trim();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final metaLines = <String>[
+      if (_caseNo.isNotEmpty) '${_tr('Case No.', 'मुद्दा नं.')}: $_caseNo',
+      if (_decisionDate.isNotEmpty)
+        '${_tr('Decision Date', 'फैसला मिति')}: $_decisionDate',
+      if (_judges.isNotEmpty) '${_tr('Judges', 'इजलास')}: $_judges',
+      if (_parties.isNotEmpty) '${_tr('Parties', 'पक्षहरू')}: $_parties',
+      if (_relatedLaws.isNotEmpty)
+        '${_tr('Related Laws', 'सम्बद्ध कानून')}: $_relatedLaws',
+    ];
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.84,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+          child: Column(
+            key: const Key('nkp_precedent_bottom_sheet'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceLow,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(color: AppColors.hairline),
+                    ),
+                    child: const Icon(
+                      Icons.gavel_outlined,
+                      size: 17,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SelectableText(
+                          _decisionLabel,
+                          key: const Key('nkp_sheet_title'),
+                          style: const TextStyle(
+                            fontSize: 15.5,
+                            height: 1.3,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        SelectableText(
+                          _domain,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: _tr('Close', 'बन्द गर्नुहोस्'),
+                    icon: const Icon(Icons.close, size: 20),
+                    color: AppColors.textOnVariant,
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              if (_title.isNotEmpty && _title != _decisionLabel) ...[
+                const SizedBox(height: 12),
+                SelectableText(
+                  _title,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    height: 1.45,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ],
+              if (metaLines.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceLow,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: SelectableText(
+                    metaLines.join('\n'),
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      height: 1.5,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+              if (_snippet.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                SelectableText(
+                  _snippet,
+                  key: const Key('nkp_sheet_snippet'),
+                  style: const TextStyle(
+                    fontSize: 14,
+                    height: 1.55,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ] else if (_isLoading) ...[
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _tr(
+                          'Loading Supreme Court decision details…',
+                          'सर्वोच्च अदालतको नजिर विवरण लोड हुँदैछ…',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ] else ...[
+                const SizedBox(height: 10),
+                Text(
+                  _tr(
+                    'Full decision details are not available offline yet. Tap below to copy this citation.',
+                    'पूर्ण फैसला विवरण हाल अफलाइनमा उपलब्ध छैन। तलको बटन थिचेर उद्धरण कपी गर्नुहोस्।',
+                  ),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    height: 1.45,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ],
+              if (_url.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                SelectableText(
+                  _url,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: AppColors.accentDeep,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  key: const Key('nkp_sheet_copy_button'),
+                  onPressed: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: _formattedCopy()),
+                    );
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          _tr(
+                            'Precedent citation copied',
+                            'नजिर उद्धरण कपी गरियो',
+                          ),
+                        ),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.copy_outlined, size: 16),
+                  label: Text(
+                    _tr(
+                      'Copy Precedent & Citation',
+                      'नजिर र उद्धरण कपी गर्नुहोस्',
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.ink,
+                    foregroundColor: AppColors.surfacePure,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(9999),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _RenameThreadDialog extends StatefulWidget {
