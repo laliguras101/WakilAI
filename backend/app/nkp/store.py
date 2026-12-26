@@ -492,12 +492,20 @@ class NKPStore:
             return {str(r[0]).strip().lower().rstrip("/") for r in rows}
 
     def get_by_decision_number(self, decision_no: str) -> Optional[dict[str, Any]]:
-        """Look up a single structured NKP ruling by decision number (e.g. '11383' or 'नि.नं. ११३८३')."""
+        """Look up a single structured NKP ruling by decision number (e.g. '11383', 'नि.नं. ११३८३', or 'NKP 2075 Decision #10076')."""
         digits = _normalize_digits(decision_no or "")
-        m = re.search(r"(\d{3,6})", digits)
-        if not m:
-            return None
-        num = m.group(1)
+        # Prefer explicit decision-number markers so a leading BS year (e.g. 2075) is never mistaken for the decision ID.
+        m = (
+            re.search(r"#\s*(\d{3,6})\b", digits)
+            or re.search(r"(?:नि\.?\s*नं\.?|decision\s*(?:no\.?|#)?)\s*(\d{3,6})\b", digits, re.IGNORECASE)
+        )
+        if m:
+            num = m.group(1)
+        else:
+            all_nums = re.findall(r"\b(\d{3,6})\b", digits)
+            if not all_nums:
+                return None
+            num = all_nums[-1]
         with self._lock:
             row = self._conn.execute(
                 """

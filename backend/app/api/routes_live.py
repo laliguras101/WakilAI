@@ -76,23 +76,49 @@ _LIVE_CUSTOM_VOCABULARY: list[str] = [
 ]
 
 
+_LIVE_CHOICES_BLOCK_RE = re.compile(
+    r"<\s*wakil-choices\b[^>]*>[\s\S]*?(?:</\s*wakil-choices\s*>|$)",
+    re.IGNORECASE,
+)
 _LIVE_MARKUP_TAG_RE = re.compile(
-    r"</?\s*(?:canvas-doc|canvas|doc|document|thinking|thought)\b[^>]*>",
+    r"</?\s*(?:canvas-doc|canvas|wakil-choices|choices|doc|document|thinking|thought)\b[^>]*>",
     re.IGNORECASE,
 )
 
 
 class _StreamingTagStripper:
-    """Strips `<canvas-doc ...>` / `<canvas>` / stray tags even when split across chunks."""
+    """Strips `<canvas-doc ...>` / `<canvas>` / `<wakil-choices>` / stray tags even when split across chunks."""
 
     def __init__(self) -> None:
         self._buf = ""
+        self._in_choices = False
 
     def feed(self, text: str) -> str:
         if not text:
             return ""
         data = self._buf + text
         self._buf = ""
+        if self._in_choices:
+            close_match = re.search(r"</\s*wakil-choices\s*>", data, re.IGNORECASE)
+            if not close_match:
+                return ""
+            self._in_choices = False
+            data = data[close_match.end():]
+        open_choices = re.search(r"<\s*wakil-choices\b[^>]*>", data, re.IGNORECASE)
+        if open_choices:
+            close_match = re.search(
+                r"</\s*wakil-choices\s*>",
+                data[open_choices.end():],
+                re.IGNORECASE,
+            )
+            if close_match:
+                data = (
+                    data[: open_choices.start()]
+                    + data[open_choices.end() + close_match.end() :]
+                )
+            else:
+                self._in_choices = True
+                data = data[: open_choices.start()]
         # Remove complete known tags first.
         data = _LIVE_MARKUP_TAG_RE.sub("", data)
         # Hold back a trailing partial `<...` tag so split tags never leak.
@@ -103,7 +129,18 @@ class _StreamingTagStripper:
                 lower_tail = tail.lower()
                 if any(
                     prefix.startswith(lower_tail) or lower_tail.startswith(prefix)
-                    for prefix in ("<canvas", "</canvas", "<doc", "</doc", "<think", "</think")
+                    for prefix in (
+                        "<canvas",
+                        "</canvas",
+                        "<wakil",
+                        "</wakil",
+                        "<choices",
+                        "</choices",
+                        "<doc",
+                        "</doc",
+                        "<think",
+                        "</think",
+                    )
                 ):
                     self._buf = tail
                     data = data[:last_lt]
@@ -111,11 +148,13 @@ class _StreamingTagStripper:
 
     def reset(self) -> None:
         self._buf = ""
+        self._in_choices = False
 
 
 def _strip_live_markup_tags(text: str) -> str:
     if not text:
         return text
+    text = _LIVE_CHOICES_BLOCK_RE.sub("", text)
     return _LIVE_MARKUP_TAG_RE.sub("", text)
 
 

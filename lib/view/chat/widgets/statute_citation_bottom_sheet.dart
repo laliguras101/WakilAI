@@ -18,11 +18,15 @@ class StatuteCitationBottomSheet extends StatefulWidget {
   /// Optional copy handler override (tests); defaults to clipboard + toast.
   final ValueChanged<String>? onCopyText;
 
+  /// Optional live backend loader invoked when [detail] has no verbatim text.
+  final Future<StatuteCitationDetail?> Function()? onLoadDetail;
+
   const StatuteCitationBottomSheet({
     super.key,
     required this.detail,
     this.isNepali = false,
     this.onCopyText,
+    this.onLoadDetail,
   });
 
   @override
@@ -33,20 +37,104 @@ class StatuteCitationBottomSheet extends StatefulWidget {
 class _StatuteCitationBottomSheetState
     extends State<StatuteCitationBottomSheet> {
   late bool _showNepali;
+  late StatuteCitationDetail _detail;
+  bool _isLoading = false;
 
   @override
   void initState() {
     super.initState();
     _showNepali = widget.isNepali;
+    _detail = widget.detail;
+    if (_bodyText.trim().isEmpty && widget.onLoadDetail != null) {
+      _hydrateDetail();
+    }
   }
 
-  String get _bodyText => widget.detail.textForTab(isNepali: _showNepali);
+  Future<void> _hydrateDetail() async {
+    setState(() => _isLoading = true);
+    try {
+      final fetched = await widget.onLoadDetail!();
+      if (!mounted) return;
+      if (fetched != null &&
+          (fetched.text.trim().isNotEmpty ||
+              fetched.textEn.trim().isNotEmpty ||
+              fetched.textNp.trim().isNotEmpty)) {
+        setState(() {
+          _detail = StatuteCitationDetail(
+            citationLabel: _detail.citationLabel.trim().isNotEmpty
+                ? _detail.citationLabel
+                : fetched.citationLabel,
+            actName: fetched.actName.trim().isNotEmpty
+                ? fetched.actName
+                : _detail.actName,
+            sectionNum: fetched.sectionNum.trim().isNotEmpty
+                ? fetched.sectionNum
+                : _detail.sectionNum,
+            sectionTitle: fetched.sectionTitle.trim().isNotEmpty
+                ? fetched.sectionTitle
+                : _detail.sectionTitle,
+            chapter: fetched.chapter.trim().isNotEmpty
+                ? fetched.chapter
+                : _detail.chapter,
+            category: fetched.category.trim().isNotEmpty
+                ? fetched.category
+                : _detail.category,
+            text: fetched.text,
+            textNp: fetched.textNp,
+            textEn: fetched.textEn,
+            precedentNotes: _detail.precedentNotes.isNotEmpty
+                ? _detail.precedentNotes
+                : fetched.precedentNotes,
+          );
+        });
+      }
+    } catch (_) {
+      // Keep graceful offline label-only state.
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  String get _bodyText => _detail.textForTab(isNepali: _showNepali);
 
   Future<void> _handleCopy() async {
-    final attribution = widget.detail.citationLabel.trim();
-    final payload = attribution.isEmpty || _bodyText.trim().isEmpty
-        ? _bodyText.trim()
-        : '${_bodyText.trim()}\n— $attribution';
+    final detail = _detail;
+    final attribution = detail.citationLabel.trim();
+    final provenance = <String>[
+      if (detail.actName.trim().isNotEmpty &&
+          detail.actName.trim() != attribution)
+        detail.actName.trim(),
+      if (detail.chapter.trim().isNotEmpty) detail.chapter.trim(),
+      if (detail.sectionTitle.trim().isNotEmpty) detail.sectionTitle.trim(),
+    ];
+    final buf = StringBuffer();
+    if (attribution.isNotEmpty) {
+      buf.writeln('Citation: $attribution');
+    }
+    if (provenance.isNotEmpty) {
+      buf.writeln('Source: ${provenance.join(' · ')}');
+    }
+    if (buf.isNotEmpty && _bodyText.trim().isNotEmpty) {
+      buf.writeln();
+    }
+    buf.write(_bodyText.trim());
+    if (detail.hasPrecedentNotes) {
+      buf.writeln();
+      for (final note in detail.precedentNotes) {
+        final summary = note.summaryFor(isNepali: widget.isNepali).trim();
+        final heading = [
+          if (note.decisionNumber.trim().isNotEmpty) note.decisionNumber.trim(),
+          if (note.benchType.trim().isNotEmpty) note.benchType.trim(),
+        ].join(' · ');
+        if (heading.isNotEmpty || summary.isNotEmpty) {
+          buf.writeln('\nSupreme Court Precedent Note: $heading');
+          if (summary.isNotEmpty) buf.writeln(summary);
+        }
+      }
+    }
+    final payload = buf.toString().trim();
     if (widget.onCopyText != null) {
       widget.onCopyText!(payload);
       return;
@@ -67,7 +155,7 @@ class _StatuteCitationBottomSheetState
 
   @override
   Widget build(BuildContext context) {
-    final detail = widget.detail;
+    final detail = _detail;
     final isNp = widget.isNepali;
     final provenance = <String>[
       if (detail.actName.trim().isNotEmpty &&
@@ -120,7 +208,7 @@ class _StatuteCitationBottomSheetState
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
+                          SelectableText(
                             detail.citationLabel.trim().isNotEmpty
                                 ? detail.citationLabel.trim()
                                 : (isNp
@@ -135,7 +223,7 @@ class _StatuteCitationBottomSheetState
                           ),
                           if (provenance.isNotEmpty) ...[
                             const SizedBox(height: 2),
-                            Text(
+                            SelectableText(
                               provenance.join(' · '),
                               style: const TextStyle(
                                 fontSize: 12,
@@ -160,13 +248,41 @@ class _StatuteCitationBottomSheetState
                 _buildLanguageTabs(isNp),
                 const SizedBox(height: 14),
                 if (_bodyText.trim().isNotEmpty)
-                  Text(
+                  SelectableText(
                     _bodyText.trim(),
                     key: const Key('statute_sheet_body_text'),
                     style: const TextStyle(
                       fontSize: 14,
                       height: 1.55,
                       color: AppColors.textPrimary,
+                    ),
+                  )
+                else if (_isLoading)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Row(
+                      children: [
+                        const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            isNp
+                                ? 'कानुनी पाठ लोड हुँदैछ…'
+                                : 'Loading verbatim statute text…',
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   )
                 else
@@ -196,9 +312,19 @@ class _StatuteCitationBottomSheetState
                   width: double.infinity,
                   child: ElevatedButton.icon(
                     key: const Key('statute_sheet_copy_button'),
-                    onPressed: _bodyText.trim().isEmpty ? null : _handleCopy,
+                    onPressed:
+                        (_bodyText.trim().isEmpty &&
+                            (widget.onLoadDetail == null ||
+                                _isLoading ||
+                                detail.citationLabel.trim().isEmpty))
+                        ? null
+                        : _handleCopy,
                     icon: const Icon(Icons.copy_outlined, size: 16),
-                    label: Text(isNp ? 'पाठ कपी गर्नुहोस्' : 'Copy Text'),
+                    label: Text(
+                      _bodyText.trim().isEmpty && widget.onLoadDetail != null
+                          ? (isNp ? 'उद्धरण कपी गर्नुहोस्' : 'Copy Citation')
+                          : (isNp ? 'पाठ कपी गर्नुहोस्' : 'Copy Text'),
+                    ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.accent,
                       foregroundColor: AppColors.surfacePure,
@@ -347,7 +473,7 @@ class _PrecedentNoteCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           if (note.decisionNumber.trim().isNotEmpty)
-            Text(
+            SelectableText(
               note.decisionNumber.trim(),
               key: ValueKey<String>('statute_precedent_decision_$index'),
               style: const TextStyle(
@@ -380,7 +506,7 @@ class _PrecedentNoteCard extends StatelessWidget {
           ],
           if (summary.isNotEmpty) ...[
             const SizedBox(height: 8),
-            Text(
+            SelectableText(
               summary,
               key: ValueKey<String>('statute_precedent_summary_$index'),
               style: const TextStyle(
@@ -402,6 +528,7 @@ Future<void> showStatuteCitationBottomSheet(
   StatuteCitationDetail detail, {
   bool isNepali = false,
   ValueChanged<String>? onCopyText,
+  Future<StatuteCitationDetail?> Function()? onLoadDetail,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -416,6 +543,7 @@ Future<void> showStatuteCitationBottomSheet(
       detail: detail,
       isNepali: isNepali,
       onCopyText: onCopyText,
+      onLoadDetail: onLoadDetail,
     ),
   );
 }

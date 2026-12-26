@@ -425,13 +425,25 @@ def build_wakil_system_prompt(
         (
             "GROUNDING & CITATIONS:\n"
             "- Cite `search_nepal_law` inline with exact returned label in brackets, NO backticks: `[Muluki Civil Code 2074, Sec. 391]`.\n"
+            "- Cite NKP precedents inline in exact bracketed form with decision number, NO backticks: `[NKP 2075 Decision #10076]` or `[NKP 2079, नि.नं. १०९२५]`.\n"
             "- Cite `search_web` inline as `[Web: Page Title](url)` using exact returned title/URL.\n"
+            "- Format every cited statutory provision and NKP decision in a crisp, accurate, copy-ready legal reference layout (Act/Section or Decision No./Year → Core Rule/Holding → Key Deadline/Exception/Quote → Application) so users can copy directly into a document or brief.\n"
             "- Never invent section numbers, NPR fines/fees/wages, thresholds, deadlines, dates, or case numbers; "
-            "if absent from tool results in this turn, say so plainly.\n"
-            "- Missing key facts (dates, amounts, district, written vs oral, private vs govt) that change the statute/forum/deadline: "
-            "ask 1–2 short questions with **A/B/C** options instead of guessing. Skip when prompt is clear."
+            "if absent from tool results in this turn, say so plainly."
         ),
     ]
+    if allow_canvas_tags:
+        parts[-1] += (
+            "\n- Missing key facts (dates, amounts, district, written vs oral, private vs govt) that change the statute/forum/deadline: "
+            "after answering what you can, emit 1–2 interactive questions inside a `<wakil-choices>` JSON block "
+            "(2–4 short options per question; app automatically adds an \"Other\" typing box):\n"
+            "<wakil-choices>[{\"question\":\"...\",\"options\":[\"Option A\",\"Option B\",\"Option C\"]}]</wakil-choices>\n"
+            "Skip when prompt is clear."
+        )
+    else:
+        parts[-1] += (
+            "\n- Missing key facts that change the statute/deadline: ask 1 short spoken clarifying question instead of guessing."
+        )
 
     if has_rag_tool:
         if mode == "always":
@@ -959,14 +971,21 @@ def extract_statutory_takeaways(
     if not answer or not answer.strip():
         return []
 
-    # Never pull numbered clauses out of standalone <canvas-doc> legal drafts.
+    # Never pull numbered clauses out of standalone <canvas-doc> drafts or
+    # interactive <wakil-choices> follow-up question blocks.
     answer = re.sub(
         r"<\s*canvas-doc\b[^>]*>[\s\S]*?(?:</\s*canvas-doc\s*>|$)",
         "",
         answer,
         flags=re.IGNORECASE,
     ).strip()
-    answer = re.sub(r"</\s*canvas-doc\s*>", "", answer, flags=re.IGNORECASE).strip()
+    answer = re.sub(
+        r"<\s*wakil-choices\b[^>]*>[\s\S]*?(?:</\s*wakil-choices\s*>|$)",
+        "",
+        answer,
+        flags=re.IGNORECASE,
+    ).strip()
+    answer = re.sub(r"</\s*(?:canvas-doc|wakil-choices)\s*>", "", answer, flags=re.IGNORECASE).strip()
     if not answer:
         return []
 
@@ -974,6 +993,14 @@ def extract_statutory_takeaways(
     if not raw_items:
         raw_items = _split_inline_paren_items(answer)
     if not raw_items:
+        return []
+
+    # Do not turn clarifying questions (e.g., "01. Is there a written rental agreement?")
+    # into statutory takeaway cards.
+    if all(
+        item.strip().endswith(("?", "？")) and not _BRACKET_CITATION_RE.search(item)
+        for item in raw_items
+    ):
         return []
 
     takeaways: list[StatutoryTakeaway] = []

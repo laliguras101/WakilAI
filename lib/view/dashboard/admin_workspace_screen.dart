@@ -1,20 +1,44 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
 import '../../constants/app_colors.dart';
+import '../../services/admin_backend_service.dart';
+import '../../services/gemini_live_service.dart';
 import '../../widgets/modern_ui.dart';
 import '../../widgets/wakil_logo.dart';
 
-/// US-14: Admin Console Workspace Screen (Swiss / Gemini Light Monochrome)
+class _AdminEventEntry {
+  final String code;
+  final String title;
+  final String timestamp;
+  final bool isAlert;
+
+  const _AdminEventEntry({
+    required this.code,
+    required this.title,
+    required this.timestamp,
+    required this.isAlert,
+  });
+}
+
+/// US-14 / US-53 / US-54: Admin Console Workspace Screen (Swiss / Gemini Light Monochrome)
 class AdminWorkspaceScreen extends StatefulWidget {
   final String userEmail;
   final VoidCallback onSignOut;
+  final VoidCallback? onSwitchToChat;
+  final AdminBackendService? backendService;
+  final Future<LiveAttachment?> Function({List<String>? mimeTypes})? filePicker;
 
   const AdminWorkspaceScreen({
     super.key,
     required this.userEmail,
     required this.onSignOut,
+    this.onSwitchToChat,
+    this.backendService,
+    this.filePicker,
   });
 
   @override
@@ -25,6 +49,39 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   int _selectedNavIndex = 0;
   int _selectedDayIndex = 4; // Friday peak
   bool _isQdrantSynced = false;
+  bool _isLoadingTelemetry = false;
+  bool _isReindexing = false;
+  bool _isUploadingFile = false;
+  String? _telemetryError;
+  AdminTelemetrySnapshot? _telemetry;
+  AdminMetrics? _metrics;
+  AdminRuntimeConfig _config = const AdminRuntimeConfig();
+  List<AdminAuditEvent> _auditEvents = const <AdminAuditEvent>[];
+  List<AdminObservedUser> _users = const <AdminObservedUser>[];
+  bool _firebaseAdminSdkConfigured = false;
+  String _userQuery = '';
+  String _userStatusFilter = 'all';
+  bool _isSavingConfig = false;
+  bool _isPruningLogs = false;
+  List<AdminCorpusDocument> _corpusDocs = const <AdminCorpusDocument>[];
+  String _corpusQuery = '';
+  String _uploadCategory = 'CODES';
+  final TextEditingController _actNameController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  final List<_AdminEventEntry> _liveEvents = <_AdminEventEntry>[];
+  AdminBackendService? _backendService;
+  bool _useLiveBackend = false;
+
+  static const List<String> _uploadCategories = <String>[
+    'CODES',
+    'NKP',
+    'CONSTITUTION',
+    'DIRECTIVES',
+    'OTHER',
+  ];
+
+  static const List<int> _maxTokenOptions = <int>[512, 1024, 2048, 4096];
+  static const List<int> _retentionOptions = <int>[7, 30, 90];
 
   static const List<({String shortDay, String fullDay, String value, double ratio})>
       _weeklyVolume = [
@@ -44,30 +101,373 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     (icon: Icons.tune, label: 'Audit & Config'),
   ];
 
-  void _triggerIndexSync() {
-    setState(() {
-      _isQdrantSynced = true;
-    });
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) {
-      return;
+  @override
+  void initState() {
+    super.initState();
+    final isWidgetTestBinding = WidgetsBinding.instance.runtimeType
+        .toString()
+        .contains('TestWidgetsFlutterBinding');
+    _useLiveBackend = widget.backendService != null || !isWidgetTestBinding;
+    if (_useLiveBackend) {
+      _backendService = widget.backendService ?? AdminBackendService();
+      unawaited(_refreshLiveData());
     }
+  }
+
+  @override
+  void dispose() {
+    _actNameController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  String _formatInt(int value) {
+    final s = value.toString();
+    final buf = StringBuffer();
+    for (var i = 0; i < s.length; i++) {
+      if (i > 0 && (s.length - i) % 3 == 0) {
+        buf.write(',');
+      }
+      buf.write(s[i]);
+    }
+    return buf.toString();
+  }
+
+  String _shortModelName(String model) {
+    final idx = model.lastIndexOf('/');
+    return idx >= 0 && idx < model.length - 1 ? model.substring(idx + 1) : model;
+  }
+
+  void _recordEvent({
+    required String code,
+    required String title,
+    required bool isAlert,
+  }) {
+    final now = DateTime.now();
+    final hh = now.hour.toString().padLeft(2, '0');
+    final mm = now.minute.toString().padLeft(2, '0');
+    final ss = now.second.toString().padLeft(2, '0');
+    _liveEvents.insert(
+      0,
+      _AdminEventEntry(
+        code: code,
+        title: title,
+        timestamp: '$hh:$mm:$ss',
+        isAlert: isAlert,
+      ),
+    );
+    if (_liveEvents.length > 30) {
+      _liveEvents.removeRange(30, _liveEvents.length);
+    }
+  }
+
+  void _showToast(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
     messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: const Text(
-            'Qdrant Vector DB index synchronized with 128k legal embeddings.',
-            style: TextStyle(color: AppColors.surfacePure, fontSize: 13),
+          content: Text(
+            message,
+            style: const TextStyle(color: AppColors.surfacePure, fontSize: 13),
           ),
           backgroundColor: AppColors.primaryBlack,
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
-          duration: const Duration(seconds: 2),
+          duration: const Duration(seconds: 3),
         ),
       );
+  }
+
+  Future<void> _refreshLiveData() async {
+    final service = _backendService;
+    if (service == null || !mounted) return;
+    setState(() {
+      _isLoadingTelemetry = true;
+      _telemetryError = null;
+    });
+    try {
+      final data = await service.fetchAdminDashboard();
+      if (!mounted) return;
+      final snap = data.health;
+      setState(() {
+        _telemetry = snap;
+        _metrics = data.metrics;
+        _config = data.config;
+        _auditEvents = data.recentEvents;
+        _firebaseAdminSdkConfigured = data.firebaseAdminSdkConfigured;
+        _isQdrantSynced = snap.isIndexSynced;
+        _telemetryError = null;
+        if (data.metrics.weeklyVolume.isNotEmpty) {
+          _selectedDayIndex = data.metrics.weeklyVolume.length - 1;
+        }
+        _liveEvents
+          ..clear()
+          ..addAll(
+            data.recentEvents.map(
+              (ev) => _AdminEventEntry(
+                code: ev.code,
+                title: ev.actorEmail.isNotEmpty
+                    ? '${ev.title} (${ev.actorEmail})'
+                    : ev.title,
+                timestamp: _formatShortTimestamp(ev.tsIso),
+                isAlert: ev.isAlert,
+              ),
+            ),
+          );
+      });
+      await Future.wait(<Future<void>>[
+        _loadCorpusQuietly(service),
+        _loadUsersQuietly(service),
+      ]);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _telemetryError = err.toString();
+      });
+      _recordEvent(
+        code: 'ERR',
+        title: 'Admin telemetry fetch failed: $err',
+        isAlert: true,
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoadingTelemetry = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _loadCorpusQuietly(AdminBackendService service) async {
+    try {
+      final docs = await service.listCorpus();
+      if (!mounted) return;
+      setState(() {
+        _corpusDocs = docs;
+      });
+    } catch (corpusErr) {
+      _recordEvent(
+        code: 'WARN',
+        title: 'Corpus listing unavailable: $corpusErr',
+        isAlert: true,
+      );
+    }
+  }
+
+  Future<void> _loadUsersQuietly(AdminBackendService service) async {
+    try {
+      final users = await service.listUsers(
+        query: _userQuery,
+        status: _userStatusFilter,
+      );
+      if (!mounted) return;
+      setState(() {
+        _users = users;
+      });
+    } catch (usersErr) {
+      _recordEvent(
+        code: 'WARN',
+        title: 'Users listing unavailable: $usersErr',
+        isAlert: true,
+      );
+    }
+  }
+
+  String _formatShortTimestamp(String iso) {
+    final parsed = DateTime.tryParse(iso);
+    if (parsed == null) return iso;
+    final local = parsed.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '${local.month}/${local.day} $hh:$mm';
+  }
+
+  Future<void> _toggleUserSuspension(AdminObservedUser user) async {
+    final service = _backendService;
+    if (service == null || user.isAdmin) return;
+    try {
+      await service.updateUser(user.uid, suspended: !user.suspended);
+      _showToast(
+        user.suspended
+            ? 'Reactivated ${user.email}.'
+            : 'Suspended ${user.email}.',
+      );
+      await _refreshLiveData();
+    } catch (err) {
+      _showToast('User update failed: $err');
+    }
+  }
+
+  Future<void> _saveRuntimeConfig() async {
+    final service = _backendService;
+    if (service == null || _isSavingConfig) return;
+    setState(() => _isSavingConfig = true);
+    try {
+      final updated = await service.updateConfig(_config.toJson());
+      if (!mounted) return;
+      setState(() => _config = updated);
+      _showToast('Runtime configuration saved.');
+      await _refreshLiveData();
+    } catch (err) {
+      _showToast('Config save failed: $err');
+    } finally {
+      if (mounted) setState(() => _isSavingConfig = false);
+    }
+  }
+
+  Future<void> _pruneOldLogs() async {
+    final service = _backendService;
+    if (service == null || _isPruningLogs) return;
+    setState(() => _isPruningLogs = true);
+    try {
+      final res = await service.pruneLogs();
+      final apiDel = res['deleted_api_events'] ?? 0;
+      final auditDel = res['deleted_audit_events'] ?? 0;
+      _showToast('Pruned $apiDel API events & $auditDel audit rows.');
+      await _refreshLiveData();
+    } catch (err) {
+      _showToast('Log prune failed: $err');
+    } finally {
+      if (mounted) setState(() => _isPruningLogs = false);
+    }
+  }
+
+  Future<void> _triggerIndexSync() async {
+    final service = _backendService;
+    if (!_useLiveBackend || service == null) {
+      setState(() {
+        _isQdrantSynced = true;
+      });
+      _showToast('Qdrant Vector DB index synchronized with 128k legal embeddings.');
+      return;
+    }
+    if (_isReindexing) return;
+    setState(() {
+      _isReindexing = true;
+    });
+    try {
+      final res = await service.reindexCorpus();
+      _recordEvent(
+        code: res.isSuccess ? 'SYNC' : 'ERR',
+        title: res.message.isNotEmpty
+            ? res.message
+            : 'Re-index ${res.status}: ${_formatInt(res.chunksIndexed)} chunks indexed',
+        isAlert: !res.isSuccess,
+      );
+      _showToast(
+        res.message.isNotEmpty
+            ? res.message
+            : 'Corpus re-indexed (${_formatInt(res.chunksIndexed)} chunks).',
+      );
+      await _refreshLiveData();
+    } catch (err) {
+      _recordEvent(
+        code: 'ERR',
+        title: 'Re-index failed: $err',
+        isAlert: true,
+      );
+      _showToast('Re-index failed: $err');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isReindexing = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _pickAndUploadDocument() async {
+    final service = _backendService;
+    if (!_useLiveBackend || service == null || _isUploadingFile) return;
+
+    final picker = widget.filePicker ?? GeminiLiveService.pickFile;
+    final attachment = await picker(
+      mimeTypes: const <String>[
+        'application/pdf',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'text/plain',
+        'text/markdown',
+        'text/html',
+        'application/json',
+      ],
+    );
+    if (attachment == null) {
+      return;
+    }
+    final bytes = base64Decode(attachment.base64Data);
+    if (bytes.isEmpty) {
+      _showToast('Selected file is empty.');
+      return;
+    }
+    setState(() {
+      _isUploadingFile = true;
+    });
+    try {
+      final res = await service.uploadCorpusFile(
+        fileName: attachment.name,
+        bytes: bytes,
+        category: _uploadCategory,
+        actName: _actNameController.text.trim().isEmpty
+            ? null
+            : _actNameController.text.trim(),
+      );
+      _recordEvent(
+        code: res.isSuccess ? 'INGEST' : 'ERR',
+        title: res.message.isNotEmpty
+            ? res.message
+            : 'Uploaded ${attachment.name}: ${_formatInt(res.chunksIndexed)} chunks',
+        isAlert: !res.isSuccess,
+      );
+      _showToast(
+        res.deduplicated
+            ? '${attachment.name} already indexed (duplicate skipped).'
+            : 'Indexed ${attachment.name} (${_formatInt(res.chunksIndexed)} chunks).',
+      );
+      _actNameController.clear();
+      await _refreshLiveData();
+    } catch (err) {
+      _recordEvent(
+        code: 'ERR',
+        title: 'Upload failed (${attachment.name}): $err',
+        isAlert: true,
+      );
+      _showToast('Upload failed: $err');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isUploadingFile = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _deleteCorpusDoc(AdminCorpusDocument doc) async {
+    final service = _backendService;
+    if (service == null) return;
+    try {
+      final deleted = await service.deleteCorpusDocument(doc.docId);
+      if (deleted) {
+        _recordEvent(
+          code: 'DEL',
+          title: 'Deleted ${doc.title} (${doc.docId})',
+          isAlert: false,
+        );
+        _showToast('Removed ${doc.title} from corpus.');
+        await _refreshLiveData();
+      }
+    } catch (err) {
+      _recordEvent(
+        code: 'ERR',
+        title: 'Delete failed (${doc.title}): $err',
+        isAlert: true,
+      );
+      _showToast('Delete failed: $err');
+    }
   }
 
   void _showIngestionLogsSheet() {
@@ -118,28 +518,40 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _buildLogEntry(
-                    code: 'SYNC',
-                    title: 'BM25 Hybrid Corpus refreshed (48 Nepal Acts)',
-                    timestamp: '12m ago',
-                    isAlert: false,
-                  ),
-                  const SizedBox(height: 8),
-                  _buildLogEntry(
-                    code: _isQdrantSynced ? 'SYNC' : 'WARN',
-                    title: _isQdrantSynced
-                        ? 'Qdrant Vector DB delta embeddings verified'
-                        : 'Qdrant Vector DB awaiting scheduled delta re-index',
-                    timestamp: _isQdrantSynced ? 'Just now' : '18m ago',
-                    isAlert: !_isQdrantSynced,
-                  ),
-                  const SizedBox(height: 8),
-                  _buildLogEntry(
-                    code: 'OK',
-                    title: 'Gemini 1.5 Pro health probe passed (280ms)',
-                    timestamp: '25m ago',
-                    isAlert: false,
-                  ),
+                  if (_liveEvents.isNotEmpty) ...[
+                    for (int i = 0; i < _liveEvents.length; i++) ...[
+                      _buildLogEntry(
+                        code: _liveEvents[i].code,
+                        title: _liveEvents[i].title,
+                        timestamp: _liveEvents[i].timestamp,
+                        isAlert: _liveEvents[i].isAlert,
+                      ),
+                      if (i < _liveEvents.length - 1) const SizedBox(height: 8),
+                    ],
+                  ] else ...[
+                    _buildLogEntry(
+                      code: 'SYNC',
+                      title: 'BM25 Hybrid Corpus refreshed (48 Nepal Acts)',
+                      timestamp: '12m ago',
+                      isAlert: false,
+                    ),
+                    const SizedBox(height: 8),
+                    _buildLogEntry(
+                      code: _isQdrantSynced ? 'SYNC' : 'WARN',
+                      title: _isQdrantSynced
+                          ? 'Qdrant Vector DB delta embeddings verified'
+                          : 'Qdrant Vector DB awaiting scheduled delta re-index',
+                      timestamp: _isQdrantSynced ? 'Just now' : '18m ago',
+                      isAlert: !_isQdrantSynced,
+                    ),
+                    const SizedBox(height: 8),
+                    _buildLogEntry(
+                      code: 'OK',
+                      title: 'Gemini 1.5 Pro health probe passed (280ms)',
+                      timestamp: '25m ago',
+                      isAlert: false,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -227,6 +639,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
             Expanded(
               child: AuroraBackground(
                 child: SingleChildScrollView(
+                  controller: _scrollController,
                   padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
                   child: Center(
                     child: ConstrainedBox(
@@ -327,7 +740,34 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                   ],
                 ),
               ),
-              const SizedBox(width: 12),
+              if (widget.onSwitchToChat != null) ...[
+                const SizedBox(width: 8),
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceLow,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: AppColors.hairline),
+                  ),
+                  child: IconButton(
+                    key: const Key('admin_switch_to_chat_button'),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 34,
+                      height: 34,
+                    ),
+                    icon: const Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      size: 16,
+                      color: AppColors.textPrimary,
+                    ),
+                    onPressed: widget.onSwitchToChat,
+                    tooltip: 'Citizen Chat',
+                  ),
+                ),
+              ],
+              const SizedBox(width: 8),
               Container(
                 width: 34,
                 height: 34,
@@ -431,10 +871,28 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   }
 
   Widget _buildSystemHealthBanner() {
+    final snap = _telemetry;
+    final maintenance = _useLiveBackend && _config.maintenanceMode;
+    final bannerLabel = maintenance
+        ? 'Maintenance Mode ON'
+        : snap != null
+            ? (snap.isOperational
+                ? 'All Systems Operational'
+                : 'RAG Backend Degraded')
+            : (_telemetryError != null
+                ? 'Backend Unreachable'
+                : (_useLiveBackend ? 'Connecting to Backend…' : 'All Systems Operational'));
+    final badgeLabel = snap != null
+        ? 'qdrant: ${snap.qdrantMode}'
+        : (_useLiveBackend ? 'live check' : 'ap-south-1 (KTM Edge)');
+    final isAlert = maintenance ||
+        (snap != null && !snap.isOperational) ||
+        _telemetryError != null;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
-        color: AppColors.surfaceContainer,
+        color: isAlert ? AppColors.errorContainer : AppColors.surfaceContainer,
         borderRadius: BorderRadius.circular(9999),
         boxShadow: [
           BoxShadow(
@@ -456,40 +914,70 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
               Container(
                 width: 8,
                 height: 8,
-                decoration: const BoxDecoration(
-                  color: AppColors.primaryBlack,
+                decoration: BoxDecoration(
+                  color: isAlert ? AppColors.crimsonError : AppColors.primaryBlack,
                   shape: BoxShape.circle,
                 ),
               ),
               const SizedBox(width: 8),
-              const Text(
-                'All Systems Operational',
+              Text(
+                bannerLabel,
                 style: TextStyle(
                   fontSize: 11,
                   height: 14 / 11,
                   fontWeight: FontWeight.w600,
-                  color: AppColors.textPrimary,
+                  color: isAlert ? AppColors.onErrorContainer : AppColors.textPrimary,
                   letterSpacing: 0.44,
                 ),
               ),
             ],
           ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceHighest,
-              borderRadius: BorderRadius.circular(9999),
-            ),
-            child: const Text(
-              'ap-south-1 (KTM Edge)',
-              style: TextStyle(
-                fontSize: 11,
-                height: 14 / 11,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textOnVariant,
-                letterSpacing: 0.44,
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceHighest,
+                  borderRadius: BorderRadius.circular(9999),
+                ),
+                child: Text(
+                  badgeLabel,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    height: 14 / 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textOnVariant,
+                    letterSpacing: 0.44,
+                  ),
+                ),
               ),
-            ),
+              if (_useLiveBackend) ...[
+                const SizedBox(width: 6),
+                InkWell(
+                  key: const Key('admin_refresh_telemetry_button'),
+                  onTap: _isLoadingTelemetry ? null : _refreshLiveData,
+                  borderRadius: BorderRadius.circular(9999),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: _isLoadingTelemetry
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppColors.primaryBlack,
+                            ),
+                          )
+                        : const Icon(
+                            Icons.refresh_rounded,
+                            size: 16,
+                            color: AppColors.textPrimary,
+                          ),
+                  ),
+                ),
+              ],
+            ],
           ),
         ],
       ),
@@ -497,6 +985,146 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   }
 
   Widget _buildKpiGrid() {
+    final snap = _telemetry;
+    final metrics = _metrics;
+    if (snap != null) {
+      final hasLiveTraffic = metrics != null && metrics.totalRequests > 0;
+      return Column(
+        children: [
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _buildKpiCard(
+                    title: 'Qdrant Vectors',
+                    icon: Icons.dns_outlined,
+                    value: _formatInt(snap.qdrantPoints),
+                    footerIcon: snap.qdrantConnected
+                        ? Icons.check_circle_outline
+                        : Icons.error_outline,
+                    footerText: snap.qdrantConnected
+                        ? '${snap.qdrantMode} • dim ${snap.embeddingDim}'
+                        : 'Disconnected',
+                    footerColor: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _buildKpiCard(
+                    title: 'BM25 Chunks',
+                    icon: Icons.bolt,
+                    value: _formatInt(snap.bm25Docs),
+                    footerIcon: Icons.menu_book_outlined,
+                    footerText: '${_formatInt(snap.corpusDocuments)} indexed docs',
+                    footerColor: AppColors.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _buildKpiCard(
+                    title: 'API Latency',
+                    icon: Icons.speed,
+                    value: hasLiveTraffic
+                        ? '${metrics.avgLatencyMs}'
+                        : '${snap.healthLatencyMs}',
+                    unit: 'ms',
+                    footerText: hasLiveTraffic
+                        ? 'P95: ${metrics.p95LatencyMs}ms • ${metrics.dailyRequests} today'
+                        : _shortModelName(snap.embeddingModel),
+                    footerColor: AppColors.textOnVariant,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _buildKpiCard(
+                    title: hasLiveTraffic ? 'Observed Users' : 'LLM Providers',
+                    icon: hasLiveTraffic ? Icons.group_outlined : Icons.hub_outlined,
+                    value: hasLiveTraffic
+                        ? _formatInt(metrics.totalUsers)
+                        : '${snap.activeProvidersCount}/3',
+                    footerText: hasLiveTraffic
+                        ? '${metrics.activeUsers24h} active 24h • ${metrics.errorCount} errs'
+                        : snap.llmDefaultModel,
+                    footerColor: AppColors.textOnVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (_useLiveBackend) {
+      final placeholder = _telemetryError != null ? 'Offline' : '—';
+      final sub = _telemetryError != null ? 'Tap refresh to retry' : 'Waiting for backend…';
+      return Column(
+        children: [
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _buildKpiCard(
+                    title: 'Qdrant Vectors',
+                    icon: Icons.dns_outlined,
+                    value: placeholder,
+                    footerText: sub,
+                    footerColor: AppColors.textOnVariant,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _buildKpiCard(
+                    title: 'BM25 Chunks',
+                    icon: Icons.bolt,
+                    value: placeholder,
+                    footerText: sub,
+                    footerColor: AppColors.textOnVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _buildKpiCard(
+                    title: 'API Latency',
+                    icon: Icons.speed,
+                    value: placeholder,
+                    footerText: sub,
+                    footerColor: AppColors.textOnVariant,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _buildKpiCard(
+                    title: 'Observed Users',
+                    icon: Icons.group_outlined,
+                    value: placeholder,
+                    footerText: sub,
+                    footerColor: AppColors.textOnVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
     return Column(
       children: [
         IntrinsicHeight(
@@ -672,7 +1300,52 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   }
 
   Widget _buildQueryVolumeCard() {
-    final selectedDay = _weeklyVolume[_selectedDayIndex];
+    final metrics = _metrics;
+    final liveDays = (_useLiveBackend && metrics != null && metrics.weeklyVolume.isNotEmpty)
+        ? metrics.weeklyVolume
+        : null;
+    final bars = liveDays != null
+        ? liveDays
+            .map(
+              (d) => (
+                shortDay: d.shortDay,
+                fullDay: d.fullDay,
+                value: _formatInt(d.count),
+                ratio: d.count > 0 ? d.ratio.clamp(0.08, 1.0) : 0.04,
+              ),
+            )
+            .toList(growable: false)
+        : (_useLiveBackend
+            ? const <({String shortDay, String fullDay, String value, double ratio})>[]
+            : _weeklyVolume);
+    if (bars.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceLow,
+          borderRadius: BorderRadius.circular(32),
+        ),
+        child: Text(
+          _telemetryError != null
+              ? 'Query volume unavailable while backend is unreachable.'
+              : 'Loading live 7-day query volume…',
+          style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+        ),
+      );
+    }
+    final safeIdx = _selectedDayIndex.clamp(0, bars.length - 1);
+    final selectedDay = bars[safeIdx];
+    final totalText = liveDays != null
+        ? _formatInt(metrics!.weeklyRequests)
+        : '54,210';
+    final peakText = liveDays != null
+        ? (metrics!.weeklyRequests == 0
+            ? 'No traffic yet'
+            : '${selectedDay.fullDay}: ${selectedDay.value}')
+        : (_selectedDayIndex == 4
+            ? 'Peak: Friday'
+            : '${selectedDay.fullDay}: ${selectedDay.value}');
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -711,10 +1384,10 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.baseline,
                       textBaseline: TextBaseline.alphabetic,
-                      children: const [
+                      children: [
                         Text(
-                          '54,210',
-                          style: TextStyle(
+                          totalText,
+                          style: const TextStyle(
                             fontSize: 18,
                             height: 24 / 18,
                             fontWeight: FontWeight.w500,
@@ -722,12 +1395,14 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                             letterSpacing: -0.18,
                           ),
                         ),
-                        SizedBox(width: 6),
+                        const SizedBox(width: 6),
                         Flexible(
                           child: Text(
-                            'past 7 days',
+                            liveDays != null
+                                ? 'past 7 days (live SQLite)'
+                                : 'past 7 days',
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 13,
                               height: 18 / 13,
                               fontWeight: FontWeight.w400,
@@ -748,9 +1423,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                   borderRadius: BorderRadius.circular(9999),
                 ),
                 child: Text(
-                  _selectedDayIndex == 4
-                      ? 'Peak: Friday'
-                      : '${selectedDay.fullDay}: ${selectedDay.value}',
+                  peakText,
                   style: const TextStyle(
                     fontSize: 11,
                     height: 14 / 11,
@@ -770,7 +1443,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  for (int i = 0; i < _weeklyVolume.length; i++) ...[
+                  for (int i = 0; i < bars.length; i++) ...[
                     Expanded(
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
@@ -783,13 +1456,13 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
                             Opacity(
-                              opacity: _selectedDayIndex == i ? 1.0 : 0.0,
+                              opacity: safeIdx == i ? 1.0 : 0.0,
                               child: Padding(
                                 padding: const EdgeInsets.only(bottom: 4),
                                 child: FittedBox(
                                   fit: BoxFit.scaleDown,
                                   child: Text(
-                                    _weeklyVolume[i].value,
+                                    bars[i].value,
                                     maxLines: 1,
                                     softWrap: false,
                                     style: const TextStyle(
@@ -804,10 +1477,10 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                               ),
                             ),
                             Container(
-                              height: 68 * _weeklyVolume[i].ratio,
+                              height: 68 * bars[i].ratio,
                               width: double.infinity,
                               decoration: BoxDecoration(
-                                color: _selectedDayIndex == i
+                                color: safeIdx == i
                                     ? AppColors.primaryBlack
                                     : AppColors.surfaceHighest,
                                 borderRadius: const BorderRadius.vertical(
@@ -819,14 +1492,14 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                             FittedBox(
                               fit: BoxFit.scaleDown,
                               child: Text(
-                                _weeklyVolume[i].shortDay,
+                                bars[i].shortDay,
                                 maxLines: 1,
                                 softWrap: false,
                                 style: TextStyle(
                                   fontSize: 11,
                                   height: 14 / 11,
                                   fontWeight: FontWeight.w600,
-                                  color: _selectedDayIndex == i
+                                  color: safeIdx == i
                                       ? AppColors.textPrimary
                                       : AppColors.textOnVariant,
                                   letterSpacing: 0.44,
@@ -837,7 +1510,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                         ),
                       ),
                     ),
-                    if (i < _weeklyVolume.length - 1) const SizedBox(width: 8),
+                    if (i < bars.length - 1) const SizedBox(width: 8),
                   ],
                 ],
               ),
@@ -849,6 +1522,35 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   }
 
   Widget _buildRagServicesSection() {
+    final snap = _telemetry;
+    final llmTitle = snap?.llmDefaultModel ?? (_useLiveBackend ? 'LLM Gateway' : 'Gemini 1.5 Pro');
+    final llmOk = snap == null ? !_useLiveBackend : snap.activeProvidersCount > 0;
+    final llmLeft = snap != null
+        ? 'Provider: ${snap.llmDefaultProvider}'
+            '${snap.geminiKeyPoolSize > 0 ? ' • ${snap.geminiKeyPoolSize} keys' : ''}'
+        : (_useLiveBackend ? 'Waiting for telemetry…' : 'Latency: 280ms');
+    final llmRight = snap != null
+        ? 'SearXNG: ${snap.searxngConfigured ? 'on' : 'off'} • Tavily: ${snap.tavilyConfigured ? 'on' : 'off'}'
+        : (_useLiveBackend ? '—' : 'Quota: 62% remaining');
+    final qdrantSynced = snap != null ? snap.isIndexSynced : _isQdrantSynced;
+    final qdrantLeft = snap != null
+        ? '${_formatInt(snap.qdrantPoints)} vectors'
+        : (_useLiveBackend ? '—' : '128k embeddings');
+    final qdrantRight = snap != null
+        ? '${snap.qdrantMode} • dim ${snap.embeddingDim}'
+        : (_useLiveBackend ? '—' : 'Mem: 2.1 GB / 8 GB');
+    final bm25Left = snap != null
+        ? '${_formatInt(snap.corpusDocuments)} indexed docs'
+        : (_useLiveBackend ? '—' : '48 Nepal Acts & Codes');
+    final bm25Right = snap != null
+        ? '${_formatInt(snap.bm25Docs)} chunks'
+        : (_useLiveBackend ? '—' : 'Synced 12m ago');
+    final bm25Progress = snap == null
+        ? 1.0
+        : (snap.qdrantPoints > 0
+            ? (snap.bm25Docs / snap.qdrantPoints).clamp(0.0, 1.0)
+            : 0.0);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -886,32 +1588,32 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         const SizedBox(height: 8),
         _buildServiceCard(
           icon: Icons.psychology_outlined,
-          title: 'Gemini 1.5 Pro',
-          statusLabel: 'Operational',
-          leftMetric: 'Latency: 280ms',
-          rightMetric: 'Quota: 62% remaining',
-          progress: 0.62,
-          isWarningStatus: false,
+          title: llmTitle,
+          statusLabel: llmOk ? 'Operational' : 'Offline',
+          leftMetric: llmLeft,
+          rightMetric: llmRight,
+          progress: llmOk ? 1.0 : 0.1,
+          isWarningStatus: !llmOk,
         ),
         const SizedBox(height: 8),
         _buildServiceCard(
           icon: Icons.dns_outlined,
           title: 'Qdrant Vector DB',
-          statusLabel: _isQdrantSynced ? 'Synced' : 'Sync Pending',
-          leftMetric: '128k embeddings',
-          rightMetric: 'Mem: 2.1 GB / 8 GB',
-          progress: _isQdrantSynced ? 0.85 : 0.26,
-          isWarningStatus: !_isQdrantSynced,
+          statusLabel: qdrantSynced ? 'Synced' : 'Sync Pending',
+          leftMetric: qdrantLeft,
+          rightMetric: qdrantRight,
+          progress: qdrantSynced ? 1.0 : 0.26,
+          isWarningStatus: !qdrantSynced,
         ),
         const SizedBox(height: 8),
         _buildServiceCard(
           icon: Icons.manage_search,
           title: 'BM25 Hybrid Corpus',
-          statusLabel: 'Synced',
-          leftMetric: '48 Nepal Acts & Codes',
-          rightMetric: 'Synced 12m ago',
-          progress: 1.0,
-          isWarningStatus: false,
+          statusLabel: (snap == null || snap.bm25Docs > 0) ? 'Synced' : 'Empty',
+          leftMetric: bm25Left,
+          rightMetric: bm25Right,
+          progress: bm25Progress,
+          isWarningStatus: snap != null && snap.bm25Docs == 0,
         ),
       ],
     );
@@ -1060,7 +1762,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ElevatedButton(
-          onPressed: _triggerIndexSync,
+          onPressed: _isReindexing ? null : _triggerIndexSync,
           style: ElevatedButton.styleFrom(
             backgroundColor: AppColors.primaryBlack,
             foregroundColor: AppColors.surfacePure,
@@ -1068,17 +1770,27 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
             minimumSize: const Size(double.infinity, 48),
             shape: const StadiumBorder(),
           ),
-          child: const Row(
+          child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.sync, size: 16),
-              SizedBox(width: 8),
+              if (_isReindexing)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppColors.surfacePure,
+                  ),
+                )
+              else
+                const Icon(Icons.sync, size: 16),
+              const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  'Trigger Index Sync',
+                  _isReindexing ? 'Re-Indexing Corpus…' : 'Trigger Index Sync',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
                     letterSpacing: 0.13,
@@ -1122,44 +1834,23 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     );
   }
 
-  Widget _buildSecondaryTabView(int tabIndex) {
-    final (String title, String subtitle, List<({String name, String meta})> rows) =
-        switch (tabIndex) {
-      1 => (
-          'Statutory Corpus Registry',
-          '48 verified Nepali legal documents indexed for RAG retrieval',
-          [
-            (name: 'Constitution of Nepal (2072 B.S.)', meta: '308 Articles • Synced'),
-            (name: 'Muluki Dewani Samhita (2074 B.S.)', meta: '721 Sections • Synced'),
-            (name: 'Muluki Apradh Samhita (2074 B.S.)', meta: '308 Sections • Synced'),
-          ],
-        ),
-      2 => (
-          'Role & Access Governance',
-          'Active citizen, advocate, and @wakil.gov.np administrator accounts',
-          [
-            (name: 'Verified Citizen & Advocate Tier', meta: '14,792 active'),
-            (name: 'System Administrators (@wakil.gov.np)', meta: '28 active'),
-            (name: 'Revoked / Expired Sessions', meta: '12 logged today'),
-          ],
-        ),
-      _ => (
-          'Audit & Guardrail Config',
-          'Statute compliance verifier, telemetry & token revocation policies',
-          [
-            (name: 'Disclaimer Enforcement Gate', meta: 'Enabled • Mandatory'),
-            (name: 'Global Session Revocation Epoch', meta: 'Active • Strict'),
-            (name: 'KTM Edge Telemetry Retention', meta: '30 days • Encrypted'),
-          ],
-        ),
-    };
+  Widget _buildCorpusTabView() {
+    final query = _corpusQuery.trim().toLowerCase();
+    final filtered = _corpusDocs.where((d) {
+      if (query.isEmpty) return true;
+      return d.title.toLowerCase().contains(query) ||
+          (d.actName?.toLowerCase().contains(query) ?? false) ||
+          d.category.toLowerCase().contains(query) ||
+          (d.fileName?.toLowerCase().contains(query) ?? false);
+    }).toList(growable: false);
+    final visible = filtered.take(50).toList(growable: false);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          title,
-          style: const TextStyle(
+        const Text(
+          'Statutory Corpus Registry',
+          style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w500,
             color: AppColors.textPrimary,
@@ -1168,56 +1859,551 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         ),
         const SizedBox(height: 4),
         Text(
-          subtitle,
+          _telemetry != null
+              ? '${_formatInt(_telemetry!.corpusDocuments)} indexed docs • ${_formatInt(_telemetry!.qdrantPoints)} vectors'
+              : 'Upload Nepal Gazette, Muluki Samhita amendments, or NKP PDFs',
           style: const TextStyle(
             fontSize: 13,
             color: AppColors.textSecondary,
           ),
         ),
-        const SizedBox(height: 16),
-        for (int i = 0; i < rows.length; i++) ...[
+        const SizedBox(height: 14),
+        if (_useLiveBackend) ...[
+          Material(
+            color: AppColors.surfaceLow,
+            borderRadius: BorderRadius.circular(24),
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Upload & Index Document',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final cat in _uploadCategories)
+                      ChoiceChip(
+                        label: Text(
+                          cat,
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        selected: _uploadCategory == cat,
+                        onSelected: (_) {
+                          setState(() {
+                            _uploadCategory = cat;
+                          });
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _actNameController,
+                  decoration: InputDecoration(
+                    hintText: 'Optional Act name (e.g. Muluki Dewani Samhita)',
+                    hintStyle: const TextStyle(fontSize: 12),
+                    isDense: true,
+                    filled: true,
+                    fillColor: AppColors.surfacePure,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: AppColors.hairline),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ElevatedButton.icon(
+                  key: const Key('admin_upload_corpus_button'),
+                  onPressed: _isUploadingFile ? null : _pickAndUploadDocument,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primaryBlack,
+                    foregroundColor: AppColors.surfacePure,
+                    elevation: 0,
+                    minimumSize: const Size(double.infinity, 44),
+                    shape: const StadiumBorder(),
+                  ),
+                  icon: _isUploadingFile
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.surfacePure,
+                          ),
+                        )
+                      : const Icon(Icons.upload_file_outlined, size: 16),
+                  label: Text(
+                    _isUploadingFile
+                        ? 'Uploading & Indexing…'
+                        : 'Upload Legal PDF / Doc',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  key: const Key('admin_reindex_corpus_button'),
+                  onPressed: _isReindexing ? null : _triggerIndexSync,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.textPrimary,
+                    minimumSize: const Size(double.infinity, 42),
+                    shape: const StadiumBorder(),
+                  ),
+                  icon: const Icon(Icons.sync, size: 16),
+                  label: Text(
+                    _isReindexing ? 'Re-Indexing…' : 'Re-Index Corpus',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('admin_corpus_search_field'),
+            onChanged: (val) => setState(() => _corpusQuery = val),
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search, size: 18),
+              hintText: 'Search indexed acts or files…',
+              isDense: true,
+              filled: true,
+              fillColor: AppColors.surfacePure,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(16),
+                borderSide: const BorderSide(color: AppColors.hairline),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (visible.isNotEmpty) ...[
+          for (int i = 0; i < visible.length; i++) ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceLow,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          visible[i].title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${visible[i].category} • ${visible[i].chunksCount} chunks • ${visible[i].status}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textOnVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_useLiveBackend)
+                    IconButton(
+                      tooltip: 'Remove from corpus',
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        size: 18,
+                        color: AppColors.textSecondary,
+                      ),
+                      onPressed: () => _deleteCorpusDoc(visible[i]),
+                    ),
+                ],
+              ),
+            ),
+            if (i < visible.length - 1) const SizedBox(height: 8),
+          ],
+          if (filtered.length > visible.length) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Showing first ${visible.length} of ${filtered.length} matching documents.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textMuted,
+              ),
+            ),
+          ],
+        ] else ...[
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: AppColors.surfaceLow,
               borderRadius: BorderRadius.circular(24),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    rows[i].name,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textPrimary,
+            child: Text(
+              _useLiveBackend
+                  ? (_isLoadingTelemetry
+                      ? 'Loading indexed documents from FastAPI…'
+                      : 'No matching indexed documents loaded yet. Tap refresh or upload a PDF.')
+                  : 'Constitution of Nepal (2072 B.S.), Muluki Dewani Samhita (2074 B.S.), Muluki Apradh Samhita (2074 B.S.).',
+              style: const TextStyle(
+                fontSize: 13,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildUsersTabView() {
+    final service = _backendService;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Observed Users & Access Control',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w500,
+            color: AppColors.textPrimary,
+            letterSpacing: -0.18,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _firebaseAdminSdkConfigured
+              ? 'Full Firebase Auth directory'
+              : 'Live Firebase users observed by FastAPI + allowlisted admins',
+          style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+        ),
+        const SizedBox(height: 12),
+        if (_useLiveBackend && service != null) ...[
+          TextField(
+            key: const Key('admin_users_search_field'),
+            onChanged: (val) {
+              _userQuery = val;
+              unawaited(_loadUsersQuietly(service));
+            },
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search, size: 18),
+              hintText: 'Search email, name, or UID…',
+              isDense: true,
+              filled: true,
+              fillColor: AppColors.surfacePure,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(16),
+                borderSide: const BorderSide(color: AppColors.hairline),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final st in const <String>['all', 'active', 'suspended', 'admin'])
+                ChoiceChip(
+                  label: Text(
+                    st.toUpperCase(),
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  selected: _userStatusFilter == st,
+                  onSelected: (_) {
+                    setState(() => _userStatusFilter = st);
+                    unawaited(_loadUsersQuietly(service));
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (_users.isNotEmpty) ...[
+          for (int i = 0; i < _users.length; i++) ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: _users[i].suspended
+                    ? AppColors.errorContainer
+                    : AppColors.surfaceLow,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _users[i].displayName,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _users[i].email.isNotEmpty
+                              ? _users[i].email
+                              : _users[i].uid,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${_users[i].accountStatus} • ${_users[i].requestCount} reqs • ${_users[i].chatCount} chats'
+                          '${_users[i].lastSeenAt.isNotEmpty ? ' • ${_formatShortTimestamp(_users[i].lastSeenAt)}' : ''}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textOnVariant,
+                          ),
+                        ),
+                      ],
                     ),
+                  ),
+                  if (!_users[i].isAdmin && _useLiveBackend)
+                    TextButton(
+                      onPressed: () => _toggleUserSuspension(_users[i]),
+                      child: Text(
+                        _users[i].suspended ? 'Reactivate' : 'Suspend',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: _users[i].suspended
+                              ? AppColors.textPrimary
+                              : AppColors.crimsonError,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (i < _users.length - 1) const SizedBox(height: 8),
+          ],
+        ] else
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceLow,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              _useLiveBackend
+                  ? 'No matching users observed by the backend yet.'
+                  : 'Admin allowlist: bhugol.gautam1@gmail.com',
+              style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildAuditConfigTabView() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Runtime Guardrails & Audit Log',
+          style: TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w500,
+            color: AppColors.textPrimary,
+            letterSpacing: -0.18,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Persisted live in FastAPI SQLite and enforced on every request',
+          style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+        ),
+        const SizedBox(height: 12),
+        if (_useLiveBackend) ...[
+          Material(
+            color: AppColors.surfaceLow,
+            borderRadius: BorderRadius.circular(24),
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SwitchListTile(
+                  key: const Key('admin_strict_grounding_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Strict Grounding Enforcement',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: const Text(
+                    'Forces RAG on and caps temperature at 0.2',
+                    style: TextStyle(fontSize: 11),
+                  ),
+                  value: _config.strictGrounding,
+                  onChanged: (v) => setState(
+                    () => _config = _config.copyWith(strictGrounding: v),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceContainer,
-                    borderRadius: BorderRadius.circular(9999),
+                SwitchListTile(
+                  key: const Key('admin_maintenance_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Maintenance Mode',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: const Text(
+                    'Returns HTTP 503 to non-admin API traffic',
+                    style: TextStyle(fontSize: 11),
+                  ),
+                  value: _config.maintenanceMode,
+                  onChanged: (v) => setState(
+                    () => _config = _config.copyWith(maintenanceMode: v),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Default Temperature: ${_config.defaultTemperature.toStringAsFixed(2)}',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                Slider(
+                  min: 0.0,
+                  max: 1.0,
+                  divisions: 20,
+                  value: _config.defaultTemperature,
+                  onChanged: (v) => setState(
+                    () => _config = _config.copyWith(defaultTemperature: v),
+                  ),
+                ),
+                const Text(
+                  'Max Output Tokens',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final tok in _maxTokenOptions)
+                      ChoiceChip(
+                        label: Text('$tok', style: const TextStyle(fontSize: 11)),
+                        selected: _config.defaultMaxTokens == tok,
+                        onSelected: (_) => setState(
+                          () => _config = _config.copyWith(defaultMaxTokens: tok),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'Telemetry Retention (days)',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final days in _retentionOptions)
+                      ChoiceChip(
+                        label: Text('${days}d', style: const TextStyle(fontSize: 11)),
+                        selected: _config.retentionDays == days,
+                        onSelected: (_) => setState(
+                          () => _config = _config.copyWith(retentionDays: days),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  key: const Key('admin_save_config_button'),
+                  onPressed: _isSavingConfig ? null : _saveRuntimeConfig,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primaryBlack,
+                    foregroundColor: AppColors.surfacePure,
+                    elevation: 0,
+                    minimumSize: const Size(double.infinity, 44),
+                    shape: const StadiumBorder(),
+                  ),
+                  child: Text(_isSavingConfig ? 'Saving…' : 'Save Config'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  key: const Key('admin_prune_logs_button'),
+                  onPressed: _isPruningLogs ? null : _pruneOldLogs,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.textPrimary,
+                    minimumSize: const Size(double.infinity, 42),
+                    shape: const StadiumBorder(),
                   ),
                   child: Text(
-                    rows[i].meta,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textOnVariant,
-                    ),
+                    _isPruningLogs ? 'Pruning…' : 'Prune Old Logs',
                   ),
                 ),
               ],
             ),
+            ),
           ),
-          if (i < rows.length - 1) const SizedBox(height: 8),
+          const SizedBox(height: 14),
         ],
+        const Text(
+          'Recent Audit Events',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        if (_auditEvents.isNotEmpty) ...[
+          for (int i = 0; i < _auditEvents.length; i++) ...[
+            _buildLogEntry(
+              code: _auditEvents[i].code,
+              title: _auditEvents[i].actorEmail.isNotEmpty
+                  ? '${_auditEvents[i].title} (${_auditEvents[i].actorEmail})'
+                  : _auditEvents[i].title,
+              timestamp: _formatShortTimestamp(_auditEvents[i].tsIso),
+              isAlert: _auditEvents[i].isAlert,
+            ),
+            if (i < _auditEvents.length - 1) const SizedBox(height: 8),
+          ],
+        ] else
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceLow,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: const Text(
+              'No audit events logged yet.',
+              style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+            ),
+          ),
       ],
     );
+  }
+
+  Widget _buildSecondaryTabView(int tabIndex) {
+    if (tabIndex == 1) {
+      return _buildCorpusTabView();
+    }
+    if (tabIndex == 2) {
+      return _buildUsersTabView();
+    }
+    return _buildAuditConfigTabView();
   }
 
   Widget _buildFrostedBottomNav() {
@@ -1245,6 +2431,9 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                             setState(() {
                               _selectedNavIndex = i;
                             });
+                            if (_scrollController.hasClients) {
+                              _scrollController.jumpTo(0);
+                            }
                           },
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 220),

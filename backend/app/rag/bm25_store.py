@@ -291,3 +291,40 @@ class BM25Store:
 
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [hit for _, hit in scored[:limit]]
+
+    def lookup_by_citation(self, label: str, limit: int = 4) -> list[dict[str, Any]]:
+        """Look up verbatim corpus chunks matching a citation label (e.g. 'Muluki Criminal Code 2074, Sec. 177')."""
+        clean = (label or "").strip()
+        if not clean:
+            return []
+        norm_clean = normalize_nepali_digits(clean).lower()
+        target_sections = set(extract_section_numbers(norm_clean))
+        exact: list[dict[str, Any]] = []
+        with self._lock:
+            for chunk in self._chunks:
+                cl = normalize_nepali_digits(str(chunk.get("citation_label") or "")).strip().lower()
+                if cl and cl == norm_clean:
+                    exact.append(dict(chunk))
+            if exact:
+                exact.sort(key=lambda c: int(c.get("chunk_index", 0)))
+                return exact[:limit]
+            # Secondary pass: match normalized section_num + act name overlap.
+            if target_sections:
+                label_tokens = set(tokenize_legal_text(norm_clean, remove_stopwords=True))
+                candidates: list[tuple[int, dict[str, Any]]] = []
+                for chunk in self._chunks:
+                    c_sec = normalize_nepali_digits(str(chunk.get("section_num") or "")).strip()
+                    if not c_sec or c_sec not in target_sections:
+                        continue
+                    hay = normalize_nepali_digits(
+                        f"{chunk.get('act_name') or ''} {chunk.get('citation_label') or ''}"
+                    ).lower()
+                    hay_tokens = set(tokenize_legal_text(hay, remove_stopwords=True))
+                    overlap = len(label_tokens & hay_tokens)
+                    if overlap >= 1:
+                        candidates.append((overlap, dict(chunk)))
+                if candidates:
+                    candidates.sort(key=lambda pair: (pair[0], -int(pair[1].get("chunk_index", 0))), reverse=True)
+                    return [c for _, c in candidates[:limit]]
+        # Final fallback: lexical BM25 lookup.
+        return self.search_bm25(clean, limit=limit)

@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     # Optional Firebase Auth Verification (RAG & AI routing remain standalone when false)
     firebase_project_id: Optional[str] = None
     firebase_auth_required: bool = False
+    admin_emails: str = "bhugol.gautam1@gmail.com"
 
     # Vector Store & Persistence Paths
     qdrant_url: Optional[str] = None
@@ -66,6 +67,7 @@ class Settings(BaseSettings):
     bm25_path: Path = Field(default_factory=lambda: DATA_DIR / "bm25_index.json")
     manifest_path: Path = Field(default_factory=lambda: DATA_DIR / "corpus_manifest.json")
     raw_data_dir: Path = Field(default_factory=lambda: DATA_DIR / "raw")
+    admin_db_path: Optional[Path] = None
 
     # Embeddings Configuration
     embedding_provider: Literal[
@@ -167,6 +169,19 @@ class Settings(BaseSettings):
     def data_dir(self) -> Path:
         """Absolute path to the default `backend/data/` directory."""
         return DATA_DIR
+
+    def admin_email_set(self) -> frozenset[str]:
+        """Return normalized lowercase admin emails allowed to call admin APIs."""
+        import re as _re
+
+        raw = (self.admin_emails or os.environ.get("ADMIN_EMAILS") or "").strip()
+        if not raw:
+            return frozenset()
+        return frozenset(
+            item.strip().lower()
+            for item in _re.split(r"[\s,;]+", raw)
+            if item.strip()
+        )
 
     def gemini_api_key_pool(self) -> list[str]:
         """Return deduplicated Gemini API keys from `GEMINI_API_KEYS` and `GEMINI_API_KEY`."""
