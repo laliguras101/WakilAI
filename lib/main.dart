@@ -539,9 +539,18 @@ class _WakilAppState extends State<WakilApp> {
         return AdminWorkspaceScreen(
           userEmail: _userIdentifier,
           onSignOut: _handleSignOut,
+          onSwitchToChat: () {
+            setState(() {
+              _currentRoute = AppRouteState.mainWorkspace;
+            });
+            _runBackground(() => _loadPreferredLanguageFor(_workspaceUserId));
+          },
         );
 
       case AppRouteState.mainWorkspace:
+        final canOpenAdmin = _authService.roleRoutingService.isAdminIdentifier(
+          _userIdentifier,
+        );
         return MainWorkspaceScreen(
           userIdentifier: _userIdentifier,
           userId: _workspaceUserId,
@@ -558,6 +567,13 @@ class _WakilAppState extends State<WakilApp> {
             }
           },
           onSignOut: _handleSignOut,
+          onOpenAdminConsole: canOpenAdmin
+              ? () {
+                  setState(() {
+                    _currentRoute = AppRouteState.adminWorkspace;
+                  });
+                }
+              : null,
         );
     }
   }
