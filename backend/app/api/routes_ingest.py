@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel, Field
 
 from app.api.dependencies import get_pipeline
@@ -60,6 +60,7 @@ class DeleteDocumentResponse(BaseModel):
 
 @router.post("/ingest/file", response_model=IngestResponse)
 async def ingest_uploaded_file(
+    request: Request,
     file: UploadFile = File(...),
     category: CategoryEnum = Form(CategoryEnum.OTHER),
     act_name: Optional[str] = Form(None),
@@ -86,7 +87,7 @@ async def ingest_uploaded_file(
         )
 
     try:
-        return await pipeline.ingest_bytes(
+        result = await pipeline.ingest_bytes(
             content=content,
             file_name=file_name,
             category=category,
@@ -94,6 +95,16 @@ async def ingest_uploaded_file(
             language=language,
             force_reindex=force_reindex,
         )
+        store = getattr(request.app.state, "admin_store", None)
+        if store is not None:
+            claims = getattr(request.state, "firebase_claims", None) or {}
+            store.record_audit_event(
+                code="INGEST",
+                title=f"Uploaded {file_name} ({result.chunks_indexed} chunks, {category.value})",
+                actor_email=str(claims.get("email") or "admin"),
+                is_alert=bool(result.errors),
+            )
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except Exception as exc:
@@ -149,11 +160,22 @@ async def bootstrap_nepal_corpus(
 
 @router.post("/ingest/reindex", response_model=IngestResponse)
 async def reindex_corpus(
+    request: Request,
     pipeline: WakilRAGPipeline = Depends(get_pipeline),
 ) -> IngestResponse:
     """Rebuild vector and lexical indexes from tracked corpus sources."""
     try:
-        return await pipeline.reindex_corpus()
+        result = await pipeline.reindex_corpus()
+        store = getattr(request.app.state, "admin_store", None)
+        if store is not None:
+            claims = getattr(request.state, "firebase_claims", None) or {}
+            store.record_audit_event(
+                code="SYNC",
+                title=f"Re-indexed corpus ({result.chunks_indexed} chunks)",
+                actor_email=str(claims.get("email") or "admin"),
+                is_alert=bool(result.errors),
+            )
+        return result
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 
@@ -170,6 +192,7 @@ async def list_corpus_documents(
 @router.delete("/corpus/{doc_id}", response_model=DeleteDocumentResponse)
 async def delete_corpus_document(
     doc_id: str,
+    request: Request,
     pipeline: WakilRAGPipeline = Depends(get_pipeline),
 ) -> DeleteDocumentResponse:
     """Remove a document from the corpus manifest, Qdrant vector store, and BM25 index."""
@@ -178,6 +201,15 @@ async def delete_corpus_document(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=outcome.get("message") or f"Document '{doc_id}' not found.",
+        )
+    store = getattr(request.app.state, "admin_store", None)
+    if store is not None:
+        claims = getattr(request.state, "firebase_claims", None) or {}
+        store.record_audit_event(
+            code="DEL",
+            title=f"Deleted corpus document {doc_id}",
+            actor_email=str(claims.get("email") or "admin"),
+            is_alert=False,
         )
     return DeleteDocumentResponse(
         status=str(outcome.get("status", "deleted")),
