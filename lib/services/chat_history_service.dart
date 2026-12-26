@@ -957,16 +957,59 @@ class ChatHistoryService {
             .get()
             .timeout(_operationTimeout);
 
+        final localById = <String, ChatMessage>{
+          for (final existing
+              in cache.messagesByThread[safeChatId] ?? const <ChatMessage>[])
+            existing.id: existing,
+        };
         final remoteMessages = <ChatMessage>[];
         for (final doc in snapshot.docs) {
           final data = doc.data();
-          remoteMessages.add(
-            ChatMessage.fromJson(
-              <String, dynamic>{...data, 'userId': data['userId'] ?? safeUid},
-              idOverride: doc.id,
-              chatIdOverride: safeChatId,
-            ),
+          final remote = ChatMessage.fromJson(
+            <String, dynamic>{...data, 'userId': data['userId'] ?? safeUid},
+            idOverride: doc.id,
+            chatIdOverride: safeChatId,
           );
+          final local = localById[doc.id];
+          if (local == null) {
+            remoteMessages.add(remote);
+          } else {
+            // Firestore only persists the 9 schema-locked fields per
+            // firestore.rules; preserve rich local metadata so citations,
+            // verbatim statute details, NKP precedents, thinking, and tool
+            // steps are never wiped on reload or right after appendTurn().
+            final mergedCitationDetails = remote.citationDetails.isNotEmpty
+                ? remote.citationDetails
+                : local.citationDetails;
+            final mergedNkp = remote.nkpPrecedents.isNotEmpty
+                ? remote.nkpPrecedents
+                : local.nkpPrecedents;
+            final mergedCitations = remote.citations.isNotEmpty
+                ? remote.citations
+                : local.citations;
+            remoteMessages.add(
+              remote.copyWith(
+                citations: mergedCitations,
+                takeaways: remote.takeaways.isNotEmpty
+                    ? remote.takeaways
+                    : local.takeaways,
+                citationDetails: mergedCitationDetails,
+                thinking: remote.thinking.isNotEmpty
+                    ? remote.thinking
+                    : local.thinking,
+                toolSteps: remote.toolSteps.isNotEmpty
+                    ? remote.toolSteps
+                    : local.toolSteps,
+                usedRag:
+                    remote.usedRag ||
+                    (local.usedRag && mergedCitations.isNotEmpty),
+                usedNkp:
+                    remote.usedNkp || (local.usedNkp && mergedNkp.isNotEmpty),
+                nkpPrecedents: mergedNkp,
+                feedback: remote.feedback ?? local.feedback,
+              ),
+            );
+          }
         }
 
         final sorted = _sortMessages(remoteMessages);

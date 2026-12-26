@@ -1,0 +1,591 @@
+"""Persistent SQLite store for real Admin Console telemetry, observed users, audit logs, and runtime config."""
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+NEPAL_TZ = timezone(timedelta(hours=5, minutes=45))
+_DAY_SHORT = ("M", "T", "W", "T", "F", "S", "S")
+_DAY_FULL = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+DEFAULT_RUNTIME_CONFIG: dict[str, Any] = {
+    "strict_grounding": False,
+    "maintenance_mode": False,
+    "default_temperature": 0.2,
+    "default_max_tokens": 2048,
+    "retention_days": 30,
+    "system_prompt_override": "",
+}
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _nepal_date_key(dt: Optional[datetime] = None) -> str:
+    ref = dt or datetime.now(timezone.utc)
+    return ref.astimezone(NEPAL_TZ).strftime("%Y-%m-%d")
+
+
+class AdminTelemetryStore:
+    """Thread-safe SQLite store backing `/api/v1/admin/*` endpoints."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._started_at = time.monotonic()
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS api_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_iso TEXT NOT NULL,
+                    date_key TEXT NOT NULL,
+                    method TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    status_code INTEGER NOT NULL,
+                    latency_ms INTEGER NOT NULL,
+                    user_uid TEXT,
+                    user_email TEXT,
+                    is_error INTEGER NOT NULL DEFAULT 0,
+                    is_chat INTEGER NOT NULL DEFAULT 0,
+                    detail TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_api_events_date ON api_events(date_key);"
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS observed_users (
+                    uid TEXT PRIMARY KEY,
+                    email TEXT NOT NULL DEFAULT '',
+                    display_name TEXT NOT NULL DEFAULT '',
+                    email_verified INTEGER NOT NULL DEFAULT 0,
+                    first_seen_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    request_count INTEGER NOT NULL DEFAULT 0,
+                    chat_count INTEGER NOT NULL DEFAULT 0,
+                    suspended INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS audit_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_iso TEXT NOT NULL,
+                    code TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    actor_email TEXT NOT NULL DEFAULT '',
+                    is_alert INTEGER NOT NULL DEFAULT 0
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS runtime_config (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    updated_by TEXT NOT NULL DEFAULT 'system'
+                );
+                """
+            )
+            now = _utc_now_iso()
+            for key, value in DEFAULT_RUNTIME_CONFIG.items():
+                self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO runtime_config (key, value_json, updated_at, updated_by)
+                    VALUES (?, ?, ?, 'system');
+                    """,
+                    (key, json.dumps(value), now),
+                )
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+
+    @property
+    def uptime_seconds(self) -> int:
+        return max(0, int(time.monotonic() - self._started_at))
+
+    # ------------------------------------------------------------------
+    # Users & Auth Observation
+    # ------------------------------------------------------------------
+
+    def record_user_seen(
+        self,
+        *,
+        uid: str,
+        email: str = "",
+        display_name: str = "",
+        email_verified: bool = False,
+        is_chat: bool = False,
+    ) -> bool:
+        """Upsert an observed Firebase user and return whether the user is suspended."""
+        if not uid:
+            return False
+        now = _utc_now_iso()
+        clean_email = (email or "").strip().lower()
+        clean_name = (display_name or "").strip()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT suspended FROM observed_users WHERE uid = ?;",
+                (uid,),
+            ).fetchone()
+            if row is None:
+                self._conn.execute(
+                    """
+                    INSERT INTO observed_users
+                        (uid, email, display_name, email_verified, first_seen_at, last_seen_at,
+                         request_count, chat_count, suspended, note)
+                    VALUES (?, ?, ?, ?, ?, ?, 1, ?, 0, '');
+                    """,
+                    (uid, clean_email, clean_name, 1 if email_verified else 0, now, now, 1 if is_chat else 0),
+                )
+                suspended = False
+            else:
+                self._conn.execute(
+                    """
+                    UPDATE observed_users
+                    SET email = CASE WHEN ? != '' THEN ? ELSE email END,
+                        display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+                        email_verified = CASE WHEN ? = 1 THEN 1 ELSE email_verified END,
+                        last_seen_at = ?,
+                        request_count = request_count + 1,
+                        chat_count = chat_count + ?
+                    WHERE uid = ?;
+                    """,
+                    (
+                        clean_email,
+                        clean_email,
+                        clean_name,
+                        clean_name,
+                        1 if email_verified else 0,
+                        now,
+                        1 if is_chat else 0,
+                        uid,
+                    ),
+                )
+                suspended = bool(row["suspended"])
+            self._conn.commit()
+        return suspended
+
+    def is_user_suspended(self, uid: str) -> bool:
+        if not uid:
+            return False
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT suspended FROM observed_users WHERE uid = ?;",
+                (uid,),
+            ).fetchone()
+        return bool(row and row["suspended"])
+
+    def list_users(
+        self,
+        *,
+        admin_emails: frozenset[str],
+        query: str = "",
+        status_filter: str = "all",
+    ) -> list[dict[str, Any]]:
+        clean_q = (query or "").strip().lower()
+        clean_status = (status_filter or "all").strip().lower()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM observed_users ORDER BY last_seen_at DESC LIMIT 500;"
+            ).fetchall()
+
+        results: list[dict[str, Any]] = []
+        seen_emails: set[str] = set()
+        for row in rows:
+            email = (row["email"] or "").strip().lower()
+            seen_emails.add(email)
+            is_admin = email in admin_emails
+            suspended = bool(row["suspended"])
+            role_status = "ADMIN" if is_admin else ("SUSPENDED" if suspended else "ACTIVE")
+            if clean_status == "admin" and role_status != "ADMIN":
+                continue
+            if clean_status == "suspended" and role_status != "SUSPENDED":
+                continue
+            if clean_status == "active" and role_status != "ACTIVE":
+                continue
+            haystack = f"{row['uid']} {email} {row['display_name']} {row['note']}".lower()
+            if clean_q and clean_q not in haystack:
+                continue
+            results.append(
+                {
+                    "uid": row["uid"],
+                    "email": email,
+                    "display_name": row["display_name"] or email or row["uid"],
+                    "email_verified": bool(row["email_verified"]),
+                    "account_status": role_status,
+                    "is_admin": is_admin,
+                    "suspended": suspended,
+                    "request_count": int(row["request_count"] or 0),
+                    "chat_count": int(row["chat_count"] or 0),
+                    "note": row["note"] or "",
+                    "first_seen_at": row["first_seen_at"],
+                    "last_seen_at": row["last_seen_at"],
+                }
+            )
+
+        # Surface configured allowlisted admins even before they hit their first API call.
+        for admin_email in sorted(admin_emails):
+            if admin_email in seen_emails:
+                continue
+            if clean_status not in ("all", "admin"):
+                continue
+            if clean_q and clean_q not in admin_email:
+                continue
+            results.append(
+                {
+                    "uid": f"allowlist:{admin_email}",
+                    "email": admin_email,
+                    "display_name": admin_email.split("@", 1)[0],
+                    "email_verified": True,
+                    "account_status": "ADMIN",
+                    "is_admin": True,
+                    "suspended": False,
+                    "request_count": 0,
+                    "chat_count": 0,
+                    "note": "Allowlisted admin (no authenticated API calls observed yet).",
+                    "first_seen_at": "",
+                    "last_seen_at": "",
+                }
+            )
+        return results
+
+    def update_user_moderation(
+        self,
+        *,
+        uid: str,
+        admin_emails: frozenset[str],
+        actor_email: str,
+        suspended: Optional[bool] = None,
+        note: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM observed_users WHERE uid = ?;",
+                (uid,),
+            ).fetchone()
+            if row is None:
+                return None
+            email = (row["email"] or "").strip().lower()
+            if suspended is True and email in admin_emails:
+                raise ValueError("Cannot suspend an allowlisted administrator.")
+            new_suspended = int(suspended) if suspended is not None else int(row["suspended"])
+            new_note = note.strip()[:500] if note is not None else (row["note"] or "")
+            self._conn.execute(
+                "UPDATE observed_users SET suspended = ?, note = ? WHERE uid = ?;",
+                (new_suspended, new_note, uid),
+            )
+            self._conn.commit()
+        action = (
+            f"Suspended {email or uid}"
+            if suspended is True
+            else f"Reactivated {email or uid}"
+            if suspended is False
+            else f"Updated note for {email or uid}"
+        )
+        self.record_audit_event(
+            code="MOD",
+            title=action,
+            actor_email=actor_email,
+            is_alert=bool(suspended),
+        )
+        updated = self.list_users(admin_emails=admin_emails, query=uid)
+        for item in updated:
+            if item["uid"] == uid:
+                return item
+        return None
+
+    # ------------------------------------------------------------------
+    # API Telemetry & Audit Events
+    # ------------------------------------------------------------------
+
+    def record_api_event(
+        self,
+        *,
+        method: str,
+        path: str,
+        status_code: int,
+        latency_ms: int,
+        user_uid: Optional[str] = None,
+        user_email: Optional[str] = None,
+        detail: str = "",
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        is_error = 1 if status_code >= 400 else 0
+        is_chat = 1 if path.startswith("/api/v1/chat") or path.startswith("/v1/chat") else 0
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO api_events
+                    (ts_iso, date_key, method, path, status_code, latency_ms,
+                     user_uid, user_email, is_error, is_chat, detail)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    now.isoformat(),
+                    _nepal_date_key(now),
+                    method,
+                    path,
+                    int(status_code),
+                    max(0, int(latency_ms)),
+                    user_uid or "",
+                    (user_email or "").strip().lower(),
+                    is_error,
+                    is_chat,
+                    detail[:300],
+                ),
+            )
+            self._conn.commit()
+        if status_code >= 500:
+            self.record_audit_event(
+                code="ERR",
+                title=f"{method} {path} returned HTTP {status_code} ({latency_ms}ms)",
+                actor_email=user_email or "",
+                is_alert=True,
+            )
+
+    def record_audit_event(
+        self,
+        *,
+        code: str,
+        title: str,
+        actor_email: str = "",
+        is_alert: bool = False,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO audit_events (ts_iso, code, title, actor_email, is_alert)
+                VALUES (?, ?, ?, ?, ?);
+                """,
+                (_utc_now_iso(), code.upper()[:16], title[:300], actor_email[:200], 1 if is_alert else 0),
+            )
+            self._conn.commit()
+
+    def list_audit_events(self, limit: int = 50) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(200, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM audit_events ORDER BY id DESC LIMIT ?;",
+                (safe_limit,),
+            ).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "ts_iso": row["ts_iso"],
+                "code": row["code"],
+                "title": row["title"],
+                "actor_email": row["actor_email"],
+                "is_alert": bool(row["is_alert"]),
+            }
+            for row in rows
+        ]
+
+    def prune_old_events(self, retention_days: Optional[int] = None, actor_email: str = "") -> dict[str, int]:
+        days = retention_days if retention_days is not None else int(self.get_config()["retention_days"])
+        days = max(1, min(365, int(days)))
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        with self._lock:
+            cur_api = self._conn.execute("DELETE FROM api_events WHERE ts_iso < ?;", (cutoff,))
+            cur_audit = self._conn.execute("DELETE FROM audit_events WHERE ts_iso < ?;", (cutoff,))
+            self._conn.commit()
+            deleted_api = cur_api.rowcount or 0
+            deleted_audit = cur_audit.rowcount or 0
+        self.record_audit_event(
+            code="SYNC",
+            title=f"Pruned {deleted_api} API events & {deleted_audit} audit rows older than {days}d",
+            actor_email=actor_email,
+            is_alert=False,
+        )
+        return {"deleted_api_events": deleted_api, "deleted_audit_events": deleted_audit, "retention_days": days}
+
+    # ------------------------------------------------------------------
+    # Runtime Config
+    # ------------------------------------------------------------------
+
+    def get_config(self) -> dict[str, Any]:
+        with self._lock:
+            rows = self._conn.execute("SELECT key, value_json FROM runtime_config;").fetchall()
+        cfg = dict(DEFAULT_RUNTIME_CONFIG)
+        for row in rows:
+            try:
+                cfg[row["key"]] = json.loads(row["value_json"])
+            except Exception:
+                continue
+        return cfg
+
+    def update_config(self, patch: dict[str, Any], actor_email: str = "") -> dict[str, Any]:
+        current = self.get_config()
+        changes: list[str] = []
+        now = _utc_now_iso()
+
+        def sanitize(key: str, val: Any) -> Any:
+            if key in ("strict_grounding", "maintenance_mode"):
+                return bool(val)
+            if key == "default_temperature":
+                return round(max(0.0, min(1.0, float(val))), 2)
+            if key == "default_max_tokens":
+                return max(128, min(8192, int(val)))
+            if key == "retention_days":
+                return max(1, min(365, int(val)))
+            if key == "system_prompt_override":
+                return str(val or "").strip()[:4000]
+            return val
+
+        with self._lock:
+            for key, raw_val in patch.items():
+                if key not in DEFAULT_RUNTIME_CONFIG or raw_val is None:
+                    continue
+                clean_val = sanitize(key, raw_val)
+                if current.get(key) != clean_val:
+                    changes.append(f"{key}={clean_val}")
+                self._conn.execute(
+                    """
+                    INSERT INTO runtime_config (key, value_json, updated_at, updated_by)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value_json = excluded.value_json,
+                        updated_at = excluded.updated_at,
+                        updated_by = excluded.updated_by;
+                    """,
+                    (key, json.dumps(clean_val), now, actor_email[:200]),
+                )
+            self._conn.commit()
+        if changes:
+            self.record_audit_event(
+                code="CONFIG",
+                title="Updated runtime config: " + ", ".join(changes[:6]),
+                actor_email=actor_email,
+                is_alert=("maintenance_mode=True" in changes),
+            )
+        return self.get_config()
+
+    # ------------------------------------------------------------------
+    # Real Aggregated Metrics
+    # ------------------------------------------------------------------
+
+    def get_metrics(self, *, admin_emails: frozenset[str]) -> dict[str, Any]:
+        now_np = datetime.now(timezone.utc).astimezone(NEPAL_TZ)
+        today_key = now_np.strftime("%Y-%m-%d")
+        cutoff_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+
+        week_dates = [(now_np - timedelta(days=offset)).date() for offset in range(6, -1, -1)]
+        week_keys = [d.strftime("%Y-%m-%d") for d in week_dates]
+
+        with self._lock:
+            user_totals = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_users,
+                    SUM(CASE WHEN last_seen_at >= ? THEN 1 ELSE 0 END) AS active_24h,
+                    SUM(CASE WHEN suspended = 1 THEN 1 ELSE 0 END) AS suspended_users
+                FROM observed_users;
+                """,
+                (cutoff_24h,),
+            ).fetchone()
+
+            req_totals = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_requests,
+                    SUM(CASE WHEN date_key = ? THEN 1 ELSE 0 END) AS daily_requests,
+                    SUM(CASE WHEN date_key = ? AND is_chat = 1 THEN 1 ELSE 0 END) AS daily_chats,
+                    SUM(CASE WHEN is_error = 1 THEN 1 ELSE 0 END) AS total_errors,
+                    SUM(CASE WHEN date_key = ? AND is_error = 1 THEN 1 ELSE 0 END) AS daily_errors
+                FROM api_events;
+                """,
+                (today_key, today_key, today_key),
+            ).fetchone()
+
+            lat_rows = self._conn.execute(
+                "SELECT latency_ms FROM api_events ORDER BY id DESC LIMIT 200;"
+            ).fetchall()
+
+            day_counts_rows = self._conn.execute(
+                """
+                SELECT date_key, COUNT(*) AS cnt
+                FROM api_events
+                WHERE date_key >= ?
+                GROUP BY date_key;
+                """,
+                (week_keys[0],),
+            ).fetchall()
+
+        latencies = sorted(int(r["latency_ms"]) for r in lat_rows if r["latency_ms"] is not None)
+        avg_lat = int(round(sum(latencies) / len(latencies))) if latencies else 0
+        p95_lat = (
+            latencies[min(len(latencies) - 1, math.ceil(0.95 * len(latencies)) - 1)]
+            if latencies
+            else 0
+        )
+
+        counts_by_date = {r["date_key"]: int(r["cnt"]) for r in day_counts_rows}
+        max_cnt = max((counts_by_date.get(k, 0) for k in week_keys), default=0)
+        weekly_volume = []
+        total_week = 0
+        peak_day = ""
+        peak_count = 0
+        for d, k in zip(week_dates, week_keys):
+            cnt = counts_by_date.get(k, 0)
+            total_week += cnt
+            if cnt > peak_count:
+                peak_count = cnt
+                peak_day = _DAY_FULL[d.weekday()]
+            weekly_volume.append(
+                {
+                    "date_key": k,
+                    "short_day": _DAY_SHORT[d.weekday()],
+                    "full_day": _DAY_FULL[d.weekday()],
+                    "count": cnt,
+                    "ratio": round(cnt / max_cnt, 3) if max_cnt > 0 else 0.0,
+                }
+            )
+
+        observed_count = int(user_totals["total_users"] or 0)
+        total_req = int(req_totals["total_requests"] or 0)
+        total_err = int(req_totals["total_errors"] or 0)
+
+        return {
+            "total_users": observed_count,
+            "allowlisted_admin_count": len(admin_emails),
+            "active_users_24h": int(user_totals["active_24h"] or 0),
+            "suspended_users": int(user_totals["suspended_users"] or 0),
+            "total_requests": total_req,
+            "daily_requests": int(req_totals["daily_requests"] or 0),
+            "daily_chats": int(req_totals["daily_chats"] or 0),
+            "weekly_requests": total_week,
+            "avg_latency_ms": avg_lat,
+            "p95_latency_ms": p95_lat,
+            "error_count": total_err,
+            "daily_error_count": int(req_totals["daily_errors"] or 0),
+            "error_rate_pct": round((total_err / total_req) * 100.0, 2) if total_req > 0 else 0.0,
+            "peak_day": peak_day or "No traffic yet",
+            "uptime_seconds": self.uptime_seconds,
+            "weekly_volume": weekly_volume,
+        }

@@ -1,7 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
-import 'firebase_bootstrap.dart';
 import 'session_service.dart';
 
 /// Destination workspace selected by role-based routing (`US-14`).
@@ -43,36 +42,56 @@ class RoleResolutionResult {
   bool get isAdmin => role == WakilUserRole.admin;
 }
 
-/// Implements `US-14` Role-Based Routing (`admin` / `@wakil.gov.np` -> Admin,
-/// else Citizen) with an optional live Firestore role lookup hook and safe
-/// offline fallback.
+/// Implements strict allowlist role-based routing (`US-14`):
+/// only emails explicitly listed in [defaultAllowedAdminEmails] (or passed via
+/// [allowedAdminEmails] / [customRoleLookup]) resolve to [WakilUserRole.admin].
 class RoleRoutingService {
-  /// Official domain suffix conferring administrative privileges under `US-14`.
-  static const String officialAdminDomain = '@wakil.gov.np';
+  /// Strict default admin allowlist. Add more emails here only when explicitly
+  /// approved by the project owner.
+  static const Set<String> defaultAllowedAdminEmails = <String>{
+    'bhugol.gautam1@gmail.com',
+  };
 
-  final FirebaseFirestore? _firestoreOverride;
+  final Set<String> _allowedAdminEmails;
   final FirestoreRoleLookup? _customRoleLookup;
   final Duration _lookupTimeout;
 
   /// Creates a [RoleRoutingService].
   ///
-  /// Supply [firestore] or [customRoleLookup] to override the default Firestore
-  /// lookup when testing or customizing directory schema.
+  /// [firestore] is retained only for call-site compatibility and is NOT used
+  /// for admin privilege elevation (users must never self-promote via
+  /// client-writable `/users/{uid}/managed_users` documents).
   RoleRoutingService({
     FirebaseFirestore? firestore,
+    Set<String>? allowedAdminEmails,
     this._customRoleLookup,
     this._lookupTimeout = const Duration(seconds: 3),
-  }) : _firestoreOverride = firestore;
+  }) : _allowedAdminEmails = _normalizeEmails(
+          allowedAdminEmails ?? defaultAllowedAdminEmails,
+        ) {
+    // Intentionally ignore client-writable Firestore docs for admin elevation.
+    assert(firestore == null || firestore == firestore);
+  }
 
-  /// Deterministic synchronous `US-14` rule: identifiers containing `admin` or
-  /// ending with `@wakil.gov.np` map to [WakilUserRole.admin]; all others map
-  /// to [WakilUserRole.citizen].
+  static Set<String> _normalizeEmails(Set<String> raw) {
+    return raw
+        .map((email) => email.trim().toLowerCase())
+        .where((email) => email.isNotEmpty)
+        .toSet();
+  }
+
+  /// Read-only view of normalized emails granted Admin access.
+  Set<String> get allowedAdminEmails =>
+      Set<String>.unmodifiable(_allowedAdminEmails);
+
+  /// Deterministic strict allowlist check: returns `true` only when
+  /// [identifier] matches an explicitly allowed admin email.
   bool isAdminIdentifier(String identifier) {
     final clean = identifier.toLowerCase().trim();
     if (clean.isEmpty) {
       return false;
     }
-    return clean.contains('admin') || clean.endsWith(officialAdminDomain);
+    return _allowedAdminEmails.contains(clean);
   }
 
   /// Synchronously resolves [WakilUserRole] from [identifier].
@@ -97,10 +116,9 @@ class RoleRoutingService {
     }
   }
 
-  /// Resolves the user's role asynchronously, optionally consulting a custom
-  /// hook or the user's Firestore `managed_users` records (`accountStatus ==
-  /// 'ADMIN'`) before falling back deterministically to the `US-14` identifier
-  /// rule.
+  /// Resolves the user's role asynchronously, optionally consulting an
+  /// authoritative [customRoleLookup] hook (e.g., server custom claims) before
+  /// applying the strict [allowedAdminEmails] allowlist.
   Future<RoleResolutionResult> resolveRole({
     required String identifier,
     String? uid,
@@ -108,7 +126,10 @@ class RoleRoutingService {
     bool isTestMode = false,
   }) async {
     if (!isTestMode && allowFirestoreLookup && uid != null && uid.isNotEmpty) {
-      final hookedRole = await _lookupViaHooks(uid: uid, identifier: identifier);
+      final hookedRole = await _lookupViaCustomHook(
+        uid: uid,
+        identifier: identifier,
+      );
       if (hookedRole != null) {
         return RoleResolutionResult(
           role: hookedRole.role,
@@ -118,70 +139,31 @@ class RoleRoutingService {
       }
     }
 
-    final fallbackRole = resolveRoleSync(identifier);
+    final allowlistRole = resolveRoleSync(identifier);
     return RoleResolutionResult(
-      role: fallbackRole,
-      destination: destinationForRole(fallbackRole),
-      source: isTestMode ? 'test_mode_rule' : 'identifier_rule',
+      role: allowlistRole,
+      destination: destinationForRole(allowlistRole),
+      source: isTestMode ? 'test_mode_allowlist' : 'admin_allowlist',
     );
   }
 
-  Future<({WakilUserRole role, String source})?> _lookupViaHooks({
+  Future<({WakilUserRole role, String source})?> _lookupViaCustomHook({
     required String uid,
     required String identifier,
   }) async {
-    if (_customRoleLookup != null) {
-      try {
-        final role = await _customRoleLookup(uid, identifier).timeout(
-          _lookupTimeout,
-        );
-        if (role != null) {
-          return (role: role, source: 'custom_role_lookup');
-        }
-      } catch (error) {
-        debugPrint('Wakil RoleRoutingService custom hook failed: $error');
-      }
-    }
-
-    final firestore = _firestoreOverride ?? FirebaseBootstrap.firestoreOrNull();
-    if (firestore == null) {
+    if (_customRoleLookup == null) {
       return null;
     }
-
     try {
-      // Matches `firestore.rules` path `/users/{userId}/managed_users/{id}`
-      // where `accountStatus` is 'ACTIVE' | 'SUSPENDED' | 'ADMIN'.
-      final cleanIdentifier = identifier.trim();
-      final query = await firestore
-          .collection('users')
-          .doc(uid)
-          .collection('managed_users')
-          .where('email', isEqualTo: cleanIdentifier)
-          .limit(1)
-          .get()
-          .timeout(_lookupTimeout);
-
-      if (query.docs.isEmpty) {
-        return null;
-      }
-
-      final data = query.docs.first.data();
-      final status = (data['accountStatus'] as String? ?? '').toUpperCase();
-      if (status == 'ADMIN') {
-        return (role: WakilUserRole.admin, source: 'firestore_managed_users');
-      }
-      if (status == 'ACTIVE') {
-        return (
-          role: WakilUserRole.citizen,
-          source: 'firestore_managed_users',
-        );
+      final role = await _customRoleLookup(uid, identifier).timeout(
+        _lookupTimeout,
+      );
+      if (role != null) {
+        return (role: role, source: 'custom_role_lookup');
       }
     } catch (error) {
-      debugPrint(
-        'Wakil RoleRoutingService Firestore lookup fallback to rule: $error',
-      );
+      debugPrint('Wakil RoleRoutingService custom hook failed: $error');
     }
-
     return null;
   }
 }

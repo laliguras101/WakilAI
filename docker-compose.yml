@@ -18,7 +18,8 @@ services:
     container_name: wakil-qdrant
     restart: unless-stopped
     volumes:
-      - ./docker/qdrant_storage:/qdrant/storage
+      # Override QDRANT_STORAGE_PATH (e.g. C:/Users/bhugo/qdrant/storage) to reuse existing vectors outside OneDrive.
+      - ${QDRANT_STORAGE_PATH:-./docker/qdrant_storage}:/qdrant/storage
     environment:
       QDRANT__TELEMETRY_DISABLED: "true"
       QDRANT__LOG_LEVEL: "WARN"
@@ -26,6 +27,9 @@ services:
     expose:
       - "6333"
       - "6334"
+    # Expose localhost-only so local tools/healthchecks can inspect Qdrant without opening it publicly.
+    ports:
+      - "127.0.0.1:6333:6333"
 
   searxng:
     image: searxng/searxng:latest
@@ -35,9 +39,10 @@ services:
       - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
     environment:
       SEARXNG_BASE_URL: "http://searxng:8080/"
-    # Kept strictly internal on the Docker network (not exposed publicly).
     expose:
       - "8080"
+    ports:
+      - "127.0.0.1:8888:8080"
 
   wakil-api:
     build:
@@ -56,16 +61,16 @@ services:
       SEARXNG_BASE_URL: "http://searxng:8080"
       HF_HUB_DISABLE_XET: "1"
       HF_HUB_DISABLE_SYMLINKS_WARNING: "1"
-      # Public deployments should keep Firebase Auth enabled (`FIREBASE_AUTH_REQUIRED=true`).
-      FIREBASE_PROJECT_ID: "${FIREBASE_PROJECT_ID:-wakil-3a91d}"
-      FIREBASE_AUTH_REQUIRED: "${FIREBASE_AUTH_REQUIRED:-false}"
+      HF_HUB_OFFLINE: "${HF_HUB_OFFLINE:-0}"
+      # Inherit FIREBASE_PROJECT_ID, FIREBASE_AUTH_REQUIRED, and ADMIN_EMAILS directly from backend/.env
+      # (do NOT override FIREBASE_AUTH_REQUIRED to false here!).
     volumes:
-      # Live BM25 index, NKP cache, official templates, memory & cases DBs (no secrets baked in).
+      # Live BM25 index, NKP cache, official templates, memory, cases & admin telemetry DBs (no secrets baked in).
       - ./backend/data:/app/data
       # Persist HuggingFace Qwen3-Embedding-0.6B weights across container rebuilds.
       - wakil_hf_cache:/root/.cache/huggingface
     ports:
-      # Bind localhost-only so external traffic enters via Cloudflare Tunnel / HTTPS proxy.
+      # Bind localhost-only so external traffic enters via Tailscale Funnel / Cloudflare Tunnel / HTTPS proxy.
       - "127.0.0.1:8000:8000"
 
   # Permanent fixed-URL Cloudflare Tunnel (requires free Cloudflare account + domain token)

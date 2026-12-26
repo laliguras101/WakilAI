@@ -35,6 +35,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     RAW_DATA_DIR=./data/raw \
     FIREBASE_PROJECT_ID=wakil-3a91d \
     FIREBASE_AUTH_REQUIRED=false \
+    ADMIN_EMAILS=bhugol.gautam1@gmail.com \
     HOST=0.0.0.0 \
     PORT=8000 \
     LOG_LEVEL=info \

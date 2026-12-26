@@ -667,6 +667,86 @@ final RegExp _inlineRe = RegExp(
   dotAll: true,
 );
 
+bool _isNkpCitationLabel(String raw) {
+  final t = raw.trim();
+  if (t.isEmpty) return false;
+  return RegExp(
+    r'\bNKP\b|ने\.?\s*का\.?\s*प\.?|नि\.?\s*नं\.?|निर्णय\s*(?:नं|नम्बर|पुस्तिका)|'
+    r'\bDecision\s*#?\s*[0-9\u0966-\u096F]+',
+    caseSensitive: false,
+  ).hasMatch(t);
+}
+
+bool _isInlineLegalCitation(String raw) {
+  final t = raw.trim();
+  if (t.isEmpty) return false;
+  if (RegExp(r'^(PLACEHOLDER|unclear)$', caseSensitive: false).hasMatch(t)) {
+    return false;
+  }
+  return _isNkpCitationLabel(t) ||
+      t.contains(',') ||
+      t.contains('Sec') ||
+      t.contains('Art') ||
+      t.contains('Rule') ||
+      t.contains('दफा') ||
+      t.contains('धारा') ||
+      t.contains('नियम') ||
+      t.contains('ऐन') ||
+      t.contains('संहिता') ||
+      t.contains('संविधान');
+}
+
+WidgetSpan _buildCitationPillSpan(
+  String label, {
+  ValueChanged<String>? onCitationTap,
+}) {
+  final isNkp = _isNkpCitationLabel(label);
+  return WidgetSpan(
+    alignment: PlaceholderAlignment.middle,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onCitationTap == null ? null : () => onCitationTap(label),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceLow,
+            borderRadius: BorderRadius.circular(9999),
+            border: Border.all(color: AppColors.hairline, width: 0.7),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (isNkp) ...[
+                const Icon(
+                  Icons.gavel_outlined,
+                  size: 10.5,
+                  color: AppColors.textSecondary,
+                ),
+                const SizedBox(width: 3.5),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    height: 1.2,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 TextSpan _buildInlineSpan(
   String text,
   TextStyle baseStyle, {
@@ -697,49 +777,9 @@ TextSpan _buildInlineSpan(
       final trimmedCode = code.trim();
       final wrappedCit = RegExp(r'^\[([^\[\]]+)\]$').firstMatch(trimmedCode);
       final innerCit = wrappedCit?.group(1)?.trim();
-      final looksLikeCitation =
-          innerCit != null &&
-          !RegExp(r'^(PLACEHOLDER|unclear)$', caseSensitive: false)
-              .hasMatch(innerCit) &&
-          (innerCit.contains(',') ||
-              innerCit.contains('Sec') ||
-              innerCit.contains('Art') ||
-              innerCit.contains('ऐन') ||
-              innerCit.contains('संहिता') ||
-              innerCit.contains('संविधान'));
-      if (looksLikeCitation) {
+      if (innerCit != null && _isInlineLegalCitation(innerCit)) {
         spans.add(
-          WidgetSpan(
-            alignment: PlaceholderAlignment.middle,
-            child: GestureDetector(
-              onTap: onCitationTap == null
-                  ? null
-                  : () => onCitationTap(innerCit),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 1.5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceLow,
-                    borderRadius: BorderRadius.circular(9999),
-                    border: Border.all(color: AppColors.hairline, width: 0.7),
-                  ),
-                  child: Text(
-                    innerCit,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      height: 1.2,
-                      fontWeight: FontWeight.w500,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          _buildCitationPillSpan(innerCit, onCitationTap: onCitationTap),
         );
       } else {
         spans.add(
@@ -791,45 +831,9 @@ TextSpan _buildInlineSpan(
           ),
         ),
       );
-    } else if (citation != null &&
-        !RegExp(r'^(PLACEHOLDER|unclear)$', caseSensitive: false)
-            .hasMatch(citation.trim()) &&
-        (citation.contains(',') ||
-            citation.contains('Sec') ||
-            citation.contains('Art') ||
-            citation.contains('ऐन') ||
-            citation.contains('संहिता') ||
-            citation.contains('संविधान'))) {
+    } else if (citation != null && _isInlineLegalCitation(citation)) {
       spans.add(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: GestureDetector(
-            onTap: onCitationTap == null ? null : () => onCitationTap(citation),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 7,
-                  vertical: 1.5,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceLow,
-                  borderRadius: BorderRadius.circular(9999),
-                  border: Border.all(color: AppColors.hairline, width: 0.7),
-                ),
-                child: Text(
-                  citation,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    height: 1.2,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
+        _buildCitationPillSpan(citation.trim(), onCitationTap: onCitationTap),
       );
     } else if (italic != null) {
       spans.add(
