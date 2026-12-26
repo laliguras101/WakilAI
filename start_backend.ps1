@@ -129,10 +129,18 @@ function Show-Status {
         & $TailscaleExe funnel status 2>&1
     }
     if (Get-Command docker -ErrorAction SilentlyContinue) {
-        $ps = docker compose -f (Join-Path $RepoRoot "docker-compose.yml") ps 2>$null
-        if ($LASTEXITCODE -eq 0 -and $ps) {
-            Write-Host "--- Docker Compose ---"
-            $ps
+        try {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "SilentlyContinue"
+            $ps = docker compose -f (Join-Path $RepoRoot "docker-compose.yml") ps 2>$null
+            $rc = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            if ($rc -eq 0 -and $ps) {
+                Write-Host "--- Docker Compose ---"
+                $ps
+            }
+        } catch {
+            $ErrorActionPreference = "Stop"
         }
     }
 }
