@@ -364,3 +364,151 @@ def verify_answer_grounding(
         "unsupported_sentences": unsupported_sentences,
         "foreign_law_warnings": foreign_leaks,
     }
+
+
+def _extract_source_passages(
+    citations: Sequence[Any] = (),
+    web_results: Sequence[Any] = (),
+    nkp_precedents: Sequence[Mapping[str, Any]] = (),
+    tool_evidence: Sequence[str] = (),
+) -> list[str]:
+    passages: list[str] = []
+    for c in citations:
+        if isinstance(c, Mapping):
+            label = str(c.get("citation_label") or c.get("act_name") or "").strip()
+            body = str(c.get("text") or "").strip()
+        else:
+            label = str(getattr(c, "citation_label", "") or getattr(c, "act_name", "") or "").strip()
+            body = str(getattr(c, "text", "") or "").strip()
+        combined = f"{label}: {body}" if label and body else (body or label)
+        if combined:
+            passages.append(combined[:1200])
+    for w in web_results:
+        if isinstance(w, Mapping):
+            t = str(w.get("title") or "").strip()
+            s = str(w.get("snippet") or w.get("content") or "").strip()
+        else:
+            t = str(getattr(w, "title", "") or "").strip()
+            s = str(getattr(w, "snippet", "") or getattr(w, "content", "") or "").strip()
+        combined = f"{t}: {s}" if t and s else (s or t)
+        if combined:
+            passages.append(combined[:900])
+    for p in nkp_precedents:
+        combined = " | ".join(
+            str(p.get(k) or "").strip()
+            for k in ("decision_id", "title", "related_laws", "snippet")
+            if str(p.get(k) or "").strip()
+        )
+        if combined:
+            passages.append(combined[:1000])
+    for ev in tool_evidence:
+        txt = str(ev or "").strip()
+        if txt:
+            passages.append(txt[:900])
+    return passages[:24]
+
+
+def _extract_claim_sentences(clean_answer: str) -> list[str]:
+    claims: list[str] = []
+    for raw_sent in _SENTENCE_SPLIT_RE.split(clean_answer):
+        sent = raw_sent.strip()
+        if len(sent) < 35:
+            continue
+        low = sent.lower()
+        if "general legal information" in low or "सामान्य कानूनी जानकारी" in sent:
+            continue
+        has_inline_cite = bool(_CITATION_TAG_RE.search(sent))
+        if not has_inline_cite and not re.search(
+            r"\b(?:must|shall|required|prohibited|punishable|entitled|liable|fine|imprisonment|days?|months?|years?)\b",
+            low,
+        ):
+            continue
+        stripped = re.sub(r"\s+", " ", _CITATION_TAG_RE.sub("", sent)).strip()
+        if len(_content_tokens(stripped)) >= 4:
+            claims.append(stripped[:400])
+    return claims[:16]
+
+
+def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = 0.0
+    na = 0.0
+    nb = 0.0
+    for x, y in zip(a, b):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    if na <= 0.0 or nb <= 0.0:
+        return 0.0
+    return dot / ((na ** 0.5) * (nb ** 0.5))
+
+
+async def verify_answer_grounding_with_embeddings(
+    answer: str,
+    *,
+    citations: Sequence[Any] = (),
+    web_results: Sequence[Any] = (),
+    nkp_precedents: Sequence[Mapping[str, Any]] = (),
+    tool_evidence: Sequence[str] = (),
+    embedding_provider: Any = None,
+    entailment_threshold: float = 0.50,
+) -> dict[str, Any]:
+    """Combine deterministic numeric/section grounding with cross-lingual dense claim support.
+
+    Uses the already-loaded local GPU embedding provider (e.g. Qwen3-Embedding-0.6B)
+    at zero extra LLM cost, enabling English claims to verify accurately against
+    Nepali Devanagari statutes and NKP precedents.
+    """
+    report = verify_answer_grounding(
+        answer,
+        citations=citations,
+        web_results=web_results,
+        nkp_precedents=nkp_precedents,
+        tool_evidence=tool_evidence,
+    )
+    if embedding_provider is None or not callable(getattr(embedding_provider, "embed_documents", None)):
+        report["entailment_method"] = "lexical"
+        return report
+
+    clean_answer = _norm_digits(answer or "")
+    claims = _extract_claim_sentences(clean_answer)
+    passages = _extract_source_passages(citations, web_results, nkp_precedents, tool_evidence)
+    if not claims or not passages:
+        report["entailment_method"] = "lexical"
+        return report
+
+    try:
+        all_vecs = await embedding_provider.embed_documents([*claims, *passages])
+        if len(all_vecs) != len(claims) + len(passages):
+            report["entailment_method"] = "lexical"
+            return report
+        claim_vecs = all_vecs[: len(claims)]
+        src_vecs = all_vecs[len(claims) :]
+        # Track sentences unsupported lexically so embedding entailment can
+        # accurately rescue faithful cross-lingual EN<->NP paraphrases AND flag
+        # off-topic hallucinated sentences that merely share common keywords.
+        lexical_unsupported = set(report.get("unsupported_sentences") or [])
+        supported = 0
+        flagged: list[str] = []
+        max_sims: list[float] = []
+        for claim, cvec in zip(claims, claim_vecs):
+            best_sim = max(_cosine_similarity(cvec, svec) for svec in src_vecs)
+            max_sims.append(best_sim)
+            lex_ok = claim[:160] not in lexical_unsupported
+            if best_sim >= entailment_threshold or (best_sim >= (entailment_threshold - 0.10) and lex_ok):
+                supported += 1
+            else:
+                flagged.append(f"{claim[:140]} (sim={best_sim:.2f})")
+        entailment_score = round(supported / len(claims), 4)
+        avg_sim = round(sum(max_sims) / len(max_sims), 4)
+        report["entailment_method"] = "embedding_crosslingual"
+        report["semantic_support_score"] = entailment_score
+        report["avg_claim_similarity"] = avg_sim
+        report["unsupported_sentences"] = flagged[:8]
+        # Escalate status if semantic entailment strongly disagrees with a cited answer.
+        if entailment_score < 0.5 and report.get("status") == "verified":
+            report["status"] = "partial"
+    except Exception:
+        report["entailment_method"] = "lexical_fallback"
+    return report

@@ -56,7 +56,10 @@ from app.llm.tools import (
 from app.memory.store import HermesMemoryStore
 from app.nkp.store import NKPStore
 from app.templates.store import TemplateStore
-from app.rag.grounding_verifier import verify_answer_grounding
+from app.rag.grounding_verifier import (
+    verify_answer_grounding,
+    verify_answer_grounding_with_embeddings,
+)
 from app.rag.hybrid_retriever import HybridRetriever
 from app.rag.query_enhancer import detect_query_concepts
 from app.schemas import (
@@ -213,6 +216,9 @@ class WakilRAGPipeline:
         self.nkp_store = nkp_store or NKPStore(
             db_path=self.settings.data_dir / "nkp_cache.db"
         )
+        self.nkp_collection_name = "wakil_nkp_precedents_local_qwen3_1024"
+        self._nkp_qdrant_client: Any = None
+        self._nkp_collection_ready: bool = False
         self.template_store = template_store or TemplateStore(
             db_path=self.settings.data_dir / "templates.db",
             files_dir=self.settings.data_dir / "templates_files",
@@ -239,7 +245,7 @@ class WakilRAGPipeline:
 
     async def shutdown(self) -> None:
         """Close LLM HTTP clients, web search resources, and Qdrant/BM25 handles cleanly."""
-        for obj in (self.llm_router, self.web_search, self.retriever, self.memory_store, self.nkp_store, self.template_store, self.case_store):
+        for obj in (self.llm_router, self.web_search, self.retriever, self.memory_store, self.nkp_store, self.template_store, self.case_store, self._nkp_qdrant_client):
             if obj is None:
                 continue
             for method_name in ("aclose", "close"):
@@ -489,6 +495,56 @@ class WakilRAGPipeline:
             return citations
         return attach_precedent_notes(citations)
 
+    async def _search_nkp_semantic(
+        self,
+        query: str,
+        *,
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Query the dedicated Qdrant NKP semantic collection using the loaded Qwen3 embedder."""
+        qdrant_url = (self.settings.qdrant_url or "").strip()
+        if not qdrant_url:
+            return []
+        retriever = self.retriever
+        embedder = getattr(retriever, "embedding_provider", None) if retriever is not None else None
+        if embedder is None or not callable(getattr(embedder, "embed_query", None)):
+            return []
+        if self._nkp_qdrant_client is None:
+            from qdrant_client import QdrantClient
+
+            self._nkp_qdrant_client = QdrantClient(
+                url=qdrant_url,
+                api_key=self.settings.qdrant_api_key or None,
+                timeout=10,
+            )
+        if not self._nkp_collection_ready:
+            existing = {c.name for c in self._nkp_qdrant_client.get_collections().collections}
+            if self.nkp_collection_name not in existing:
+                return []
+            info = self._nkp_qdrant_client.get_collection(self.nkp_collection_name)
+            if not info.points_count:
+                return []
+            self._nkp_collection_ready = True
+        qvec = await _maybe_await(embedder.embed_query(query))
+        if not qvec:
+            return []
+        res = await asyncio.to_thread(
+            self._nkp_qdrant_client.query_points,
+            collection_name=self.nkp_collection_name,
+            query=qvec,
+            limit=limit,
+            with_payload=True,
+        )
+        out: list[dict[str, Any]] = []
+        for pt in getattr(res, "points", []) or []:
+            payload = dict(pt.payload or {})
+            if not payload.get("url"):
+                continue
+            payload["vector_score"] = round(float(getattr(pt, "score", 0.0)), 4)
+            payload["source"] = "nkp_qdrant"
+            out.append(payload)
+        return out
+
     async def _search_nkp_background(
         self,
         query: str,
@@ -501,14 +557,65 @@ class WakilRAGPipeline:
             return []
         merged: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
+        fts_hits: list[dict[str, Any]] = []
+        vec_hits: list[dict[str, Any]] = []
         try:
-            for item in self.nkp_store.search_cached(clean_query, limit=max_results):
+            fts_hits = list(self.nkp_store.search_cached(clean_query, limit=max_results * 2))
+        except Exception:
+            fts_hits = []
+
+        # Dedicated Qdrant semantic NKP search fused with SQLite FTS5 via RRF (k=60).
+        try:
+            vec_hits = await self._search_nkp_semantic(clean_query, limit=max_results * 2)
+        except Exception:
+            vec_hits = []
+
+        exact_hit: Optional[dict[str, Any]] = None
+        if re.search(r"(?:#\s*[0-9०-९]{3,6}|नि\.?\s*नं\.?\s*[0-9०-९]{3,6}|decision\s*#?\s*[0-9०-९]{3,6})", clean_query, re.IGNORECASE):
+            try:
+                exact_hit = self.nkp_store.get_by_decision_number(clean_query)
+            except Exception:
+                exact_hit = None
+        if exact_hit:
+            eurl = str(exact_hit.get("url") or "").strip().lower()
+            if eurl and eurl not in seen_urls:
+                seen_urls.add(eurl)
+                merged.append(dict(exact_hit))
+
+        if vec_hits:
+            has_devanagari = bool(re.search(r"[\u0900-\u097F]", clean_query))
+            # Pure English natural-language queries benefit most from cross-lingual
+            # Qwen3 vectors; Nepali / ID-bearing queries favor FTS5 precision.
+            w_fts = 1.2 if (has_devanagari or exact_hit is not None) else 0.6
+            w_vec = 1.0 if (has_devanagari or exact_hit is not None) else 1.3
+            rrf_scores: dict[str, float] = {}
+            by_url: dict[str, dict[str, Any]] = {}
+            k_rrf = 60.0
+            for rank, item in enumerate(fts_hits, start=1):
+                url = str(item.get("url") or "").strip().lower()
+                if not url:
+                    continue
+                rrf_scores[url] = rrf_scores.get(url, 0.0) + (w_fts / (k_rrf + rank))
+                by_url.setdefault(url, dict(item))
+            for rank, item in enumerate(vec_hits, start=1):
+                url = str(item.get("url") or "").strip().lower()
+                if not url:
+                    continue
+                rrf_scores[url] = rrf_scores.get(url, 0.0) + (w_vec / (k_rrf + rank))
+                if url not in by_url:
+                    by_url[url] = dict(item)
+            for url, score in sorted(rrf_scores.items(), key=lambda kv: kv[1], reverse=True):
+                if url not in seen_urls:
+                    seen_urls.add(url)
+                    rec = dict(by_url[url])
+                    rec["rrf_score"] = round(score, 5)
+                    merged.append(rec)
+        else:
+            for item in fts_hits:
                 url = str(item.get("url") or "").strip().lower()
                 if url and url not in seen_urls:
                     seen_urls.add(url)
                     merged.append(item)
-        except Exception:
-            pass
         try:
             web_resp = await asyncio.wait_for(
                 _maybe_await(
@@ -1362,12 +1469,14 @@ class WakilRAGPipeline:
         takeaways = extract_statutory_takeaways(answer_text, state.citations)
         has_rag = bool(state.rag_called and state.citations)
         has_nkp = bool(state.nkp_precedents)
-        grounding_report = verify_answer_grounding(
+        embedder = getattr(self.retriever, "embedding_provider", None) if self.retriever is not None else None
+        grounding_report = await verify_answer_grounding_with_embeddings(
             answer_text,
             citations=state.citations,
             web_results=state.web_results,
             nkp_precedents=state.nkp_precedents,
             tool_evidence=state.tool_evidence,
+            embedding_provider=embedder,
         )
         return ChatResponse(
             answer=answer_text,
@@ -1652,12 +1761,14 @@ class WakilRAGPipeline:
             self.memory_store.index_turn(uid, chat_id, "user", req.query)
             self.memory_store.index_turn(uid, chat_id, "assistant", full_answer)
         takeaways = extract_statutory_takeaways(full_answer, state.citations)
-        grounding_report = verify_answer_grounding(
+        embedder = getattr(self.retriever, "embedding_provider", None) if self.retriever is not None else None
+        grounding_report = await verify_answer_grounding_with_embeddings(
             full_answer,
             citations=state.citations,
             web_results=state.web_results,
             nkp_precedents=state.nkp_precedents,
             tool_evidence=state.tool_evidence,
+            embedding_provider=embedder,
         )
         yield {
             "event": "done",
