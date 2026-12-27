@@ -110,6 +110,109 @@ _CONCEPT_CLUSTERS: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]
 )
 
 _ACT_NUMBER_RE = re.compile(r"\b(?:19|20|21)\d{2}\b")
+
+# Repealed/superseded Nepal statutes mapped to their prevailing replacements.
+# Checked before generic concepts so amendment-transition queries reliably retrieve
+# the currently governing statute in both English and Nepali.
+# Each entry: (normalized triggers, bilingual expansion terms, prevailing act hints).
+_REPEALED_STATUTE_MAP: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        ("contract act 2056", "nepal contract act 2056", "करार ऐन 2056"),
+        ("Muluki Civil Code 2074", "मुलुकी देवानी संहिता 2074", "contract", "करार", "क्षतिपूर्ति"),
+        ("Muluki Civil Code 2074", "मुलुकी देवानी संहिता"),
+    ),
+    (
+        ("court procedure", "adalati bandobasta", "अदालती बन्दोबस्त", "अदालती बन्दोवस्त"),
+        ("Muluki Civil Procedure Code 2074", "मुलुकी देवानी कार्यविधि संहिता", "फिराद", "कार्यविधि"),
+        ("Muluki Civil Procedure Code 2074", "मुलुकी देवानी कार्यविधि संहिता"),
+    ),
+    (
+        ("jyan sambandhi", "kartabya jyan", "ज्यान सम्बन्धी"),
+        ("Muluki Criminal Code 2074", "मुलुकी अपराध संहिता", "ज्यान", "कसुर", "सजाय"),
+        ("Muluki Criminal Code 2074", "मुलुकी अपराध संहिता"),
+    ),
+    (
+        ("muluki ain 2020", "muluki ain", "मुलुकी ऐन 2020", "मुलुकी ऐन"),
+        ("Muluki Civil Code 2074", "Muluki Criminal Code 2074", "मुलुकी देवानी संहिता", "मुलुकी अपराध संहिता"),
+        ("Muluki Civil Code 2074", "मुलुकी देवानी संहिता", "Muluki Criminal Code 2074", "मुलुकी अपराध संहिता"),
+    ),
+    (
+        ("labour act 2048", "labor act 2048", "श्रम ऐन 2048"),
+        ("Labour Act 2074", "Labor Act 2074", "श्रम ऐन 2074", "पारिश्रमिक", "उपदान"),
+        ("Labour Act 2074", "Labor Act 2074", "श्रम ऐन"),
+    ),
+    (
+        ("state cases act 2049", "सरकारी मुद्दासम्बन्धी ऐन 2049", "सरकारी मुद्दा सम्बन्धी ऐन 2049"),
+        ("Muluki Criminal Procedure Code 2074", "मुलुकी फौजदारी कार्यविधि संहिता", "जाहेरी", "अनुसन्धान"),
+        ("Muluki Criminal Procedure Code 2074", "मुलुकी फौजदारी कार्यविधि संहिता"),
+    ),
+    (
+        ("interim constitution 2063", "interim constitution of nepal 2063", "अन्तरिम संविधान 2063", "constitution 2047", "nepal constitution 2047", "संविधान 2047"),
+        ("Constitution of Nepal 2072", "नेपालको संविधान", "मौलिक हक", "fundamental rights"),
+        ("Constitution of Nepal 2072", "नेपालको संविधान"),
+    ),
+    (
+        ("civil rights act 2012", "नागरिक अधिकार ऐन 2012"),
+        ("Constitution of Nepal 2072", "नेपालको संविधान", "मौलिक हक", "fundamental rights"),
+        ("Constitution of Nepal 2072", "नेपालको संविधान"),
+    ),
+    (
+        ("gali beijjati ain 2016", "defamation act 2016", "गाली बेइज्जती ऐन 2016"),
+        ("Muluki Criminal Code 2074", "मुलुकी अपराध संहिता", "गाली", "बेइज्जती"),
+        ("Muluki Criminal Code 2074", "मुलुकी अपराध संहिता"),
+    ),
+    (
+        ("some public offenses act 2027", "some public offences act 2027", "kehi sarbajanik aparadh", "केही सार्वजनिक अपराध"),
+        ("Muluki Criminal Code 2074", "मुलुकी अपराध संहिता", "सार्वजनिक हित", "शान्ति"),
+        ("Muluki Criminal Code 2074", "मुलुकी अपराध संहिता"),
+    ),
+    (
+        ("consumer protection act 2054", "उपभोक्ता संरक्षण ऐन 2054"),
+        ("Consumer Protection Act 2075", "उपभोक्ता संरक्षण ऐन 2075", "उपभोक्ता"),
+        ("Consumer Protection Act 2075", "उपभोक्ता संरक्षण ऐन"),
+    ),
+    (
+        ("foreign investment and technology transfer act 2049", "fitta 2049", "विदेशी लगानी तथा प्रविधि हस्तान्तरण ऐन 2049"),
+        ("Foreign Investment and Technology Transfer Act 2075", "विदेशी लगानी तथा प्रविधि हस्तान्तरण ऐन"),
+        ("Foreign Investment and Technology Transfer Act 2075", "विदेशी लगानी तथा प्रविधि हस्तान्तरण ऐन"),
+    ),
+    (
+        ("industrial enterprises act 2049", "औद्योगिक व्यवसाय ऐन 2049"),
+        ("Industrial Enterprises Act 2076", "औद्योगिक व्यवसाय ऐन"),
+        ("Industrial Enterprises Act 2076", "औद्योगिक व्यवसाय ऐन"),
+    ),
+    (
+        ("copyright act 2022", "प्रतिलिपि अधिकार ऐन 2022"),
+        ("Copyright Act 2059", "प्रतिलिपि अधिकार ऐन"),
+        ("Copyright Act 2059", "प्रतिलिपि अधिकार ऐन"),
+    ),
+    (
+        ("cooperative act 2048", "cooperatives act 2048", "सहकारी ऐन 2048"),
+        ("Cooperatives Act 2074", "Cooperative Act 2074", "सहकारी ऐन"),
+        ("Cooperatives Act 2074", "Cooperative Act 2074", "सहकारी ऐन"),
+    ),
+    (
+        ("insurance act 2049", "बिमा ऐन 2049", "बीमा ऐन 2049"),
+        ("Insurance Act 2079", "बीमा ऐन 2079", "बिमा"),
+        ("Insurance Act 2079", "बीमा ऐन"),
+    ),
+    (
+        ("electronic transactions act 2061", "eta 2061", "विद्युतीय कारोबार ऐन 2061"),
+        ("Electronic Transactions Act 2063", "विद्युतीय (इलेक्ट्रोनिक) कारोबार ऐन"),
+        ("Electronic Transactions Act 2063", "विद्युतीय (इलेक्ट्रोनिक) कारोबार ऐन"),
+    ),
+    (
+        ("privacy act", "individual privacy", "गोपनीयता ऐन"),
+        ("Individual Privacy Act 2075", "वैयक्तिक गोपनीयता सम्बन्धी ऐन", "privacy"),
+        ("Individual Privacy Act 2075", "वैयक्तिक गोपनीयता सम्बन्धी ऐन"),
+    ),
+    (
+        ("marriage registration act 2028", "विवाह दर्ता ऐन 2028"),
+        ("Muluki Civil Code 2074", "मुलुकी देवानी संहिता", "विवाह", "सम्बन्धविच्छेद"),
+        ("Muluki Civil Code 2074", "मुलुकी देवानी संहिता"),
+    ),
+)
+
 _STOPWORDS = frozenset(
     {
         "the", "and", "for", "with", "what", "how", "when", "where", "which",
@@ -149,6 +252,18 @@ def detect_query_concepts(query: str) -> tuple[list[str], list[str]]:
     act_hints: list[str] = []
     seen_exp: set[str] = set()
     seen_act: set[str] = set()
+    for triggers, terms, acts in _REPEALED_STATUTE_MAP:
+        if any(_trigger_matches(t, low) for t in triggers):
+            for term in terms:
+                key = term.lower()
+                if key not in seen_exp:
+                    seen_exp.add(key)
+                    expansions.append(term)
+            for act in acts:
+                key = act.lower()
+                if key not in seen_act:
+                    seen_act.add(key)
+                    act_hints.append(act)
     for triggers, terms, acts in _CONCEPT_CLUSTERS:
         if any(_trigger_matches(t, low) for t in triggers):
             for term in terms:

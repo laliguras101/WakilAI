@@ -84,6 +84,7 @@ class Settings(BaseSettings):
     embedding_dim: int = Field(default=768, ge=64, le=4096)
     fastembed_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     openai_embedding_model: str = "text-embedding-3-small"
+    openai_embedding_base_url: Optional[str] = None
     reranker_enabled: bool = False
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
     reranker_top_n: int = Field(default=24, ge=6, le=64)
@@ -119,6 +120,7 @@ class Settings(BaseSettings):
         "kilocode_api_key",
         "openai_api_key",
         "openai_base_url",
+        "openai_embedding_base_url",
         "tavily_api_key",
         "searxng_base_url",
         "qdrant_url",
@@ -141,7 +143,7 @@ class Settings(BaseSettings):
             return normalize_backend_path(value)
         raise TypeError(f"Invalid path type: {type(value)!r}")
 
-    @field_validator("kilo_base_url", "openai_base_url", "searxng_base_url", mode="after")
+    @field_validator("kilo_base_url", "openai_base_url", "openai_embedding_base_url", "searxng_base_url", mode="after")
     @classmethod
     def _strip_trailing_slash(cls, value: Optional[str]) -> Optional[str]:
         if value is None:

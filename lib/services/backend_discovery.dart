@@ -161,6 +161,16 @@ class BackendDiscovery {
       saved = null;
     }
 
+    final override = configuredOverride;
+    if (override != null) {
+      final overrideTimeout = timeout > const Duration(milliseconds: 3500)
+          ? timeout
+          : const Duration(milliseconds: 3500);
+      if (await isHealthy(override, timeout: overrideTimeout)) {
+        return _remember(override);
+      }
+    }
+
     final fast = candidates(saved: saved);
     final fastHit = await _firstHealthy(fast, timeout: timeout);
     if (fastHit != null) {
