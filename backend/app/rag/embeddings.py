@@ -160,10 +160,12 @@ class EmbeddingProvider:
             if requested == "fastembed" and not _is_fastembed_available():
                 raise ValueError("EMBEDDING_PROVIDER='fastembed' requested, but fastembed is not installed.")
             if requested == "openai_compatible" and not (
-                self.settings.openai_base_url or self.settings.openai_api_key
+                self.settings.openai_embedding_base_url
+                or self.settings.openai_base_url
+                or self.settings.openai_api_key
             ):
                 raise ValueError(
-                    "EMBEDDING_PROVIDER='openai_compatible' requires OPENAI_BASE_URL or OPENAI_API_KEY."
+                    "EMBEDDING_PROVIDER='openai_compatible' requires OPENAI_EMBEDDING_BASE_URL, OPENAI_BASE_URL, or OPENAI_API_KEY."
                 )
             return requested
 
@@ -435,8 +437,9 @@ class EmbeddingProvider:
             "api_key": self.settings.openai_api_key or "not-needed",
             "timeout": float(self.settings.llm_timeout),
         }
-        if self.settings.openai_base_url:
-            client_kwargs["base_url"] = self.settings.openai_base_url
+        embed_base_url = self.settings.openai_embedding_base_url or self.settings.openai_base_url
+        if embed_base_url:
+            client_kwargs["base_url"] = embed_base_url
 
         client = AsyncOpenAI(**client_kwargs)
         try:
@@ -570,7 +573,14 @@ class EmbeddingProvider:
             vecs = await asyncio.to_thread(self._embed_fastembed_sync, [sanitized], True, 1)
             return vecs[0]
         if self.provider_name == "openai_compatible":
-            vecs = await self._embed_openai_batch([sanitized])
+            _, fmt = self._torch_pooling_and_format()
+            query_input = (
+                "Instruct: Given a legal question about Nepal law, retrieve relevant "
+                f"statutory sections and legal clauses that answer the query\nQuery: {sanitized}"
+                if fmt == "qwen3"
+                else sanitized
+            )
+            vecs = await self._embed_openai_batch([query_input])
             return vecs[0]
         return self._embed_hashed_tfidf_sync([sanitized])[0]
 
