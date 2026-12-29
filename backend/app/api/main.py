@@ -102,9 +102,11 @@ def create_app(
             while not stop_heartbeat.is_set():
                 try:
                     snap = await active_pipeline.health()
+                    is_ok = str(snap.status or "").lower() == "ok"
                     state_sync.push_node_heartbeat(
                         {
                             "status": snap.status,
+                            "active": is_ok,
                             "version": snap.version,
                             "qdrant_connected": snap.qdrant_connected,
                             "qdrant_points": snap.qdrant_points,
@@ -119,7 +121,7 @@ def create_app(
                 except Exception:
                     pass
                 try:
-                    await asyncio.wait_for(stop_heartbeat.wait(), timeout=60.0)
+                    await asyncio.wait_for(stop_heartbeat.wait(), timeout=25.0)
                 except asyncio.TimeoutError:
                     continue
 
@@ -136,6 +138,10 @@ def create_app(
                     await heartbeat_task
                 except asyncio.CancelledError:
                     pass
+            try:
+                state_sync.mark_node_offline(reason="shutdown")
+            except Exception:
+                pass
             state_sync.close()
             admin_store.close()
             if owns_pipeline:
