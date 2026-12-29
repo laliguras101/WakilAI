@@ -81,8 +81,8 @@ services:
     volumes:
       # Live BM25 index, NKP cache, official templates, memory, cases & admin telemetry DBs (no secrets baked in).
       - ./backend/data:/app/data
-      # Optional Firebase Admin SDK service account JSON (download from Firebase Console; gitignored):
-      # - ./backend/secrets/firebase-adminsdk.json:/app/secrets/firebase-adminsdk.json:ro
+      # Optional Firebase Admin SDK service account JSON directory (drop firebase-adminsdk.json here; gitignored):
+      - ./backend/secrets:/app/secrets:ro
       # Persist HuggingFace Qwen3-Embedding-0.6B weights across container rebuilds.
       - wakil_hf_cache:/root/.cache/huggingface
     ports:
