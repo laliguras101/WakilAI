@@ -117,6 +117,9 @@ class AdminTelemetryStore:
                 "CREATE INDEX IF NOT EXISTS idx_api_events_date ON api_events(date_key);"
             )
             self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_api_events_user ON api_events(user_uid, id DESC);"
+            )
+            self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS observed_users (
                     uid TEXT PRIMARY KEY,
@@ -1237,3 +1240,300 @@ class AdminTelemetryStore:
             "uptime_seconds": self.uptime_seconds,
             "weekly_volume": weekly_volume,
         }
+
+    # ------------------------------------------------------------------
+    # Single-User 360° Inspection Helpers
+    # ------------------------------------------------------------------
+
+    def get_user_summary(
+        self,
+        uid: str,
+        admin_emails: frozenset[str] = frozenset(),
+    ) -> dict[str, Any]:
+        """Return merged SQLite + state_sync profile and usage breakdowns for one user."""
+        clean_uid = (uid or "").strip()
+        is_allowlist_pseudo = clean_uid.startswith("allowlist:")
+        pseudo_email = clean_uid.split(":", 1)[1].strip().lower() if is_allowlist_pseudo else ""
+
+        with self._lock:
+            user_row = self._conn.execute(
+                "SELECT * FROM observed_users WHERE uid = ?;",
+                (clean_uid,),
+            ).fetchone()
+            req_totals = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_requests,
+                    SUM(CASE WHEN is_chat = 1 THEN 1 ELSE 0 END) AS total_chats,
+                    SUM(CASE WHEN is_error = 1 THEN 1 ELSE 0 END) AS error_count,
+                    SUM(prompt_tokens) AS prompt_tokens,
+                    SUM(completion_tokens) AS completion_tokens,
+                    SUM(total_tokens) AS total_tokens,
+                    SUM(est_cost_usd) AS total_est_cost_usd
+                FROM api_events
+                WHERE user_uid = ?;
+                """,
+                (clean_uid,),
+            ).fetchone()
+            lat_rows = self._conn.execute(
+                "SELECT latency_ms FROM api_events WHERE user_uid = ? ORDER BY id DESC LIMIT 500;",
+                (clean_uid,),
+            ).fetchall()
+            model_rows = self._conn.execute(
+                "SELECT model_used AS k, COUNT(*) AS c FROM api_events WHERE user_uid = ? AND model_used != '' GROUP BY model_used ORDER BY c DESC LIMIT 12;",
+                (clean_uid,),
+            ).fetchall()
+            lang_rows = self._conn.execute(
+                "SELECT language AS k, COUNT(*) AS c FROM api_events WHERE user_uid = ? AND language != '' GROUP BY language ORDER BY c DESC LIMIT 12;",
+                (clean_uid,),
+            ).fetchall()
+            plat_rows = self._conn.execute(
+                "SELECT platform AS k, COUNT(*) AS c FROM api_events WHERE user_uid = ? AND platform != '' GROUP BY platform ORDER BY c DESC LIMIT 12;",
+                (clean_uid,),
+            ).fetchall()
+            ver_rows = self._conn.execute(
+                "SELECT app_version AS k, COUNT(*) AS c FROM api_events WHERE user_uid = ? AND app_version != '' GROUP BY app_version ORDER BY c DESC LIMIT 12;",
+                (clean_uid,),
+            ).fetchall()
+            err_rows = self._conn.execute(
+                "SELECT error_code AS k, COUNT(*) AS c FROM api_events WHERE user_uid = ? AND error_code != '' GROUP BY error_code ORDER BY c DESC LIMIT 12;",
+                (clean_uid,),
+            ).fetchall()
+            stt_totals = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_cnt,
+                    SUM(CASE WHEN used_fallback = 0 AND ok = 1 THEN 1 ELSE 0 END) AS gemini_ok,
+                    SUM(CASE WHEN used_fallback = 1 THEN 1 ELSE 0 END) AS fallback_cnt
+                FROM stt_events
+                WHERE user_uid = ?;
+                """,
+                (clean_uid,),
+            ).fetchone()
+            fb_totals = self._conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN rating = 'up' THEN 1 ELSE 0 END) AS up_cnt,
+                    SUM(CASE WHEN rating = 'down' THEN 1 ELSE 0 END) AS down_cnt,
+                    SUM(CASE WHEN rating = 'flag' THEN 1 ELSE 0 END) AS flag_cnt
+                FROM feedback_flags
+                WHERE user_uid = ?;
+                """,
+                (clean_uid,),
+            ).fetchone()
+
+        email = str(user_row["email"] or "").strip().lower() if user_row else pseudo_email
+        display_name = (
+            str(user_row["display_name"] or "").strip()
+            if user_row
+            else (pseudo_email.split("@", 1)[0] if pseudo_email else "")
+        )
+        email_verified = bool(user_row["email_verified"]) if user_row else is_allowlist_pseudo
+        suspended = bool(user_row["suspended"]) if user_row else False
+        note = str(user_row["note"] or "") if user_row else (
+            "Allowlisted admin (no authenticated API calls observed yet)." if is_allowlist_pseudo else ""
+        )
+        first_seen_at = str(user_row["first_seen_at"] or "") if user_row else ""
+        last_seen_at = str(user_row["last_seen_at"] or "") if user_row else ""
+        last_platform = str(user_row["last_platform"] or "") if user_row else ""
+        last_app_version = str(user_row["last_app_version"] or "") if user_row else ""
+        last_language = str(user_row["last_language"] or "") if user_row else ""
+        last_node_id = ""
+        obs_requests = int(user_row["request_count"] or 0) if user_row else 0
+        obs_chats = int(user_row["chat_count"] or 0) if user_row else 0
+        obs_tokens = int(user_row["total_tokens"] or 0) if user_row else 0
+        obs_cost = float(user_row["est_cost_usd"] or 0.0) if user_row else 0.0
+        obs_fb_up = int(user_row["feedback_up"] or 0) if user_row else 0
+        obs_fb_down = int(user_row["feedback_down"] or 0) if user_row else 0
+        obs_fb_flags = int(user_row["feedback_flags"] or 0) if user_row else 0
+
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            remote_users = self._state_sync.list_users(limit=500) or []
+            ru = next((item for item in remote_users if str(item.get("uid") or "").strip() == clean_uid), None)
+            if isinstance(ru, dict):
+                if not email and ru.get("email"):
+                    email = str(ru["email"]).strip().lower()
+                if not display_name and ru.get("display_name"):
+                    display_name = str(ru["display_name"]).strip()
+                email_verified = email_verified or bool(ru.get("email_verified"))
+                if ru.get("suspended") is True:
+                    suspended = True
+                if not note and ru.get("note"):
+                    note = str(ru["note"])
+                if not first_seen_at and ru.get("first_seen_at"):
+                    first_seen_at = str(ru["first_seen_at"])
+                r_last = str(ru.get("last_seen_at") or "")
+                if r_last > last_seen_at:
+                    last_seen_at = r_last
+                    last_platform = str(ru.get("last_platform") or last_platform)
+                    last_app_version = str(ru.get("last_app_version") or last_app_version)
+                    last_language = str(ru.get("last_language") or last_language)
+                if ru.get("last_node_id"):
+                    last_node_id = str(ru["last_node_id"])
+                obs_requests = max(obs_requests, int(ru.get("request_count") or 0))
+                obs_chats = max(obs_chats, int(ru.get("chat_count") or 0))
+                obs_tokens = max(obs_tokens, int(ru.get("total_tokens") or 0))
+                obs_cost = max(obs_cost, float(ru.get("est_cost_usd") or 0.0))
+                obs_fb_up = max(obs_fb_up, int(ru.get("feedback_up") or 0))
+                obs_fb_down = max(obs_fb_down, int(ru.get("feedback_down") or 0))
+                obs_fb_flags = max(obs_fb_flags, int(ru.get("feedback_flags") or 0))
+
+        is_admin = bool(email and email in admin_emails)
+        suspended = suspended and not is_admin
+        account_status = "ADMIN" if is_admin else ("SUSPENDED" if suspended else "ACTIVE")
+
+        latencies = sorted(int(r["latency_ms"]) for r in lat_rows if r["latency_ms"] is not None)
+        avg_lat = int(round(sum(latencies) / len(latencies))) if latencies else 0
+        p95_lat = (
+            latencies[min(len(latencies) - 1, math.ceil(0.95 * len(latencies)) - 1)]
+            if latencies
+            else 0
+        )
+
+        ev_requests = int(req_totals["total_requests"] or 0)
+        ev_chats = int(req_totals["total_chats"] or 0)
+        ev_tokens = int(req_totals["total_tokens"] or 0)
+        ev_cost = float(req_totals["total_est_cost_usd"] or 0.0)
+        total_requests = max(obs_requests, ev_requests)
+        total_chats = max(obs_chats, ev_chats)
+        total_tokens = max(obs_tokens, ev_tokens)
+        total_cost = round(max(obs_cost, ev_cost), 6)
+        fb_up = max(obs_fb_up, int(fb_totals["up_cnt"] or 0))
+        fb_down = max(obs_fb_down, int(fb_totals["down_cnt"] or 0))
+        fb_flags = max(obs_fb_flags, int(fb_totals["flag_cnt"] or 0))
+
+        return {
+            "uid": clean_uid,
+            "email": email,
+            "display_name": display_name or email or clean_uid,
+            "email_verified": email_verified,
+            "account_status": account_status,
+            "is_admin": is_admin,
+            "suspended": suspended,
+            "request_count": total_requests,
+            "chat_count": total_chats,
+            "total_requests": total_requests,
+            "total_chats": total_chats,
+            "prompt_tokens": int(req_totals["prompt_tokens"] or 0),
+            "completion_tokens": int(req_totals["completion_tokens"] or 0),
+            "total_tokens": total_tokens,
+            "est_cost_usd": total_cost,
+            "total_est_cost_usd": total_cost,
+            "error_count": int(req_totals["error_count"] or 0),
+            "avg_latency_ms": avg_lat,
+            "p95_latency_ms": p95_lat,
+            "stt_total": int(stt_totals["total_cnt"] or 0),
+            "stt_gemini_hits": int(stt_totals["gemini_ok"] or 0),
+            "stt_fallback_hits": int(stt_totals["fallback_cnt"] or 0),
+            "model_breakdown": {str(r["k"]): int(r["c"]) for r in model_rows},
+            "language_breakdown": {str(r["k"]): int(r["c"]) for r in lang_rows},
+            "platform_breakdown": {str(r["k"]): int(r["c"]) for r in plat_rows},
+            "app_version_breakdown": {str(r["k"]): int(r["c"]) for r in ver_rows},
+            "error_code_breakdown": {str(r["k"]): int(r["c"]) for r in err_rows},
+            "last_platform": last_platform,
+            "last_app_version": last_app_version,
+            "last_language": last_language,
+            "last_node_id": last_node_id,
+            "feedback_up": fb_up,
+            "feedback_down": fb_down,
+            "feedback_flags": fb_flags,
+            "note": note,
+            "first_seen_at": first_seen_at,
+            "last_seen_at": last_seen_at,
+        }
+
+    def list_user_api_events(self, uid: str, limit: int = 100) -> list[dict[str, Any]]:
+        """Return recent API telemetry events for a single user UID."""
+        clean_uid = (uid or "").strip()
+        safe_limit = max(1, min(500, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM api_events WHERE user_uid = ? ORDER BY id DESC LIMIT ?;",
+                (clean_uid, safe_limit),
+            ).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "ts_iso": row["ts_iso"],
+                "date_key": row["date_key"],
+                "method": row["method"],
+                "path": row["path"],
+                "status_code": int(row["status_code"]),
+                "latency_ms": int(row["latency_ms"]),
+                "app_version": str(row["app_version"] or ""),
+                "platform": str(row["platform"] or ""),
+                "language": str(row["language"] or ""),
+                "model_used": str(row["model_used"] or ""),
+                "prompt_tokens": int(row["prompt_tokens"] or 0),
+                "completion_tokens": int(row["completion_tokens"] or 0),
+                "total_tokens": int(row["total_tokens"] or 0),
+                "est_cost_usd": round(float(row["est_cost_usd"] or 0.0), 6),
+                "used_rag": bool(row["used_rag"]),
+                "used_nkp": bool(row["used_nkp"]),
+                "used_web": bool(row["used_web"]),
+                "error_code": str(row["error_code"] or ""),
+                "detail": str(row["detail"] or ""),
+            }
+            for row in rows
+        ]
+
+    def list_user_stt_events(self, uid: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Return recent dictation/STT events for a single user UID."""
+        clean_uid = (uid or "").strip()
+        safe_limit = max(1, min(200, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM stt_events WHERE user_uid = ? ORDER BY id DESC LIMIT ?;",
+                (clean_uid, safe_limit),
+            ).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "ts_iso": row["ts_iso"],
+                "date_key": row["date_key"],
+                "model_used": str(row["model_used"] or ""),
+                "mode": str(row["mode"] or ""),
+                "locale": str(row["locale"] or ""),
+                "latency_ms": int(row["latency_ms"] or 0),
+                "used_fallback": bool(row["used_fallback"]),
+                "ok": bool(row["ok"]),
+            }
+            for row in rows
+        ]
+
+    def list_user_feedback(self, uid: str, limit: int = 100) -> list[dict[str, Any]]:
+        """Return all feedback records (up/down/flag) submitted by a single user UID."""
+        clean_uid = (uid or "").strip()
+        safe_limit = max(1, min(200, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM feedback_flags WHERE user_uid = ? ORDER BY id DESC LIMIT ?;",
+                (clean_uid, safe_limit),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                cits = json.loads(row["citations_json"] or "[]")
+            except Exception:
+                cits = []
+            out.append(
+                {
+                    "id": int(row["id"]),
+                    "ts_iso": row["ts_iso"],
+                    "user_uid": row["user_uid"],
+                    "user_email": row["user_email"],
+                    "chat_id": row["chat_id"],
+                    "message_id": row["message_id"],
+                    "rating": row["rating"],
+                    "reason": row["reason"],
+                    "model_used": row["model_used"],
+                    "query_excerpt": row["query_excerpt"],
+                    "response_excerpt": row["response_excerpt"],
+                    "citations": cits,
+                    "resolved": bool(row["resolved"]),
+                    "resolution_note": row["resolution_note"],
+                    "resolved_at": row["resolved_at"],
+                    "resolved_by": row["resolved_by"],
+                }
+            )
+        return out

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import math
+import re
 import time
-from typing import Any, Optional
+from datetime import date, datetime
+from typing import Any, Mapping, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -17,7 +22,334 @@ from app.observability import observability
 from app.pipeline import WakilRAGPipeline
 from app.stt_pool import stt_pool
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/admin", tags=["Admin Console"])
+
+_SENSITIVE_META_KEYS: frozenset[str] = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "x_api_key",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "bearer_token",
+        "authorization",
+        "service_account",
+        "service_account_json",
+        "private_key",
+        "client_secret",
+        "password",
+        "password_hash",
+        "password_salt",
+        "secret",
+    }
+)
+_STANDARD_MESSAGE_KEYS: frozenset[str] = frozenset(
+    {
+        "id",
+        "userId",
+        "chatId",
+        "sender",
+        "content",
+        "createdAt",
+        "citations",
+        "citationDetails",
+        "nkpPrecedents",
+        "toolSteps",
+        "takeaways",
+        "thinking",
+        "usedRag",
+        "usedNkp",
+        "hasCanvasDoc",
+        "canvasDocId",
+        "feedback",
+        "flagged",
+    }
+)
+_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+
+
+def _normalize_meta_key(key: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", key.strip().lower()).strip("_")
+
+
+def _json_safe(
+    value: Any,
+    *,
+    _depth: int = 0,
+    _redact_secrets: bool = False,
+) -> Any:
+    """Recursively convert Firestore/Python objects into JSON-safe values."""
+    if _depth > 12:
+        return str(value)[:500]
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, str):
+        if _redact_secrets and _PRIVATE_KEY_RE.search(value):
+            return "[REDACTED]"
+        return value
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if hasattr(value, "to_datetime") and callable(value.to_datetime):
+        try:
+            return _json_safe(value.to_datetime(), _depth=_depth + 1, _redact_secrets=_redact_secrets)
+        except Exception:
+            pass
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return f"<bytes:{len(value)}>"
+    if hasattr(value, "path") and callable(getattr(value, "get", None)):
+        return str(value.path)
+    if hasattr(value, "latitude") and hasattr(value, "longitude"):
+        try:
+            return {"latitude": float(value.latitude), "longitude": float(value.longitude)}
+        except Exception:
+            return str(value)
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for raw_k, raw_v in value.items():
+            k = str(raw_k)
+            if _redact_secrets and _normalize_meta_key(k) in _SENSITIVE_META_KEYS:
+                out[k] = "[REDACTED]"
+            else:
+                out[k] = _json_safe(raw_v, _depth=_depth + 1, _redact_secrets=_redact_secrets)
+        return out
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item, _depth=_depth + 1, _redact_secrets=_redact_secrets) for item in value]
+    if hasattr(value, "isoformat") and callable(value.isoformat):
+        try:
+            return str(value.isoformat())
+        except Exception:
+            pass
+    return str(value)
+
+
+def _iso_or_str(value: Any) -> str:
+    if value is None:
+        return ""
+    safe = _json_safe(value)
+    return "" if safe is None else str(safe)
+
+
+def _serialize_message(doc_id: str, data: Mapping[str, Any]) -> dict[str, Any]:
+    raw_meta = {k: v for k, v in data.items() if k not in _STANDARD_MESSAGE_KEYS}
+    return {
+        "id": str(doc_id),
+        "sender": str(data.get("sender") or "").upper(),
+        "content": str(data.get("content") or ""),
+        "createdAt": _iso_or_str(data.get("createdAt")),
+        "citations": _json_safe(data.get("citations") if isinstance(data.get("citations"), list) else []),
+        "citationDetails": _json_safe(
+            data.get("citationDetails") if isinstance(data.get("citationDetails"), list) else []
+        ),
+        "nkpPrecedents": _json_safe(
+            data.get("nkpPrecedents") if isinstance(data.get("nkpPrecedents"), list) else []
+        ),
+        "toolSteps": _json_safe(data.get("toolSteps") if isinstance(data.get("toolSteps"), list) else []),
+        "takeaways": _json_safe(data.get("takeaways") if isinstance(data.get("takeaways"), list) else []),
+        "thinking": str(data.get("thinking") or ""),
+        "usedRag": bool(data.get("usedRag", False)),
+        "usedNkp": bool(data.get("usedNkp", False)),
+        "hasCanvasDoc": bool(data.get("hasCanvasDoc", False)),
+        "canvasDocId": str(data.get("canvasDocId") or ""),
+        "feedback": _json_safe(data.get("feedback")),
+        "flagged": bool(data.get("flagged", False)),
+        "raw_meta": _json_safe(raw_meta, _redact_secrets=True),
+    }
+
+
+def _fetch_firestore_chat_messages(chat_ref: Any, *, limit: int) -> tuple[list[dict[str, Any]], int]:
+    msg_col = chat_ref.collection("messages")
+    try:
+        docs = list(msg_col.order_by("createdAt").limit(limit).stream())
+    except Exception:
+        docs = list(msg_col.limit(limit).stream())
+    messages = [
+        _serialize_message(str(getattr(doc, "id", "") or ""), doc.to_dict() or {})
+        for doc in docs
+    ]
+    messages.sort(key=lambda m: str(m.get("createdAt") or ""))
+    total_count = len(messages)
+    if len(messages) >= limit:
+        try:
+            agg = msg_col.count().get()
+            if agg and agg[0]:
+                val = getattr(agg[0][0], "value", None)
+                if isinstance(val, int) and val > total_count:
+                    total_count = val
+        except Exception:
+            pass
+    return messages, total_count
+
+
+def _fetch_user_chats_and_canvas(
+    fb_dir: Any,
+    uid: str,
+    *,
+    chat_limit: int = 50,
+    msg_limit: int = 100,
+    canvas_limit: int = 50,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    if fb_dir is None:
+        return [], [], False
+    client = fb_dir.get_firestore_client()
+    if client is None:
+        return [], [], False
+
+    user_ref = client.collection("users").document(uid)
+    chats: list[dict[str, Any]] = []
+    canvas_docs: list[dict[str, Any]] = []
+
+    try:
+        chats_col = user_ref.collection("chats")
+        try:
+            chat_docs = list(chats_col.order_by("updatedAt", direction="DESCENDING").limit(chat_limit).stream())
+        except Exception:
+            chat_docs = list(chats_col.limit(chat_limit).stream())
+        for doc in chat_docs:
+            data = doc.to_dict() or {}
+            chat_id = str(getattr(doc, "id", "") or data.get("id") or "")
+            if not chat_id:
+                continue
+            chat_ref = getattr(doc, "reference", None) or chats_col.document(chat_id)
+            try:
+                messages, message_count = _fetch_firestore_chat_messages(chat_ref, limit=msg_limit)
+            except Exception as exc:
+                logger.warning("Failed to fetch messages for %s/%s: %s", uid, chat_id, exc)
+                messages, message_count = [], 0
+            chats.append(
+                {
+                    "id": chat_id,
+                    "title": str(data.get("title") or ""),
+                    "lastMessage": str(data.get("lastMessage") or ""),
+                    "pinned": bool(data.get("pinned", False)),
+                    "language": str(data.get("language") or "EN"),
+                    "createdAt": _iso_or_str(data.get("createdAt")),
+                    "updatedAt": _iso_or_str(data.get("updatedAt")),
+                    "message_count": message_count,
+                    "messages": messages,
+                }
+            )
+        chats.sort(key=lambda c: str(c.get("updatedAt") or ""), reverse=True)
+    except Exception as exc:
+        logger.warning("Failed to fetch Firestore chats for %s: %s", uid, exc)
+
+    try:
+        canvas_col = user_ref.collection("canvas_docs")
+        try:
+            c_docs = list(canvas_col.order_by("updatedAt", direction="DESCENDING").limit(canvas_limit).stream())
+        except Exception:
+            c_docs = list(canvas_col.limit(canvas_limit).stream())
+        for doc in c_docs:
+            data = doc.to_dict() or {}
+            doc_id = str(getattr(doc, "id", "") or data.get("id") or "")
+            if not doc_id:
+                continue
+            content_md = str(data.get("contentMarkdown") or data.get("content_markdown") or "")
+            raw_wc = data.get("wordCount") if data.get("wordCount") is not None else data.get("word_count")
+            word_count = (
+                int(raw_wc)
+                if isinstance(raw_wc, (int, float))
+                else (len(content_md.split()) if content_md.strip() else 0)
+            )
+            raw_cits = data.get("citations")
+            canvas_docs.append(
+                {
+                    "id": doc_id,
+                    "title": str(data.get("title") or ""),
+                    "docType": str(data.get("docType") or data.get("doc_type") or ""),
+                    "language": str(data.get("language") or ""),
+                    "wordCount": max(0, word_count),
+                    "summary": str(data.get("summary") or ""),
+                    "citations": _json_safe(raw_cits if isinstance(raw_cits, list) else []),
+                    "chatId": str(data.get("chatId") or data.get("chat_id") or ""),
+                    "updatedAt": _iso_or_str(data.get("updatedAt") or data.get("updated_at")),
+                    "contentMarkdown": content_md,
+                }
+            )
+        canvas_docs.sort(key=lambda d: str(d.get("updatedAt") or ""), reverse=True)
+    except Exception as exc:
+        logger.warning("Failed to fetch Firestore canvas_docs for %s: %s", uid, exc)
+
+    return chats, canvas_docs, True
+
+
+def _sanitize_memory_uid(raw: str) -> str:
+    value = (raw or "").strip()
+    if not value:
+        return "anonymous"
+    return re.sub(r"[^a-zA-Z0-9_\-]", "_", value)[:128] or "anonymous"
+
+
+def _fetch_memory_payload(pipeline: WakilRAGPipeline, uid: str, *, turn_limit: int = 80) -> dict[str, Any]:
+    mem_store = getattr(pipeline, "memory_store", None)
+    if mem_store is None:
+        return {
+            "user_id": _sanitize_memory_uid(uid),
+            "prefs": {},
+            "user_entries": [],
+            "memory_entries": [],
+            "budgets": {"user_used": 0, "user_max": 0, "memory_used": 0, "memory_max": 0},
+            "recent_turns": [],
+        }
+    snapshot = dict(mem_store.get_snapshot_payload(uid))
+    recent_turns: list[dict[str, Any]] = []
+    mem_uid = _sanitize_memory_uid(uid)
+    conn = getattr(mem_store, "_conn", None)
+    lock = getattr(mem_store, "_lock", None)
+    if conn is not None and lock is not None:
+        try:
+            with lock:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        f.chat_id,
+                        f.role,
+                        f.content,
+                        f.created_at,
+                        COALESCE(s.priority_pct, 50) AS priority_pct,
+                        COALESCE(s.event_date, '') AS event_date
+                    FROM memory_sessions_fts f
+                    LEFT JOIN memory_turn_scores s ON s.fts_rowid = f.rowid
+                    WHERE f.user_id = ?
+                    ORDER BY f.rowid DESC
+                    LIMIT ?;
+                    """,
+                    (mem_uid, max(1, min(200, int(turn_limit)))),
+                ).fetchall()
+            recent_turns = [
+                {
+                    "chat_id": str(r["chat_id"] or ""),
+                    "role": str(r["role"] or ""),
+                    "content": str(r["content"] or ""),
+                    "created_at": str(r["created_at"] or ""),
+                    "priority_pct": int(r["priority_pct"] if r["priority_pct"] is not None else 50),
+                    "event_date": str(r["event_date"] or ""),
+                }
+                for r in rows
+            ]
+        except Exception as exc:
+            logger.warning("Failed to fetch memory recent_turns for %s: %s", uid, exc)
+    snapshot["recent_turns"] = recent_turns
+    return snapshot
+
+
+def _fetch_user_cases(pipeline: WakilRAGPipeline, uid: str) -> list[dict[str, Any]]:
+    case_store = getattr(pipeline, "case_store", None)
+    if case_store is None:
+        return []
+    raw_cases = case_store.list_cases(uid, include_closed=True) or []
+    enriched: list[dict[str, Any]] = []
+    for item in raw_cases:
+        cid = str(item.get("id") or "")
+        detail = case_store.get_case(uid, cid) if cid else None
+        if isinstance(detail, dict):
+            enriched.append(detail)
+        else:
+            enriched.append({**dict(item), "events": []})
+    return enriched
 
 
 class AdminUserUpdateRequest(BaseModel):
@@ -176,6 +508,172 @@ async def list_admin_users(
         "firebase_admin_sdk_configured": fb_configured,
         "users": users,
     }
+
+
+@router.get("/users/{uid}/detail")
+async def get_admin_user_detail(
+    uid: str,
+    request: Request,
+    pipeline: WakilRAGPipeline = Depends(get_pipeline),
+) -> dict[str, Any]:
+    """Return full 360° admin inspection snapshot for a single user."""
+    clean_uid = (uid or "").strip()
+    if not clean_uid:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid user uid.")
+    store = _get_store(request)
+    settings = _get_settings(request)
+    admin_emails = settings.admin_email_set()
+    fb_dir = getattr(request.app.state, "firebase_admin_dir", None)
+
+    summary = store.get_user_summary(clean_uid, admin_emails)
+    auth_record: Optional[dict[str, Any]] = None
+    if fb_dir is not None and hasattr(fb_dir, "get_auth_user"):
+        raw_auth = await asyncio.to_thread(fb_dir.get_auth_user, clean_uid)
+        if isinstance(raw_auth, dict):
+            auth_record = _json_safe(raw_auth, _redact_secrets=True)
+            auth_record["custom_claims"] = _json_safe(
+                raw_auth.get("custom_claims") if isinstance(raw_auth.get("custom_claims"), dict) else {},
+                _redact_secrets=True,
+            )
+
+    auth_email = str((auth_record or {}).get("email") or "").strip().lower()
+    merged_email = summary["email"] or auth_email
+    is_admin = bool(summary["is_admin"] or (merged_email and merged_email in admin_emails))
+    suspended = bool(summary["suspended"]) and not is_admin
+    if auth_record and auth_record.get("disabled") is True and not is_admin:
+        suspended = True
+    account_status = "ADMIN" if is_admin else ("SUSPENDED" if suspended else "ACTIVE")
+
+    profile = {
+        "uid": clean_uid,
+        "email": merged_email,
+        "display_name": (
+            summary["display_name"]
+            if summary["display_name"] and summary["display_name"] != clean_uid
+            else (str((auth_record or {}).get("display_name") or "").strip() or merged_email or clean_uid)
+        ),
+        "email_verified": bool(summary["email_verified"] or (auth_record or {}).get("email_verified")),
+        "account_status": account_status,
+        "is_admin": is_admin,
+        "suspended": suspended,
+        "request_count": summary["request_count"],
+        "chat_count": summary["chat_count"],
+        "total_tokens": summary["total_tokens"],
+        "est_cost_usd": summary["est_cost_usd"],
+        "last_platform": summary["last_platform"],
+        "last_app_version": summary["last_app_version"],
+        "last_language": summary["last_language"],
+        "feedback_up": summary["feedback_up"],
+        "feedback_down": summary["feedback_down"],
+        "feedback_flags": summary["feedback_flags"],
+        "last_node_id": summary["last_node_id"],
+        "providers": list((auth_record or {}).get("providers") or []),
+        "phone_number": str((auth_record or {}).get("phone_number") or ""),
+        "photo_url": str((auth_record or {}).get("photo_url") or ""),
+        "firebase_disabled": bool((auth_record or {}).get("disabled", False)),
+        "creation_ms": (auth_record or {}).get("creation_ms"),
+        "last_sign_in_ms": (auth_record or {}).get("last_sign_in_ms"),
+        "last_refresh_ms": (auth_record or {}).get("last_refresh_ms"),
+        "tokens_valid_after_ms": (auth_record or {}).get("tokens_valid_after_ms"),
+        "note": summary["note"],
+        "first_seen_at": summary["first_seen_at"],
+        "last_seen_at": summary["last_seen_at"],
+    }
+
+    usage = {
+        "total_requests": summary["total_requests"],
+        "total_chats": summary["total_chats"],
+        "prompt_tokens": summary["prompt_tokens"],
+        "completion_tokens": summary["completion_tokens"],
+        "total_tokens": summary["total_tokens"],
+        "total_est_cost_usd": summary["total_est_cost_usd"],
+        "error_count": summary["error_count"],
+        "avg_latency_ms": summary["avg_latency_ms"],
+        "p95_latency_ms": summary["p95_latency_ms"],
+        "stt_total": summary["stt_total"],
+        "stt_gemini_hits": summary["stt_gemini_hits"],
+        "stt_fallback_hits": summary["stt_fallback_hits"],
+        "model_breakdown": summary["model_breakdown"],
+        "language_breakdown": summary["language_breakdown"],
+        "platform_breakdown": summary["platform_breakdown"],
+        "app_version_breakdown": summary["app_version_breakdown"],
+        "error_code_breakdown": summary["error_code_breakdown"],
+    }
+
+    api_events = store.list_user_api_events(clean_uid, limit=100)
+    stt_events = store.list_user_stt_events(clean_uid, limit=50)
+    feedback = store.list_user_feedback(clean_uid, limit=100)
+    memory = _fetch_memory_payload(pipeline, clean_uid, turn_limit=80)
+    cases = _fetch_user_cases(pipeline, clean_uid)
+    chats, canvas_docs, firestore_connected = await asyncio.to_thread(
+        _fetch_user_chats_and_canvas,
+        fb_dir,
+        clean_uid,
+        chat_limit=50,
+        msg_limit=100,
+        canvas_limit=50,
+    )
+
+    return _json_safe(
+        {
+            "uid": clean_uid,
+            "profile": profile,
+            "auth_record": auth_record,
+            "usage": usage,
+            "api_events": api_events,
+            "stt_events": stt_events,
+            "feedback": feedback,
+            "memory": memory,
+            "cases": cases,
+            "chats": chats,
+            "canvas_docs": canvas_docs,
+            "firestore_connected": firestore_connected,
+        }
+    )
+
+
+@router.get("/users/{uid}/chats/{chat_id}")
+async def get_admin_user_chat_messages(
+    uid: str,
+    chat_id: str,
+    request: Request,
+    limit: int = Query(default=500, ge=1, le=500),
+) -> dict[str, Any]:
+    """Return full serialized message list (up to 500) for a user's Firestore chat thread."""
+    clean_uid = (uid or "").strip()
+    clean_chat_id = (chat_id or "").strip()
+    if not clean_uid or not clean_chat_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid uid or chat_id.")
+    fb_dir = getattr(request.app.state, "firebase_admin_dir", None)
+    client = fb_dir.get_firestore_client() if fb_dir is not None else None
+    if client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Firestore Admin SDK is not configured on this server.",
+        )
+
+    def _load() -> Optional[tuple[list[dict[str, Any]], int]]:
+        chat_ref = client.collection("users").document(clean_uid).collection("chats").document(clean_chat_id)
+        snap = chat_ref.get()
+        if not getattr(snap, "exists", False):
+            return None
+        return _fetch_firestore_chat_messages(chat_ref, limit=limit)
+
+    result = await asyncio.to_thread(_load)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Chat '{clean_chat_id}' not found for user '{clean_uid}'.",
+        )
+    messages, total_count = result
+    return _json_safe(
+        {
+            "uid": clean_uid,
+            "chat_id": clean_chat_id,
+            "message_count": total_count,
+            "messages": messages,
+        }
+    )
 
 
 @router.post("/users/{uid}/revoke")

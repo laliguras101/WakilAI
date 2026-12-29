@@ -306,6 +306,19 @@ class _MemoryPersonalizationScreenState
               ),
             ),
           ],
+          const SizedBox(height: 24),
+          const Text(
+            'Made by theWrongBrothers',
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+              color: AppColors.textMuted,
+              letterSpacing: 0.2,
+            ),
+          ),
         ],
       ),
     );
