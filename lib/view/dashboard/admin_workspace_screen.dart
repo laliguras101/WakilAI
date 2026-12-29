@@ -65,6 +65,8 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   Map<String, dynamic> _sttPool = const <String, dynamic>{};
   bool _firebaseAdminSdkConfigured = false;
   String _firebaseAdminStatusNote = '';
+  bool _firebaseStateSyncEnabled = false;
+  String _firebaseStateSyncNote = '';
   String _userQuery = '';
   String _userStatusFilter = 'all';
   bool _isSavingConfig = false;
@@ -213,6 +215,8 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         _sttPool = data.sttPool;
         _firebaseAdminSdkConfigured = data.firebaseAdminSdkConfigured;
         _firebaseAdminStatusNote = data.firebaseAdminStatusNote;
+        _firebaseStateSyncEnabled = data.firebaseStateSyncEnabled;
+        _firebaseStateSyncNote = data.firebaseStateSyncNote;
         _isQdrantSynced = snap.isIndexSynced;
         _telemetryError = null;
         if (data.metrics.weeklyVolume.isNotEmpty) {
@@ -1044,6 +1048,12 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         ? _serverNodes
         : BackendDiscovery.lastProbeResults;
     final onlineCount = nodes.where((n) => n.healthy).length;
+    final corpusVersions = nodes
+        .where((n) => n.healthy && n.corpusVersion.trim().isNotEmpty)
+        .map((n) => n.corpusVersion.trim())
+        .toSet();
+    final hasCorpusDrift = corpusVersions.length > 1;
+    final syncOn = _firebaseStateSyncEnabled || (_metrics?.clusterSynced ?? false);
 
     return Container(
       key: const Key('admin_server_selector_card'),
@@ -1107,6 +1117,110 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              Tooltip(
+                message: _firebaseStateSyncNote.isNotEmpty
+                    ? _firebaseStateSyncNote
+                    : (syncOn
+                        ? 'Operational state synced across servers via Firestore'
+                        : 'Mount FIREBASE_SERVICE_ACCOUNT_PATH to sync state across servers'),
+                child: Container(
+                  key: const Key('admin_firebase_sync_pill'),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: syncOn
+                        ? const Color(0xFFDCFCE7)
+                        : AppColors.surfaceLow,
+                    borderRadius: BorderRadius.circular(9999),
+                    border: Border.all(
+                      color: syncOn
+                          ? const Color(0xFF15803D).withValues(alpha: 0.35)
+                          : AppColors.hairline,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        syncOn ? Icons.cloud_done_outlined : Icons.storage_outlined,
+                        size: 12,
+                        color: syncOn
+                            ? const Color(0xFF15803D)
+                            : AppColors.textMuted,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        syncOn ? 'Firebase Sync: ON' : 'SQLite-only',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: syncOn
+                              ? const Color(0xFF15803D)
+                              : AppColors.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (hasCorpusDrift)
+                Container(
+                  key: const Key('admin_corpus_drift_badge'),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(9999),
+                    border: Border.all(
+                      color: const Color(0xFFD97706).withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        size: 12,
+                        color: Color(0xFFB45309),
+                      ),
+                      SizedBox(width: 4),
+                      Text(
+                        'CORPUS DRIFT',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFFB45309),
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          if (hasCorpusDrift) ...[
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
+                ),
+              ),
+              child: Text(
+                'Healthy servers report different corpus fingerprints (${corpusVersions.join(' vs ')}). Run sync_corpus_snapshot to align indexes.',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Color(0xFF92400E),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Row(
             children: [
@@ -1237,9 +1351,13 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                               ],
                             ),
                             Text(
-                              node.qdrantPoints != null
-                                  ? '${node.url.replaceFirst(RegExp(r'^https?://'), '')} • ${_formatInt(node.qdrantPoints!)} pts'
-                                  : node.url.replaceFirst(RegExp(r'^https?://'), ''),
+                              <String>[
+                                node.url.replaceFirst(RegExp(r'^https?://'), ''),
+                                if (node.qdrantPoints != null)
+                                  '${_formatInt(node.qdrantPoints!)} pts',
+                                if (node.corpusVersion.trim().isNotEmpty)
+                                  'v:${node.corpusVersion.trim()}',
+                              ].join(' • '),
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontSize: 11,

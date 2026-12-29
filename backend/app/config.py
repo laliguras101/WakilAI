@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     firebase_project_id: Optional[str] = None
     firebase_auth_required: bool = False
     firebase_service_account_path: Optional[str] = None
+    firebase_state_sync_enabled: bool = True
+    node_id: Optional[str] = None
+    public_url: Optional[str] = None
     admin_emails: str = "bhugol.gautam1@gmail.com"
 
     # Vector Store & Persistence Paths
@@ -129,6 +132,8 @@ class Settings(BaseSettings):
         "qdrant_url",
         "qdrant_api_key",
         "firebase_service_account_path",
+        "node_id",
+        "public_url",
         mode="before",
     )
     @classmethod
