@@ -982,6 +982,7 @@ class PromptBackendService extends ChangeNotifier {
     Duration connectTimeout = defaultConnectTimeout,
     Duration requestTimeout = defaultRequestTimeout,
     void Function(List<Map<String, dynamic>> events)? onMemoryEvents,
+    void Function(Map<String, dynamic> doc)? onCanvasDoc,
   }) async* {
     final normalizedBase = baseUrl.endsWith('/')
         ? baseUrl.substring(0, baseUrl.length - 1)
@@ -1075,6 +1076,15 @@ class PromptBackendService extends ChangeNotifier {
                   thinkingKind: (step != null && step.isNotEmpty)
                       ? 'step'
                       : null,
+                );
+              } else if (currentEvent == 'canvas_doc') {
+                onCanvasDoc?.call(Map<String, dynamic>.from(decoded));
+                final title = (decoded['title'] ?? '').toString().trim();
+                yield PromptStreamEvent(
+                  thinkingDelta: title.isNotEmpty
+                      ? 'Drafted Canvas document: $title'
+                      : 'Drafted Canvas document',
+                  thinkingKind: 'step',
                 );
               } else if (currentEvent == 'token') {
                 final delta = decoded['delta'] as String? ?? '';

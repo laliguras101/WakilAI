@@ -64,6 +64,9 @@ class FloatingPromptBar extends StatefulWidget {
   /// Invoked when Gemini Live saves/replaces/removes a memory (for Undo pill).
   final ValueChanged<Map<String, dynamic>>? onMemoryEvent;
 
+  /// Invoked when Gemini Live calls `draft_canvas_document` to open Canvas.
+  final ValueChanged<Map<String, dynamic>>? onCanvasDoc;
+
   /// Invoked after each completed Gemini Live voice/video turn so it appears
   /// directly inside the normal chat conversation thread & Recent Chats.
   final void Function(String userText, String assistantText)? onLiveTurnCompleted;
@@ -101,6 +104,7 @@ class FloatingPromptBar extends StatefulWidget {
     this.chatId,
     this.temporaryChat = false,
     this.onMemoryEvent,
+    this.onCanvasDoc,
     this.onLiveTurnCompleted,
     this.chatHistoryProvider,
     this.onCreateDocument,
@@ -273,6 +277,7 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
     _lastBackendDraft = widget.backendService.draft;
     _liveService = GeminiLiveService();
     _liveService.onMemoryEvent = widget.onMemoryEvent;
+    _liveService.onCanvasDoc = widget.onCanvasDoc;
     _liveService.onTurnCompleted = widget.onLiveTurnCompleted;
     _liveService.addListener(_onLiveChanged);
     _livePulseController = AnimationController(
@@ -320,6 +325,9 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
     }
     if (oldWidget.onMemoryEvent != widget.onMemoryEvent) {
       _liveService.onMemoryEvent = widget.onMemoryEvent;
+    }
+    if (oldWidget.onCanvasDoc != widget.onCanvasDoc) {
+      _liveService.onCanvasDoc = widget.onCanvasDoc;
     }
     if (oldWidget.onLiveTurnCompleted != widget.onLiveTurnCompleted) {
       _liveService.onTurnCompleted = widget.onLiveTurnCompleted;

@@ -287,3 +287,32 @@ def test_chat_and_stream_record_full_telemetry_including_web_flag(tmp_path: Path
         assert m["platform_breakdown"]["android"] == 2
         assert m["app_version_breakdown"]["1.0.4+5"] == 2
 
+
+def test_shared_canvas_tool_exposed_for_chat_and_live_and_fast_auto_routing() -> None:
+    from app.llm.tools import (
+        TOOL_CANVAS_DRAFT,
+        gemini_function_declarations,
+        openai_tool_specs,
+    )
+
+    chat_names = {s["function"]["name"] for s in openai_tool_specs()}
+    live_names = {d["name"] for d in gemini_function_declarations()}
+    inner_names = {d["name"] for d in gemini_function_declarations(include_canvas=False)}
+    assert TOOL_CANVAS_DRAFT in chat_names
+    assert TOOL_CANVAS_DRAFT in live_names
+    assert TOOL_CANVAS_DRAFT not in inner_names
+
+    auto_cfg = Settings(
+        default_llm_provider="auto",
+        default_gemini_model="gemini-4-helium",
+        kilocode_api_key="",
+        gemini_api_key="",
+        gemini_api_keys="k1,k2,k3",
+    )
+    router = LLMRouter(settings=auto_cfg)
+    high_models = [r.model for r in router._candidate_routes(override=None, difficulty="high")]
+    assert high_models[0] == "gemini-3-flash-preview"
+    assert high_models.index("gemini-3.5-flash-lite") < high_models.index("gemini-4-helium")
+    assert "gemini-4-helium" in high_models
+
+

@@ -44,6 +44,7 @@ from app.agent_tools import (
 )
 from app.llm.tools import (
     TOOL_CALCULATOR,
+    TOOL_CANVAS_DRAFT,
     TOOL_CASE_TRACKER,
     TOOL_COMPANY_CHECK,
     TOOL_GLOSSARY,
@@ -1102,6 +1103,33 @@ class WakilRAGPipeline:
                     return res
                 except Exception as exc:
                     return {"error": f"Calculation error: {exc}"}
+            if name == TOOL_CANVAS_DRAFT:
+                from app.canvas_engine import generate_canvas_document
+
+                prompt_txt = str(args.get("prompt") or user_query or "").strip()
+                doc_type = str(args.get("doc_type") or "document").strip().lower()
+                doc_lang_raw = str(args.get("language") or "auto").strip().upper()
+                doc_lang: Literal["auto", "EN", "NP"] = (
+                    "NP" if doc_lang_raw == "NP" else ("EN" if doc_lang_raw == "EN" else "auto")
+                )
+                doc = await generate_canvas_document(
+                    self,
+                    prompt=prompt_txt,
+                    doc_type=doc_type,
+                    language=doc_lang,
+                )
+                state.canvas_documents.append(doc)
+                state.add_step(f"Drafted Canvas document: {doc['title'][:48]}")
+                return {
+                    "ok": True,
+                    "doc_id": doc["doc_id"],
+                    "title": doc["title"],
+                    "doc_type": doc["doc_type"],
+                    "language": doc["language"],
+                    "summary": doc["summary"],
+                    "citations": doc["citations"],
+                    "note": "Document drafted and sent directly to Wakil Canvas on the user's screen. Do not paste the full document body; summarize the key clauses briefly.",
+                }
             if name == TOOL_GLOSSARY:
                 res = lookup_legal_glossary(
                     str(args.get("query") or ""),
@@ -1689,6 +1717,8 @@ class WakilRAGPipeline:
                 return "Validating Companies Act 2063 compliance"
             if name == TOOL_CASE_TRACKER:
                 return "Updating case & hearing tracker"
+            if name == TOOL_CANVAS_DRAFT:
+                return "Drafting document in Wakil Canvas"
             return f"Running {name}"
 
         state = ToolRunState()
@@ -1712,6 +1742,7 @@ class WakilRAGPipeline:
         last_usage: dict[str, int] = {}
         actual_provider = route.provider
         actual_model = route.model
+        emitted_canvas_count = 0
         nkp_task: Optional[asyncio.Task[list[dict[str, Any]]]] = None
         nkp_emitted = False
 
@@ -1786,6 +1817,14 @@ class WakilRAGPipeline:
                                 self._search_nkp_background(req.query, max_results=4)
                             )
                     elif ev_type == "tool_result":
+                        # Emit any newly drafted Canvas documents immediately (same flow for chat & voice).
+                        while emitted_canvas_count < len(state.canvas_documents):
+                            doc_payload = state.canvas_documents[emitted_canvas_count]
+                            emitted_canvas_count += 1
+                            yield {
+                                "event": "canvas_doc",
+                                "data": json.dumps(doc_payload, ensure_ascii=False),
+                            }
                         # Re-emit meta with freshly gathered citations/web results.
                         yield _meta_event(actual_provider, actual_model)
                 nkp_event = await _flush_nkp_if_done(wait=False)
