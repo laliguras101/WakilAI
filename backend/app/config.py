@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     # API Keys & External Endpoints
     gemini_api_key: Optional[str] = None
     gemini_api_keys: Optional[str] = None
+    groq_api_key: Optional[str] = None
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_router_model: str = "openai/gpt-oss-20b"
+    groq_model_pool: str = "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b"
     kilocode_api_key: Optional[str] = None
     openai_api_key: Optional[str] = None
     openai_base_url: Optional[str] = None
@@ -123,6 +127,7 @@ class Settings(BaseSettings):
     @field_validator(
         "gemini_api_key",
         "gemini_api_keys",
+        "groq_api_key",
         "kilocode_api_key",
         "openai_api_key",
         "openai_base_url",
@@ -152,7 +157,7 @@ class Settings(BaseSettings):
             return normalize_backend_path(value)
         raise TypeError(f"Invalid path type: {type(value)!r}")
 
-    @field_validator("kilo_base_url", "openai_base_url", "openai_embedding_base_url", "searxng_base_url", mode="after")
+    @field_validator("kilo_base_url", "openai_base_url", "openai_embedding_base_url", "groq_base_url", "searxng_base_url", mode="after")
     @classmethod
     def _strip_trailing_slash(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
