@@ -88,6 +88,9 @@ async def get_admin_telemetry(
     fb_dir = getattr(request.app.state, "firebase_admin_dir", None)
     fb_configured = bool(fb_dir and fb_dir.is_configured)
     fb_note = fb_dir.status_note if fb_dir is not None else "Not initialized"
+    state_sync = getattr(request.app.state, "state_sync", None)
+    sync_enabled = bool(state_sync and state_sync.enabled)
+    sync_note = state_sync.status_note if state_sync is not None else "Not initialized"
 
     return {
         "health": health_dict,
@@ -95,8 +98,12 @@ async def get_admin_telemetry(
         "config": config,
         "recent_events": logs,
         "stt_pool": stt_pool.status(settings),
+        "node_id": health_dict.get("node_id", ""),
+        "corpus_version": health_dict.get("corpus_version", ""),
         "firebase_admin_sdk_configured": fb_configured,
         "firebase_admin_status_note": fb_note,
+        "firebase_state_sync_enabled": sync_enabled,
+        "firebase_state_sync_note": sync_note,
     }
 
 
@@ -251,13 +258,68 @@ async def get_admin_observability(
 ) -> dict[str, Any]:
     """Return live stage latencies, routing breakdown, cache efficiency, key pools, and recent traces."""
     settings = _get_settings(request)
+    state_sync = getattr(request.app.state, "state_sync", None)
     return observability.snapshot(
         cache_stats=cache_manager.stats(),
         extra={
             "llm_pool": pipeline.llm_router.key_pool_status(),
             "stt_pool": stt_pool.status(settings),
+            "node_id": getattr(state_sync, "node_id", "") if state_sync else "",
+            "firebase_state_sync_enabled": bool(state_sync and state_sync.enabled),
+            "firebase_state_sync_note": state_sync.status_note if state_sync else "Not initialized",
         },
     )
+
+
+@router.get("/nodes")
+async def list_cluster_nodes(
+    request: Request,
+    pipeline: WakilRAGPipeline = Depends(get_pipeline),
+) -> dict[str, Any]:
+    """Return cluster node heartbeats from Firestore and corpus parity status."""
+    health = await pipeline.health()
+    state_sync = getattr(request.app.state, "state_sync", None)
+    sync_enabled = bool(state_sync and state_sync.enabled)
+    nodes = state_sync.list_nodes() if (sync_enabled and state_sync is not None) else []
+    versions = {
+        str(n.get("corpus_version") or "").strip()
+        for n in nodes
+        if str(n.get("corpus_version") or "").strip()
+    }
+    if health.corpus_version:
+        versions.add(health.corpus_version)
+    return {
+        "node_id": health.node_id,
+        "local_corpus_version": health.corpus_version,
+        "firebase_state_sync_enabled": sync_enabled,
+        "firebase_state_sync_note": state_sync.status_note if state_sync else "Not initialized",
+        "corpus_drift": len(versions) > 1,
+        "distinct_corpus_versions": sorted(versions),
+        "nodes": nodes,
+    }
+
+
+@router.post("/nodes/sync-registry")
+async def sync_public_node_registry(
+    request: Request,
+    claims: Optional[dict[str, Any]] = Depends(require_admin_if_required),
+) -> dict[str, Any]:
+    """Publish active HTTPS node URLs from `/server_state/nodes` into `/app_config/backend_nodes`."""
+    state_sync = getattr(request.app.state, "state_sync", None)
+    if state_sync is None or not state_sync.enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Cluster Firestore sync is not enabled (mount FIREBASE_SERVICE_ACCOUNT_PATH).",
+        )
+    result = state_sync.sync_public_registry()
+    if result.get("synced"):
+        _get_store(request).record_audit_event(
+            code="SYNC",
+            title=f"Published {len(result.get('urls', []))} active backend nodes to /app_config/backend_nodes",
+            actor_email=_actor_email(claims),
+            is_alert=False,
+        )
+    return result
 
 
 @router.post("/cache/clear")

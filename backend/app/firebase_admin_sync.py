@@ -26,6 +26,8 @@ class FirebaseAdminDirectory:
         self._initialized = False
         self._available = False
         self._auth: Any = None
+        self._app: Any = None
+        self._firestore: Any = None
         self._init_error: str = ""
         self._try_init()
 
@@ -72,6 +74,22 @@ class FirebaseAdminDirectory:
             except Exception as exc:
                 self._init_error = f"Failed to initialize Firebase Admin SDK: {type(exc).__name__}"
                 logger.warning("Firebase Admin SDK init failed: %s", exc)
+
+    def get_firestore_client(self) -> Any:
+        """Return a cached `google.cloud.firestore.Client` bound to the Admin SDK app, or `None`."""
+        if not self.is_configured:
+            return None
+        with self._lock:
+            if self._firestore is not None:
+                return self._firestore
+            try:
+                from firebase_admin import firestore as fb_firestore  # type: ignore
+
+                self._firestore = fb_firestore.client(app=self._app)
+                return self._firestore
+            except Exception as exc:
+                logger.warning("Firebase Admin Firestore client init failed: %s", exc)
+                return None
 
     def list_auth_users(self, max_users: int = 500) -> list[dict[str, Any]]:
         """Return Firebase Auth users when configured; otherwise an empty list."""
