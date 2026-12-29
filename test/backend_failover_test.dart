@@ -278,4 +278,46 @@ void main() {
     expect(find.textContaining('v:bbb444555666'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
+
+  test('offline server is immediately rejected and placed in cooldown by probeNode and isHealthy', () async {
+    BackendDiscovery.resetForTest();
+    BackendDiscovery.nodeProbeOverride = (url, _) async => BackendNodeStatus(
+      url: url,
+      label: BackendDiscovery.nodeLabel(url),
+      healthy: false,
+      checkedAt: DateTime(2026, 12, 29),
+    );
+
+    final status = await BackendDiscovery.probeNode('https://dead-node.example.ts.net');
+    expect(status.healthy, isFalse);
+    expect(BackendDiscovery.isCoolingDown('https://dead-node.example.ts.net'), isTrue);
+
+    // Coming back healthy clears cooldown immediately.
+    BackendDiscovery.nodeProbeOverride = (url, _) async => BackendNodeStatus(
+      url: url,
+      label: BackendDiscovery.nodeLabel(url),
+      healthy: true,
+      latencyMs: 55,
+      checkedAt: DateTime(2026, 12, 29),
+    );
+    final recovered = await BackendDiscovery.probeNode('https://dead-node.example.ts.net');
+    expect(recovered.healthy, isTrue);
+    expect(BackendDiscovery.isCoolingDown('https://dead-node.example.ts.net'), isFalse);
+
+    // Manual pin pointing to offline node rejects immediately and fails over to healthy node.
+    BackendDiscovery.nodeProbeOverride = (url, _) async {
+      final alive = url.contains('desktop-3ep8fpk');
+      return BackendNodeStatus(
+        url: url,
+        label: BackendDiscovery.nodeLabel(url),
+        healthy: alive,
+        latencyMs: alive ? 95 : null,
+        checkedAt: DateTime(2026, 12, 29),
+      );
+    };
+    await BackendDiscovery.setManualServer('https://homelab.taild48847.ts.net');
+    final fallback = await BackendDiscovery.discover(scanLocalNetwork: false);
+    expect(fallback, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
+    expect(BackendDiscovery.isCoolingDown('https://homelab.taild48847.ts.net'), isTrue);
+  });
 }
