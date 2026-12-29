@@ -237,17 +237,25 @@ def _fetch_user_chats_and_canvas(
         logger.warning("Failed to fetch Firestore chats for %s: %s", uid, exc)
 
     try:
-        canvas_col = user_ref.collection("canvas_docs")
-        try:
-            c_docs = list(canvas_col.order_by("updatedAt", direction="DESCENDING").limit(canvas_limit).stream())
-        except Exception:
-            c_docs = list(canvas_col.limit(canvas_limit).stream())
-        for doc in c_docs:
-            data = doc.to_dict() or {}
-            doc_id = str(getattr(doc, "id", "") or data.get("id") or "")
+        by_doc_id: dict[str, dict[str, Any]] = {}
+
+        def _append_canvas_doc(doc_id: str, data: dict[str, Any]) -> None:
             if not doc_id:
-                continue
+                return
             content_md = str(data.get("contentMarkdown") or data.get("content_markdown") or "")
+            if not content_md and data.get("landlordName"):
+                # Legacy rental agreement schema stored in users/{uid}/documents.
+                content_md = (
+                    f"# {data.get('title') or 'Rental Agreement'}\n\n"
+                    f"**Landlord:** {data.get('landlordName', '')}\n"
+                    f"**Tenant:** {data.get('tenantName', '')}\n"
+                    f"**Property:** {data.get('propertyAddress', '')}\n"
+                    f"**Monthly Rent (NPR):** {data.get('monthlyRentNpr', '')}\n"
+                    f"**Deposit (NPR):** {data.get('securityDepositNpr', '')}\n"
+                    f"**Duration:** {data.get('durationText', '')}\n"
+                    f"**Utilities:** {data.get('utilitiesText', '')}\n"
+                    f"**Disputes:** {data.get('disputeText', '')}"
+                )
             raw_wc = data.get("wordCount") if data.get("wordCount") is not None else data.get("word_count")
             word_count = (
                 int(raw_wc)
@@ -255,20 +263,57 @@ def _fetch_user_chats_and_canvas(
                 else (len(content_md.split()) if content_md.strip() else 0)
             )
             raw_cits = data.get("citations")
-            canvas_docs.append(
-                {
-                    "id": doc_id,
-                    "title": str(data.get("title") or ""),
-                    "docType": str(data.get("docType") or data.get("doc_type") or ""),
-                    "language": str(data.get("language") or ""),
-                    "wordCount": max(0, word_count),
-                    "summary": str(data.get("summary") or ""),
-                    "citations": _json_safe(raw_cits if isinstance(raw_cits, list) else []),
-                    "chatId": str(data.get("chatId") or data.get("chat_id") or ""),
-                    "updatedAt": _iso_or_str(data.get("updatedAt") or data.get("updated_at")),
-                    "contentMarkdown": content_md,
-                }
-            )
+            cits = _json_safe(raw_cits if isinstance(raw_cits, list) else [])
+            if not cits and data.get("statuteBadge"):
+                cits = [str(data["statuteBadge"])]
+            entry = {
+                "id": doc_id,
+                "title": str(data.get("title") or data.get("nepaliTitle") or "Untitled Document"),
+                "docType": str(data.get("docType") or data.get("doc_type") or "document"),
+                "language": str(data.get("language") or "EN"),
+                "wordCount": max(0, word_count),
+                "summary": str(data.get("summary") or data.get("nepaliTitle") or ""),
+                "citations": cits,
+                "chatId": str(data.get("chatId") or data.get("chat_id") or ""),
+                "updatedAt": _iso_or_str(data.get("updatedAt") or data.get("updated_at")),
+                "contentMarkdown": content_md,
+            }
+            existing = by_doc_id.get(doc_id)
+            if existing is None or str(entry["updatedAt"]) >= str(existing.get("updatedAt") or ""):
+                by_doc_id[doc_id] = entry
+
+        # 1) Primary Admin SDK mirror: /server_state/canvas_docs/{uid}/{doc_id}
+        try:
+            srv_col = firestore_client.collection("server_state").document("canvas_docs").collection(uid)
+            for doc in srv_col.limit(canvas_limit).stream():
+                data = doc.to_dict() or {}
+                _append_canvas_doc(str(getattr(doc, "id", "") or data.get("id") or ""), data)
+        except Exception as exc:
+            logger.debug("No server_state canvas_docs for %s: %s", uid, exc)
+
+        # 2) Direct user subcollection: users/{uid}/canvas_docs
+        try:
+            canvas_col = user_ref.collection("canvas_docs")
+            try:
+                c_docs = list(canvas_col.order_by("updatedAt", direction="DESCENDING").limit(canvas_limit).stream())
+            except Exception:
+                c_docs = list(canvas_col.limit(canvas_limit).stream())
+            for doc in c_docs:
+                data = doc.to_dict() or {}
+                _append_canvas_doc(str(getattr(doc, "id", "") or data.get("id") or ""), data)
+        except Exception as exc:
+            logger.debug("No users/canvas_docs for %s: %s", uid, exc)
+
+        # 3) Legacy legal documents: users/{uid}/documents
+        try:
+            legacy_col = user_ref.collection("documents")
+            for doc in legacy_col.limit(canvas_limit).stream():
+                data = doc.to_dict() or {}
+                _append_canvas_doc(str(getattr(doc, "id", "") or data.get("id") or ""), data)
+        except Exception as exc:
+            logger.debug("No legacy users/documents for %s: %s", uid, exc)
+
+        canvas_docs.extend(by_doc_id.values())
         canvas_docs.sort(key=lambda d: str(d.get("updatedAt") or ""), reverse=True)
     except Exception as exc:
         logger.warning("Failed to fetch Firestore canvas_docs for %s: %s", uid, exc)
