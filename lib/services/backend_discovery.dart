@@ -8,6 +8,29 @@ import 'package:flutter/foundation.dart';
 
 import 'session_service.dart';
 
+/// Live `/health` probe result for a single Wakil backend server.
+class BackendNodeStatus {
+  final String url;
+  final String label;
+  final bool healthy;
+  final int? latencyMs;
+  final int? qdrantPoints;
+  final String embeddingModel;
+  final String version;
+  final DateTime checkedAt;
+
+  const BackendNodeStatus({
+    required this.url,
+    required this.label,
+    required this.healthy,
+    this.latencyMs,
+    this.qdrantPoints,
+    this.embeddingModel = '',
+    this.version = '',
+    required this.checkedAt,
+  });
+}
+
 /// Multi-server discovery & automatic failover pool for the Wakil FastAPI backend.
 ///
 /// Resolution priority:
@@ -31,6 +54,15 @@ class BackendDiscovery {
   /// Storage key caching HTTPS teammate node URLs fetched from Firestore.
   static const String registryCacheKey = 'wakil_backend_registry_urls_v1';
 
+  /// Storage key persisting server selection mode (`auto` | `manual`).
+  static const String selectionModeKey = 'wakil_backend_selection_mode_v1';
+
+  /// Storage key persisting the admin-chosen manual server URL.
+  static const String manualUrlKey = 'wakil_backend_manual_url_v1';
+
+  /// Storage key persisting custom server URLs added from the Admin UI.
+  static const String customUrlsKey = 'wakil_backend_custom_urls_v1';
+
   /// Default FastAPI port used by the local backend.
   static const int defaultPort = 8000;
 
@@ -51,6 +83,10 @@ class BackendDiscovery {
   );
 
   static String? _active;
+  static String _selectionMode = 'auto';
+  static String? _manualUrl;
+  static List<String> _customUrls = const <String>[];
+  static List<BackendNodeStatus> _lastProbeResults = const <BackendNodeStatus>[];
   static Future<String?>? _pending;
   static final Map<String, DateTime> _cooldowns = <String, DateTime>{};
   static List<String> _registryUrls = const <String>[];
@@ -61,11 +97,45 @@ class BackendDiscovery {
   @visibleForTesting
   static Future<bool> Function(String baseUrl, Duration timeout)? healthProbeOverride;
 
+  /// Test-only hook overriding full latency probe results in `probeNode` / `probeAllNodes`.
+  @visibleForTesting
+  static Future<BackendNodeStatus> Function(String baseUrl, Duration timeout)? nodeProbeOverride;
+
   /// Memoized secure storage shared across launches.
   static final SecureKeyValueStore _storage = ResilientSecureStorage();
 
   /// Last confirmed reachable backend URL (normalized, no trailing slash).
   static String? get active => _active;
+
+  /// Whether auto best-latency server selection is active (`false` = manual).
+  static bool get isAutoMode => _selectionMode != 'manual';
+
+  /// Current server selection mode (`auto` or `manual`).
+  static String get selectionMode => _selectionMode;
+
+  /// Manually pinned backend server URL when [isAutoMode] is `false`.
+  static String? get manualUrl => _manualUrl;
+
+  /// Custom URLs added manually in Admin Console.
+  static List<String> get customUrls => List<String>.unmodifiable(_customUrls);
+
+  /// Most recent latency probe snapshot sorted fastest-healthy first.
+  static List<BackendNodeStatus> get lastProbeResults =>
+      List<BackendNodeStatus>.unmodifiable(_lastProbeResults);
+
+  /// Short human-readable label for a backend server URL.
+  static String nodeLabel(String url) {
+    final norm = _normalize(url).toLowerCase();
+    if (norm.contains('homelab.taild48847.ts.net')) return 'Homelab (Primary)';
+    if (norm.contains('desktop-3ep8fpk.taila38ac5.ts.net')) return 'Desktop PC (Backup)';
+    if (norm.contains('127.0.0.1') || norm.contains('localhost')) return 'Localhost';
+    if (norm.contains('10.0.2.2')) return 'Android Emulator';
+    final uri = Uri.tryParse(norm);
+    if (uri != null && uri.host.isNotEmpty) {
+      return uri.host;
+    }
+    return url;
+  }
 
   /// Build-time single primary override from `--dart-define=WAKIL_API_BASE_URL=...`.
   static String? get configuredOverride {
@@ -337,6 +407,232 @@ class BackendDiscovery {
     );
   }
 
+  static Future<void> _hydrateSelectionPrefs() async {
+    final reads = await Future.wait<String?>(<Future<String?>>[
+      _readStorageSafe(selectionModeKey, const Duration(milliseconds: 400)),
+      _readStorageSafe(manualUrlKey, const Duration(milliseconds: 400)),
+      _readStorageSafe(customUrlsKey, const Duration(milliseconds: 400)),
+    ]);
+    final mode = (reads[0] ?? '').trim().toLowerCase();
+    if (mode == 'manual' || mode == 'auto') {
+      _selectionMode = mode;
+    }
+    final manual = (reads[1] ?? '').trim();
+    if (manual.isNotEmpty) {
+      _manualUrl = _normalize(manual);
+    }
+    final rawCustom = (reads[2] ?? '').trim();
+    if (rawCustom.isNotEmpty && _customUrls.isEmpty) {
+      try {
+        final decoded = jsonDecode(rawCustom);
+        if (decoded is List) {
+          _customUrls = decoded
+              .map((e) => _normalize(e.toString()))
+              .where((e) => e.startsWith('https://') || e.startsWith('http://'))
+              .toList(growable: false);
+        }
+      } catch (_) {}
+    }
+  }
+
+  /// Adds a custom backend URL to the probed pool and persists it locally.
+  static Future<String?> addCustomServer(String rawUrl) async {
+    final norm = _normalize(rawUrl);
+    final uri = Uri.tryParse(norm);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (uri.scheme != 'https' && uri.scheme != 'http')) {
+      return null;
+    }
+    if (!_customUrls.contains(norm)) {
+      _customUrls = <String>[..._customUrls, norm];
+      try {
+        await _storage
+            .write(customUrlsKey, jsonEncode(_customUrls))
+            .timeout(const Duration(milliseconds: 800));
+      } catch (_) {}
+    }
+    return norm;
+  }
+
+  /// Enables automatic best-latency server selection and switches immediately
+  /// to the fastest healthy server.
+  static Future<String?> setAutoMode({
+    Duration timeout = const Duration(seconds: 6),
+    bool reprobe = true,
+  }) async {
+    _selectionMode = 'auto';
+    _manualUrl = null;
+    try {
+      await Future.wait(<Future<void>>[
+        _storage.write(selectionModeKey, 'auto').timeout(const Duration(milliseconds: 600)),
+        _storage.delete(manualUrlKey).timeout(const Duration(milliseconds: 600)),
+      ]);
+    } catch (_) {}
+    final results = reprobe || _lastProbeResults.isEmpty
+        ? await probeAllNodes(timeout: timeout)
+        : _lastProbeResults;
+    final best = results.where((n) => n.healthy).firstOrNull;
+    if (best != null) {
+      return _remember(best.url);
+    }
+    return _discoverInternal(timeout: timeout, scanLocalNetwork: false);
+  }
+
+  /// Pins [url] as the preferred server (manual mode) and switches immediately.
+  static Future<String> setManualServer(String url) async {
+    final norm = _normalize(url);
+    _selectionMode = 'manual';
+    _manualUrl = norm;
+    _cooldowns.remove(norm);
+    await _remember(norm);
+    try {
+      await Future.wait(<Future<void>>[
+        _storage.write(selectionModeKey, 'manual').timeout(const Duration(milliseconds: 600)),
+        _storage.write(manualUrlKey, norm).timeout(const Duration(milliseconds: 600)),
+      ]);
+    } catch (_) {}
+    return norm;
+  }
+
+  /// Probes a single server URL and measures exact `GET /health` latency in ms.
+  static Future<BackendNodeStatus> probeNode(
+    String baseUrl, {
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
+    final norm = _normalize(baseUrl);
+    final nodeOverride = nodeProbeOverride;
+    if (nodeOverride != null) {
+      return nodeOverride(norm, timeout);
+    }
+    final boolOverride = healthProbeOverride;
+    if (boolOverride != null) {
+      final sw = Stopwatch()..start();
+      final ok = await boolOverride(norm, timeout);
+      sw.stop();
+      return BackendNodeStatus(
+        url: norm,
+        label: nodeLabel(norm),
+        healthy: ok,
+        latencyMs: ok ? sw.elapsedMilliseconds : null,
+        checkedAt: DateTime.now(),
+      );
+    }
+
+    final client = HttpClient()..connectionTimeout = timeout;
+    final sw = Stopwatch()..start();
+    try {
+      final request = await client
+          .getUrl(Uri.parse('$norm/health'))
+          .timeout(timeout);
+      final response = await request.close().timeout(timeout);
+      final body = await response.transform(utf8.decoder).join().timeout(timeout);
+      sw.stop();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return BackendNodeStatus(
+          url: norm,
+          label: nodeLabel(norm),
+          healthy: false,
+          checkedAt: DateTime.now(),
+        );
+      }
+      int? pts;
+      String emb = '';
+      String ver = '';
+      var ok = true;
+      if (body.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(body);
+          if (decoded is Map<String, dynamic>) {
+            if (decoded['status'] != null) {
+              ok = decoded['status'].toString().toLowerCase() == 'ok';
+            }
+            if (decoded['qdrant_points'] is num) {
+              pts = (decoded['qdrant_points'] as num).toInt();
+            }
+            emb = (decoded['embedding_model'] ?? '').toString();
+            ver = (decoded['version'] ?? '').toString();
+          }
+        } catch (_) {}
+      }
+      return BackendNodeStatus(
+        url: norm,
+        label: nodeLabel(norm),
+        healthy: ok,
+        latencyMs: ok ? sw.elapsedMilliseconds : null,
+        qdrantPoints: pts,
+        embeddingModel: emb,
+        version: ver,
+        checkedAt: DateTime.now(),
+      );
+    } catch (_) {
+      return BackendNodeStatus(
+        url: norm,
+        label: nodeLabel(norm),
+        healthy: false,
+        checkedAt: DateTime.now(),
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Probes every known server in parallel, sorting healthy servers by lowest latency first.
+  static Future<List<BackendNodeStatus>> probeAllNodes({
+    Duration timeout = const Duration(seconds: 6),
+    bool includeLoopback = false,
+  }) async {
+    await Future.wait<void>(<Future<void>>[
+      _hydrateSelectionPrefs(),
+      _refreshRegistryIfNeeded(),
+    ]);
+    final urls = <String>[];
+    void add(String? raw) {
+      if (raw == null) return;
+      final norm = _normalize(raw);
+      if (norm.isNotEmpty && !urls.contains(norm)) urls.add(norm);
+    }
+
+    for (final u in configuredPool) {
+      add(u);
+    }
+    for (final u in defaultFailoverPool) {
+      add(u);
+    }
+    for (final u in _registryUrls) {
+      add(sanitizeRegistryUrl(u));
+    }
+    for (final u in _customUrls) {
+      add(u);
+    }
+    add(_manualUrl);
+    add(_active);
+    if (includeLoopback || kDebugMode) {
+      add('http://127.0.0.1:$defaultPort');
+      add('http://10.0.2.2:$defaultPort');
+    }
+
+    final indexed = await Future.wait<({int idx, BackendNodeStatus status})>(
+      <Future<({int idx, BackendNodeStatus status})>>[
+        for (var i = 0; i < urls.length; i++)
+          probeNode(urls[i], timeout: timeout).then((s) => (idx: i, status: s)),
+      ],
+    );
+    indexed.sort((a, b) {
+      if (a.status.healthy != b.status.healthy) {
+        return a.status.healthy ? -1 : 1;
+      }
+      if (a.status.healthy && b.status.healthy) {
+        final la = a.status.latencyMs ?? 999999;
+        final lb = b.status.latencyMs ?? 999999;
+        if (la != lb) return la.compareTo(lb);
+      }
+      return a.idx.compareTo(b.idx);
+    });
+    _lastProbeResults = indexed.map((e) => e.status).toList(growable: false);
+    return _lastProbeResults;
+  }
+
   static Future<String?> _discoverInternal({
     required Duration timeout,
     required bool scanLocalNetwork,
@@ -345,20 +641,36 @@ class BackendDiscovery {
     final results = await Future.wait<Object?>(<Future<Object?>>[
       _readStorageSafe(storageKey, const Duration(milliseconds: 600)),
       _refreshRegistryIfNeeded(),
+      _hydrateSelectionPrefs(),
     ]);
     final saved = results.first as String?;
 
-    // Try high-priority remote HTTPS nodes strictly in priority order first
-    // (generous timeout handles Nepal 4G + Tailscale Funnel TLS handshakes).
     final remoteTimeout = timeout > const Duration(seconds: 8)
         ? timeout
         : const Duration(seconds: 8);
+
+    // Respect manual pin first unless it is cooling down or explicitly excluded.
+    final pinned = _manualUrl;
+    if (_selectionMode == 'manual' &&
+        pinned != null &&
+        pinned.isNotEmpty &&
+        !exclude.contains(pinned) &&
+        !isCoolingDown(pinned)) {
+      final status = await probeNode(pinned, timeout: remoteTimeout);
+      if (status.healthy) {
+        return _remember(pinned);
+      }
+    }
+
+    // Auto mode: probe priority remote HTTPS nodes in parallel and pick lowest latency.
     final priorityNodes = <String>[
       ...configuredPool,
       ...defaultFailoverPool,
       ..._registryUrls,
+      ..._customUrls,
     ];
     final seenPriority = <String>{};
+    final eligiblePriority = <String>[];
     for (final raw in priorityNodes) {
       final norm = _normalize(raw);
       if (norm.isEmpty ||
@@ -367,8 +679,31 @@ class BackendDiscovery {
           isCoolingDown(norm)) {
         continue;
       }
-      if (await isHealthy(norm, timeout: remoteTimeout)) {
-        return _remember(norm);
+      eligiblePriority.add(norm);
+    }
+    if (eligiblePriority.isNotEmpty) {
+      final probed = await Future.wait<({int idx, BackendNodeStatus status})>(
+        <Future<({int idx, BackendNodeStatus status})>>[
+          for (var i = 0; i < eligiblePriority.length; i++)
+            probeNode(eligiblePriority[i], timeout: remoteTimeout)
+                .then((s) => (idx: i, status: s)),
+        ],
+      );
+      probed.sort((a, b) {
+        if (a.status.healthy != b.status.healthy) {
+          return a.status.healthy ? -1 : 1;
+        }
+        if (a.status.healthy && b.status.healthy) {
+          final la = a.status.latencyMs ?? 999999;
+          final lb = b.status.latencyMs ?? 999999;
+          if (la != lb) return la.compareTo(lb);
+        }
+        return a.idx.compareTo(b.idx);
+      });
+      _lastProbeResults = probed.map((e) => e.status).toList(growable: false);
+      final fastest = probed.where((e) => e.status.healthy).firstOrNull;
+      if (fastest != null) {
+        return _remember(fastest.status.url);
       }
     }
 
@@ -488,10 +823,15 @@ class BackendDiscovery {
   @visibleForTesting
   static void resetForTest({List<String>? registryUrls}) {
     _active = null;
+    _selectionMode = 'auto';
+    _manualUrl = null;
+    _customUrls = const <String>[];
+    _lastProbeResults = const <BackendNodeStatus>[];
     _pending = null;
     _cooldowns.clear();
     _registryUrls = registryUrls ?? const <String>[];
     _registryFetchedAt = registryUrls != null ? DateTime.now() : null;
     healthProbeOverride = null;
+    nodeProbeOverride = null;
   }
 }
