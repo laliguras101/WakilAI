@@ -9,5 +9,6 @@ export 'dictation_service.dart';
 export 'firebase_bootstrap.dart';
 export 'prompt_backend_service.dart';
 export 'prompt_database_service.dart';
+export 'push_notification_service.dart';
 export 'role_routing_service.dart';
 export 'session_service.dart';

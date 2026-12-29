@@ -205,6 +205,7 @@ class _WakilAppState extends State<WakilApp> {
       _currentRoute = AppRouteState.login;
     });
     unawaited(BackendDiscovery.setRolePolicy(isAdmin: false));
+    unawaited(PushNotificationService.instance.unregisterOnSignOut());
     _runBackground(() => _authService.signOut());
   }
 
@@ -220,6 +221,9 @@ class _WakilAppState extends State<WakilApp> {
           ? AppRouteState.adminWorkspace
           : AppRouteState.mainWorkspace;
     });
+    if (!WidgetsBinding.instance.runtimeType.toString().contains('TestWidgetsFlutterBinding')) {
+      unawaited(PushNotificationService.instance.initForSignedInUser());
+    }
     if (!isAdmin) {
       _runBackground(() => _loadPreferredLanguageFor(_workspaceUserId));
     }
@@ -263,6 +267,9 @@ class _WakilAppState extends State<WakilApp> {
           ? AppRouteState.adminWorkspace
           : AppRouteState.mainWorkspace;
     });
+    if (!WidgetsBinding.instance.runtimeType.toString().contains('TestWidgetsFlutterBinding')) {
+      unawaited(PushNotificationService.instance.initForSignedInUser());
+    }
     if (!isAdmin) {
       _runBackground(() => _loadPreferredLanguageFor(_workspaceUserId));
     }
