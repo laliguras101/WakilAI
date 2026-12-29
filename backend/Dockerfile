@@ -63,7 +63,7 @@ RUN pip install --no-cache-dir "firebase-admin>=6.6.0"
 COPY app ./app
 COPY scripts ./scripts
 
-RUN mkdir -p /app/data/raw /app/data/templates_files
+RUN mkdir -p /app/data/raw /app/data/templates_files /app/data/releases
 
 EXPOSE 8000
 

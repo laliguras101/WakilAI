@@ -656,3 +656,36 @@ class FirebaseStateSync:
         except Exception as exc:
             logger.debug("FirebaseStateSync list_canvas_docs failed: %s", exc)
             return []
+
+    # ------------------------------------------------------------------
+    # App Release Sync (`/server_state/app_release`)
+    # ------------------------------------------------------------------
+
+    def set_app_release(self, manifest: Mapping[str, Any]) -> None:
+        if not self.enabled:
+            return
+        payload = dict(manifest)
+        payload["updated_by_node"] = self.node_id
+        payload.setdefault("updated_by_node_url", self.public_url)
+        payload["synced_at"] = _utc_now_iso()
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("app_release")
+            .set(payload, merge=True)
+        )
+
+    def get_app_release(self) -> Optional[dict[str, Any]]:
+        if not self.enabled:
+            return None
+        try:
+            snap = (
+                self._client.collection("server_state")
+                .document("app_release")
+                .get()
+            )
+            if getattr(snap, "exists", False):
+                data = snap.to_dict()
+                return dict(data) if isinstance(data, dict) else None
+        except Exception as exc:
+            logger.debug("FirebaseStateSync get_app_release failed: %s", exc)
+        return None

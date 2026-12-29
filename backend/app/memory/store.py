@@ -15,6 +15,7 @@ Design (inspired by Hermes Agent's memory architecture):
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import sqlite3
@@ -26,6 +27,8 @@ from typing import Any, Literal, Optional, Sequence
 
 from app.memory.guard import SensitiveDataGuard
 from app.nepal_time import ad_to_bs_str, extract_event_date_ad, format_date_badge, nepal_now
+
+logger = logging.getLogger(__name__)
 
 USER_CHAR_BUDGET = 1400
 MEMORY_CHAR_BUDGET = 2200
@@ -197,6 +200,7 @@ class HermesMemoryStore:
 
     def _init_schema(self) -> None:
         with self._lock, self._conn:
+            self._conn.execute("PRAGMA busy_timeout=5000;")
             self._conn.execute("PRAGMA journal_mode=WAL;")
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._conn.execute(
@@ -959,20 +963,23 @@ class HermesMemoryStore:
         prio, _, ev_date = score_text_priority(clean, "memory", source="auto")
         if safe_role.lower() == "assistant":
             prio = min(prio, 55)
-        with self._lock, self._conn:
-            cur = self._conn.execute(
-                "INSERT INTO memory_sessions_fts(user_id, chat_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
-                (uid, safe_cid, safe_role, clean[:4000], now),
-            )
-            rowid = int(cur.lastrowid or 0)
-            if rowid:
-                self._conn.execute(
-                    """
-                    INSERT OR REPLACE INTO memory_turn_scores(fts_rowid, user_id, chat_id, role, priority_pct, event_date, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (rowid, uid, safe_cid, safe_role, prio, ev_date, now),
+        try:
+            with self._lock, self._conn:
+                cur = self._conn.execute(
+                    "INSERT INTO memory_sessions_fts(user_id, chat_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (uid, safe_cid, safe_role, clean[:4000], now),
                 )
+                rowid = int(cur.lastrowid or 0)
+                if rowid:
+                    self._conn.execute(
+                        """
+                        INSERT OR REPLACE INTO memory_turn_scores(fts_rowid, user_id, chat_id, role, priority_pct, event_date, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (rowid, uid, safe_cid, safe_role, prio, ev_date, now),
+                    )
+        except sqlite3.DatabaseError as exc:
+            logger.warning("Failed to index memory turn (FTS5/SQLite): %s", exc)
 
     def compress_session_to_memory(
         self,
@@ -1055,7 +1062,8 @@ class HermesMemoryStore:
                     """,
                     (uid, fts_query, fetch_n),
                 ).fetchall()
-            except sqlite3.OperationalError:
+            except sqlite3.DatabaseError as exc:
+                logger.warning("memory_sessions_fts search failed: %s", exc)
                 return []
         if not rows:
             return []
@@ -1114,7 +1122,8 @@ class HermesMemoryStore:
                     """,
                     (uid, cid, safe_limit),
                 ).fetchall()
-            except sqlite3.OperationalError:
+            except sqlite3.DatabaseError as exc:
+                logger.warning("memory_sessions_fts get_recent_turns failed: %s", exc)
                 return []
         turns: list[dict[str, str]] = []
         for r in reversed(rows):
@@ -1159,16 +1168,20 @@ class HermesMemoryStore:
             candidates.append({"key": key, "prompt": prompt, "source": "memory"})
 
         if len(candidates) < limit:
-            with self._lock:
-                rows = self._conn.execute(
-                    """
-                    SELECT chat_id, content FROM memory_sessions_fts
-                    WHERE user_id = ? AND role = 'user'
-                    ORDER BY rowid DESC
-                    LIMIT 12
-                    """,
-                    (uid,),
-                ).fetchall()
+            try:
+                with self._lock:
+                    rows = self._conn.execute(
+                        """
+                        SELECT chat_id, content FROM memory_sessions_fts
+                        WHERE user_id = ? AND role = 'user'
+                        ORDER BY rowid DESC
+                        LIMIT 12
+                        """,
+                        (uid,),
+                    ).fetchall()
+            except sqlite3.DatabaseError as exc:
+                logger.warning("memory_sessions_fts suggestions lookup failed: %s", exc)
+                rows = []
             seen_prompts: set[str] = {c["prompt"].lower() for c in candidates}
             for row in rows:
                 excerpt = re.sub(r"\s+", " ", str(row["content"])).strip()
