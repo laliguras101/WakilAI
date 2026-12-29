@@ -1,8 +1,11 @@
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:wakil_ai/services/admin_backend_service.dart';
 import 'package:wakil_ai/services/backend_discovery.dart';
 import 'package:wakil_ai/services/prompt_backend_service.dart';
+import 'package:wakil_ai/view/dashboard/admin_workspace_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -66,5 +69,131 @@ void main() {
     expect(BackendDiscovery.isFailoverWorthyError(const HttpException('HTTP 429 Quota')), isTrue);
     expect(BackendDiscovery.isFailoverWorthyError(const SocketException('refused')), isTrue);
     expect(BackendDiscovery.isFailoverWorthyError(const HttpException('HTTP 400 Invalid request')), isFalse);
+  });
+
+  test('auto mode selects fastest healthy server by latency and manual mode pins chosen server', () async {
+    BackendDiscovery.resetForTest(
+      registryUrls: const <String>['https://teammate-fast.tailnet.ts.net'],
+    );
+    BackendDiscovery.nodeProbeOverride = (url, _) async {
+      final map = <String, int?>{
+        'https://homelab.taild48847.ts.net': 820,
+        'https://desktop-3ep8fpk.taila38ac5.ts.net': 140,
+        'https://teammate-fast.tailnet.ts.net': 65,
+      };
+      final ms = map[url];
+      return BackendNodeStatus(
+        url: url,
+        label: BackendDiscovery.nodeLabel(url),
+        healthy: ms != null,
+        latencyMs: ms,
+        qdrantPoints: 53775,
+        checkedAt: DateTime(2026, 12, 29),
+      );
+    };
+
+    final probed = await BackendDiscovery.probeAllNodes();
+    expect(probed.first.url, 'https://teammate-fast.tailnet.ts.net');
+    expect(probed.first.latencyMs, 65);
+    expect(probed[1].url, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
+    expect(probed[2].url, 'https://homelab.taild48847.ts.net');
+
+    final best = await BackendDiscovery.setAutoMode();
+    expect(best, 'https://teammate-fast.tailnet.ts.net');
+    expect(BackendDiscovery.isAutoMode, isTrue);
+
+    await BackendDiscovery.setManualServer('https://desktop-3ep8fpk.taila38ac5.ts.net');
+    expect(BackendDiscovery.isAutoMode, isFalse);
+    expect(BackendDiscovery.active, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
+
+    // Manual override stays active even though teammate-fast has lower latency.
+    final resolved = await BackendDiscovery.discover(scanLocalNetwork: false);
+    expect(resolved, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
+  });
+
+  testWidgets('AdminWorkspaceScreen server selector lists latencies, switches manually and returns to auto (360dp)', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    BackendDiscovery.resetForTest(
+      registryUrls: const <String>['https://teammate-a.tailnet.ts.net'],
+    );
+    BackendDiscovery.nodeProbeOverride = (url, _) async {
+      final latencies = <String, int?>{
+        'https://homelab.taild48847.ts.net': 900,
+        'https://desktop-3ep8fpk.taila38ac5.ts.net': 120,
+        'https://teammate-a.tailnet.ts.net': null,
+      };
+      final ms = latencies[url];
+      return BackendNodeStatus(
+        url: url,
+        label: BackendDiscovery.nodeLabel(url),
+        healthy: ms != null,
+        latencyMs: ms,
+        qdrantPoints: ms != null ? 53775 : null,
+        checkedAt: DateTime(2026, 12, 29),
+      );
+    };
+    await BackendDiscovery.setAutoMode();
+
+    final fakeAdmin = AdminBackendService(
+      healthFetcher: () async => AdminTelemetrySnapshot(
+        status: 'ok',
+        qdrantConnected: true,
+        qdrantMode: 'remote',
+        qdrantCollection: 'wakil_nepal_laws_local_qwen3_1024',
+        qdrantPoints: 53775,
+        bm25Docs: 53775,
+        corpusDocuments: 748,
+        embeddingProvider: 'torch_local',
+        embeddingModel: 'Qwen/Qwen3-Embedding-0.6B',
+        embeddingDim: 1024,
+        llmDefaultProvider: 'gemini',
+        llmDefaultModel: 'gemini-3-flash-preview',
+        tavilyConfigured: false,
+        geminiConfigured: true,
+        kiloConfigured: false,
+        openaiConfigured: false,
+        healthLatencyMs: 120,
+        checkedAt: DateTime(2026, 12, 29),
+      ),
+      corpusFetcher: () async => const <AdminCorpusDocument>[],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminWorkspaceScreen(
+          userEmail: 'bhugol.gautam1@gmail.com',
+          onSignOut: () {},
+          backendService: fakeAdmin,
+          serverNodesProber: () => BackendDiscovery.probeAllNodes(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('admin_server_selector_card')), findsOneWidget);
+    expect(find.text('120 ms'), findsOneWidget);
+    expect(find.text('900 ms'), findsOneWidget);
+    expect(find.text('Offline'), findsWidgets);
+    expect(BackendDiscovery.isAutoMode, isTrue);
+    expect(BackendDiscovery.active, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
+
+    // Switch manually to homelab.
+    await tester.tap(find.byKey(const Key('admin_server_node_https://homelab.taild48847.ts.net')));
+    await tester.pumpAndSettle();
+    expect(BackendDiscovery.isAutoMode, isFalse);
+    expect(BackendDiscovery.active, 'https://homelab.taild48847.ts.net');
+    expect(find.text('MANUAL'), findsOneWidget);
+
+    // Switch back to Auto (Best Latency) -> jumps back to 120 ms Desktop PC.
+    await tester.tap(find.byKey(const Key('admin_server_auto_mode_button')));
+    await tester.pumpAndSettle();
+    expect(BackendDiscovery.isAutoMode, isTrue);
+    expect(BackendDiscovery.active, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
+    expect(find.text('AUTO'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
