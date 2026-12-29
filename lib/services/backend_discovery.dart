@@ -210,6 +210,13 @@ class BackendDiscovery {
     }
   }
 
+  /// Clears failure cooldown when a server answers healthy again.
+  static void markHealthy(String url) {
+    final norm = _normalize(url);
+    if (norm.isEmpty) return;
+    _cooldowns.remove(norm);
+  }
+
   /// Whether [url] is currently in failure cooldown.
   static bool isCoolingDown(String url) {
     final norm = _normalize(url);
@@ -500,20 +507,32 @@ class BackendDiscovery {
   }
 
   /// Probes a single server URL and measures exact `GET /health` latency in ms.
+  /// Offline/unreachable servers are rejected immediately and placed in cooldown.
   static Future<BackendNodeStatus> probeNode(
     String baseUrl, {
-    Duration timeout = const Duration(seconds: 6),
+    Duration timeout = const Duration(milliseconds: 2500),
   }) async {
     final norm = _normalize(baseUrl);
     final nodeOverride = nodeProbeOverride;
     if (nodeOverride != null) {
-      return nodeOverride(norm, timeout);
+      final res = await nodeOverride(norm, timeout);
+      if (res.healthy) {
+        markHealthy(norm);
+      } else {
+        markFailed(norm);
+      }
+      return res;
     }
     final boolOverride = healthProbeOverride;
     if (boolOverride != null) {
       final sw = Stopwatch()..start();
       final ok = await boolOverride(norm, timeout);
       sw.stop();
+      if (ok) {
+        markHealthy(norm);
+      } else {
+        markFailed(norm);
+      }
       return BackendNodeStatus(
         url: norm,
         label: nodeLabel(norm),
@@ -533,6 +552,7 @@ class BackendDiscovery {
       final body = await response.transform(utf8.decoder).join().timeout(timeout);
       sw.stop();
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        markFailed(norm);
         return BackendNodeStatus(
           url: norm,
           label: nodeLabel(norm),
@@ -563,6 +583,11 @@ class BackendDiscovery {
           }
         } catch (_) {}
       }
+      if (ok) {
+        markHealthy(norm);
+      } else {
+        markFailed(norm);
+      }
       return BackendNodeStatus(
         url: norm,
         label: nodeLabel(norm),
@@ -576,6 +601,7 @@ class BackendDiscovery {
         checkedAt: DateTime.now(),
       );
     } catch (_) {
+      markFailed(norm);
       return BackendNodeStatus(
         url: norm,
         label: nodeLabel(norm),
@@ -589,7 +615,7 @@ class BackendDiscovery {
 
   /// Probes every known server in parallel, sorting healthy servers by lowest latency first.
   static Future<List<BackendNodeStatus>> probeAllNodes({
-    Duration timeout = const Duration(seconds: 6),
+    Duration timeout = const Duration(milliseconds: 2500),
     bool includeLoopback = false,
   }) async {
     await Future.wait<void>(<Future<void>>[
@@ -655,9 +681,9 @@ class BackendDiscovery {
     ]);
     final saved = results.first as String?;
 
-    final remoteTimeout = timeout > const Duration(seconds: 8)
-        ? timeout
-        : const Duration(seconds: 8);
+    final remoteTimeout = timeout > const Duration(seconds: 3)
+        ? const Duration(seconds: 3)
+        : timeout;
 
     // Respect manual pin first unless it is cooling down or explicitly excluded.
     final pinned = _manualUrl;
@@ -670,6 +696,7 @@ class BackendDiscovery {
       if (status.healthy) {
         return _remember(pinned);
       }
+      // Offline manual pin rejected immediately; fall through to healthy backups.
     }
 
     // Auto mode: probe priority remote HTTPS nodes in parallel and pick lowest latency.
@@ -800,29 +827,48 @@ class BackendDiscovery {
     String baseUrl, {
     Duration timeout = const Duration(milliseconds: 800),
   }) async {
+    final norm = _normalize(baseUrl);
     final override = healthProbeOverride;
     if (override != null) {
-      return override(_normalize(baseUrl), timeout);
+      final ok = await override(norm, timeout);
+      if (ok) {
+        markHealthy(norm);
+      } else {
+        markFailed(norm);
+      }
+      return ok;
     }
     final client = HttpClient()..connectionTimeout = timeout;
     try {
       final request = await client
-          .getUrl(Uri.parse('${_normalize(baseUrl)}/health'))
+          .getUrl(Uri.parse('$norm/health'))
           .timeout(timeout);
       final response = await request.close().timeout(timeout);
       final body = await response.transform(utf8.decoder).join().timeout(timeout);
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        markFailed(norm);
         return false;
       }
-      if (body.trim().isEmpty) return true;
+      if (body.trim().isEmpty) {
+        markHealthy(norm);
+        return true;
+      }
       try {
         final decoded = jsonDecode(body);
         if (decoded is Map<String, dynamic> && decoded['status'] != null) {
-          return decoded['status'].toString().toLowerCase() == 'ok';
+          final ok = decoded['status'].toString().toLowerCase() == 'ok';
+          if (ok) {
+            markHealthy(norm);
+          } else {
+            markFailed(norm);
+          }
+          return ok;
         }
       } catch (_) {}
+      markHealthy(norm);
       return true;
     } catch (_) {
+      markFailed(norm);
       return false;
     } finally {
       client.close(force: true);
