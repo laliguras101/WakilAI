@@ -202,3 +202,48 @@ def test_live_sources_serializer_and_memory_firestore_sync(tmp_path):
         assert f"server_state/memory/u2/{eid}" not in docs
     finally:
         mem.close()
+
+
+def test_creator_prompt_only_on_explicit_ask():
+    from app.api.routes_live import LIVE_SYSTEM_INSTRUCTION
+    from app.llm.prompts import build_system_prompt, build_wakil_system_prompt
+
+    wakil_prompt = build_wakil_system_prompt()
+    classic_prompt = build_system_prompt("EN")
+    for text in (wakil_prompt, classic_prompt, LIVE_SYSTEM_INSTRUCTION):
+        assert "theWrongBrothers" in text
+        low = text.lower()
+        assert "unless explicitly asked" in low or "only if the user explicitly asks" in low
+        assert "created by thewrongbrothers" not in low
+        assert "built by thewrongbrothers" not in low
+
+
+def test_corrupt_fts_shadow_does_not_crash_memory_store(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "corrupt_fts.db"
+    store = HermesMemoryStore(db_path)
+    try:
+        store.index_turn("u_safe", "c1", "user", "Valid turn before corruption")
+        # Break all FTS5 shadow data segments intentionally to trigger a genuine SQLite DatabaseError.
+        with store._lock, store._conn:
+            store._conn.execute("DELETE FROM memory_sessions_fts_data WHERE id > 1")
+            store._conn.execute("INSERT INTO memory_sessions_fts_data(id, block) VALUES (10, X'FFFFFFFFFFFFFFFF')")
+            store._conn.execute("UPDATE memory_sessions_fts_data SET block = X'FF00FF' WHERE id = 1")
+        # Confirm underlying FTS5 query truly fails, proving our guards swallow DatabaseError.
+        raised = False
+        try:
+            store._conn.execute(
+                "SELECT rowid FROM memory_sessions_fts WHERE memory_sessions_fts MATCH 'Valid'"
+            ).fetchall()
+        except sqlite3.DatabaseError:
+            raised = True
+        assert raised
+        # None of these should raise sqlite3.DatabaseError to callers.
+        store.index_turn("u_safe", "c1", "user", "Turn after corruption should not crash")
+        assert store.search_sessions("u_safe", "Valid") == []
+        assert isinstance(store.generate_suggested_topics("u_safe"), list)
+    except sqlite3.DatabaseError as exc:
+        raise AssertionError(f"Memory store leaked DatabaseError: {exc}") from exc
+    finally:
+        store.close()
