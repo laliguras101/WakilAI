@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../constants/app_colors.dart';
 import '../../services/admin_backend_service.dart';
+import '../../services/backend_discovery.dart';
 import '../../services/gemini_live_service.dart';
 import '../../widgets/modern_ui.dart';
 import '../../widgets/wakil_logo.dart';
@@ -31,6 +32,7 @@ class AdminWorkspaceScreen extends StatefulWidget {
   final VoidCallback? onSwitchToChat;
   final AdminBackendService? backendService;
   final Future<LiveAttachment?> Function({List<String>? mimeTypes})? filePicker;
+  final Future<List<BackendNodeStatus>> Function()? serverNodesProber;
 
   const AdminWorkspaceScreen({
     super.key,
@@ -39,6 +41,7 @@ class AdminWorkspaceScreen extends StatefulWidget {
     this.onSwitchToChat,
     this.backendService,
     this.filePicker,
+    this.serverNodesProber,
   });
 
   @override
@@ -66,6 +69,8 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   String _userStatusFilter = 'all';
   bool _isSavingConfig = false;
   bool _isPruningLogs = false;
+  bool _isScanningServers = false;
+  List<BackendNodeStatus> _serverNodes = const <BackendNodeStatus>[];
   List<AdminCorpusDocument> _corpusDocs = const <AdminCorpusDocument>[];
   String _corpusQuery = '';
   String _uploadCategory = 'CODES';
@@ -114,6 +119,9 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     if (_useLiveBackend) {
       _backendService = widget.backendService ?? AdminBackendService();
       unawaited(_refreshLiveData());
+      if (widget.backendService == null || widget.serverNodesProber != null) {
+        unawaited(_scanServers(autoSelectBest: BackendDiscovery.isAutoMode));
+      }
     }
   }
 
@@ -703,6 +711,8 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                             if (_selectedNavIndex == 0) ...[
                               _buildSystemHealthBanner(),
                               const SizedBox(height: 16),
+                              _buildServerSelectorCard(),
+                              const SizedBox(height: 16),
                               _buildKpiGrid(),
                               const SizedBox(height: 16),
                               _buildQueryVolumeCard(),
@@ -915,6 +925,361 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _scanServers({bool autoSelectBest = false}) async {
+    if (_isScanningServers) return;
+    setState(() => _isScanningServers = true);
+    try {
+      final results = await (widget.serverNodesProber != null
+          ? widget.serverNodesProber!()
+          : BackendDiscovery.probeAllNodes(
+              timeout: const Duration(seconds: 6),
+            ));
+      if (!mounted) return;
+      String? switchedTo;
+      if (autoSelectBest && BackendDiscovery.isAutoMode) {
+        final best = results.where((n) => n.healthy).firstOrNull;
+        if (best != null && best.url != BackendDiscovery.active) {
+          await BackendDiscovery.setAutoMode(reprobe: false);
+          switchedTo = best.url;
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _serverNodes = results;
+      });
+      if (switchedTo != null) {
+        _showToast('Auto-switched to fastest server: ${BackendDiscovery.nodeLabel(switchedTo)}');
+        unawaited(_refreshLiveData());
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isScanningServers = false);
+      }
+    }
+  }
+
+  Future<void> _enableAutoServerMode() async {
+    setState(() => _isScanningServers = true);
+    try {
+      final best = await BackendDiscovery.setAutoMode();
+      if (!mounted) return;
+      setState(() {
+        _serverNodes = BackendDiscovery.lastProbeResults;
+      });
+      if (best != null) {
+        _showToast('Auto mode: using ${BackendDiscovery.nodeLabel(best)}');
+        await _refreshLiveData();
+      } else {
+        _showToast('Auto mode enabled (no servers reachable right now)');
+      }
+    } finally {
+      if (mounted) setState(() => _isScanningServers = false);
+    }
+  }
+
+  Future<void> _selectManualServer(String url) async {
+    final chosen = await BackendDiscovery.setManualServer(url);
+    if (!mounted) return;
+    setState(() {});
+    _showToast('Switched to ${BackendDiscovery.nodeLabel(chosen)}');
+    await _refreshLiveData();
+  }
+
+  Future<void> _showAddCustomServerDialog() async {
+    final ctrl = TextEditingController(text: 'https://');
+    final added = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surfacePure,
+        title: const Text(
+          'Add Server URL',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.url,
+          decoration: const InputDecoration(
+            hintText: 'https://node.tailnet.ts.net',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.primaryBlack,
+              foregroundColor: AppColors.surfacePure,
+            ),
+            child: const Text('Probe & Add'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (added == null || added.isEmpty) return;
+    final saved = await BackendDiscovery.addCustomServer(added);
+    if (saved == null) {
+      _showToast('Enter a valid http:// or https:// server URL');
+      return;
+    }
+    await _scanServers();
+    if (!mounted) return;
+    await _selectManualServer(saved);
+  }
+
+  Widget _buildServerSelectorCard() {
+    final isAuto = BackendDiscovery.isAutoMode;
+    final activeUrl = BackendDiscovery.active ?? BackendDiscovery.defaultFailoverPool.first;
+    final nodes = _serverNodes.isNotEmpty
+        ? _serverNodes
+        : BackendDiscovery.lastProbeResults;
+    final onlineCount = nodes.where((n) => n.healthy).length;
+
+    return Container(
+      key: const Key('admin_server_selector_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surfacePure,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.dns_outlined, size: 18, color: AppColors.textPrimary),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Backend Server',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: isAuto ? AppColors.accentSoft : AppColors.surfaceLow,
+                  borderRadius: BorderRadius.circular(9999),
+                ),
+                child: Text(
+                  isAuto ? 'AUTO' : 'MANUAL',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: isAuto ? AppColors.accentDeep : AppColors.textPrimary,
+                    letterSpacing: 0.4,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                key: const Key('admin_server_scan_button'),
+                tooltip: 'Scan running servers & latency',
+                visualDensity: VisualDensity.compact,
+                icon: _isScanningServers
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.primaryBlack,
+                        ),
+                      )
+                    : const Icon(Icons.radar_rounded, size: 18),
+                onPressed: _isScanningServers
+                    ? null
+                    : () => unawaited(_scanServers(autoSelectBest: isAuto)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  key: const Key('admin_server_auto_mode_button'),
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: _isScanningServers ? null : () => unawaited(_enableAutoServerMode()),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: isAuto ? AppColors.primaryBlack : AppColors.surfaceLow,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      'Auto (Best Latency)',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: isAuto ? AppColors.surfacePure : AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('admin_server_add_button'),
+                onPressed: _showAddCustomServerDialog,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.textPrimary,
+                  side: const BorderSide(color: AppColors.hairline),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: const Icon(Icons.add_rounded, size: 16),
+                label: const Text('Add URL', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (nodes.isEmpty)
+            Text(
+              _isScanningServers
+                  ? 'Scanning servers and measuring latency…'
+                  : 'Tap scan to detect live servers and latency. Active: ${BackendDiscovery.nodeLabel(activeUrl)}',
+              style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+            )
+          else ...[
+            Text(
+              '$onlineCount of ${nodes.length} running • Sorted by lowest latency',
+              style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+            ),
+            const SizedBox(height: 8),
+            for (final node in nodes) ...[
+              InkWell(
+                key: Key('admin_server_node_${node.url}'),
+                borderRadius: BorderRadius.circular(14),
+                onTap: () => unawaited(_selectManualServer(node.url)),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: node.url == activeUrl
+                        ? AppColors.accentSoft.withValues(alpha: 0.65)
+                        : AppColors.surfaceLow,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: node.url == activeUrl
+                          ? AppColors.accent
+                          : Colors.transparent,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: node.healthy
+                              ? const Color(0xFF15803D)
+                              : AppColors.crimsonError,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    node.label,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                if (node.url == activeUrl) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.primaryBlack,
+                                      borderRadius: BorderRadius.circular(9999),
+                                    ),
+                                    child: const Text(
+                                      'ACTIVE',
+                                      style: TextStyle(
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppColors.surfacePure,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            Text(
+                              node.qdrantPoints != null
+                                  ? '${node.url.replaceFirst(RegExp(r'^https?://'), '')} • ${_formatInt(node.qdrantPoints!)} pts'
+                                  : node.url.replaceFirst(RegExp(r'^https?://'), ''),
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfacePure,
+                          borderRadius: BorderRadius.circular(9999),
+                          border: Border.all(color: AppColors.hairline),
+                        ),
+                        child: Text(
+                          node.healthy
+                              ? '${node.latencyMs ?? 0} ms'
+                              : 'Offline',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: node.healthy
+                                ? AppColors.textPrimary
+                                : AppColors.crimsonError,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+            ],
+          ],
         ],
       ),
     );
