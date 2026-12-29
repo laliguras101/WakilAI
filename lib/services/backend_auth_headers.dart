@@ -13,7 +13,11 @@ class BackendAuthHeaders {
   BackendAuthHeaders._();
 
   /// Release version reported for operational telemetry breakdown.
-  static const String appVersion = '1.0.14+15';
+  static const String appVersion = '1.0.15+16';
+
+  /// Updated by [PushNotificationService] so the backend sends FCM push replies
+  /// when a request finishes while the app is backgrounded or closed.
+  static bool appInBackground = false;
 
   /// Returns the current client platform string (`android`, `ios`, `web`, ...).
   static String get platformLabel {
@@ -53,6 +57,9 @@ class BackendAuthHeaders {
   static Future<void> applyTo(dynamic headers) async {
     headers.set('x-wakil-app-version', appVersion);
     headers.set('x-wakil-platform', platformLabel);
+    if (appInBackground) {
+      headers.set('x-wakil-app-background', 'true');
+    }
     final token = await currentIdToken();
     if (token != null) {
       headers.set('authorization', 'Bearer $token');

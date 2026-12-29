@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -19,6 +20,8 @@ from app.schemas import ChatMessageItem, ChatRequest, ChatResponse, LLMOverride
 router = APIRouter(prefix="/api/v1", tags=["Legal Chat"])
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+# Keep strong references to background reply tasks when a client closes the app mid-stream.
+_DETACHED_REPLY_TASKS: set[asyncio.Task] = set()
 
 
 class ChatFeedbackRequest(BaseModel):
@@ -143,6 +146,11 @@ async def legal_chat_stream(
         "used_web": False,
         "status_code": 200,
         "error_code": "",
+        "reply_text": "",
+        "citations": [],
+        "has_canvas_doc": False,
+        "canvas_doc_id": "",
+        "completed": False,
     }
 
     def _capture_event(ev: object) -> None:
@@ -160,6 +168,17 @@ async def legal_chat_stream(
             meta_state["status_code"] = 502
             meta_state["error_code"] = str(payload.get("code") or "STREAM_ERROR")[:40]
             return
+        if kind == "done":
+            meta_state["completed"] = True
+            if payload.get("answer"):
+                meta_state["reply_text"] = str(payload["answer"])
+            cits = payload.get("citations")
+            if isinstance(cits, list):
+                meta_state["citations"] = [str(c) for c in cits[:10]]
+            docs = payload.get("canvas_docs")
+            if isinstance(docs, list) and docs and isinstance(docs[0], dict):
+                meta_state["has_canvas_doc"] = True
+                meta_state["canvas_doc_id"] = str(docs[0].get("doc_id") or "")
         if payload.get("model"):
             meta_state["model_used"] = str(payload["model"])
         for k in ("used_rag", "used_nkp"):
@@ -175,18 +194,54 @@ async def legal_chat_stream(
             meta_state["completion_tokens"] = int(usage.get("completion_tokens") or 0)
             meta_state["total_tokens"] = int(usage.get("total_tokens") or 0)
 
-    async def _event_stream():
+    queue: asyncio.Queue[object] = asyncio.Queue()
+    sentinel = object()
+    client_gone = False
+    bg_hdr = request.headers.get("x-wakil-app-background", "").lower() == "true"
+    uid = str(claims.get("sub") or body.user_id or "").strip()
+    chat_id = (body.chat_id or "default").strip()
+    state_sync = getattr(request.app.state, "state_sync", None)
+
+    async def _detached_producer() -> None:
+        nonlocal client_gone
         try:
             _capture_event(first_event)
-            yield first_event
+            if not client_gone:
+                await queue.put(first_event)
             async for event in generator:
                 _capture_event(event)
-                yield event
-        except Exception:
+                if not client_gone:
+                    await queue.put(event)
+        except Exception as exc:
             meta_state["status_code"] = 500
             meta_state["error_code"] = "STREAM_ABORTED"
-            raise
+            if not client_gone:
+                await queue.put(exc)
         finally:
+            if not client_gone:
+                await queue.put(sentinel)
+            if (
+                meta_state["completed"]
+                and meta_state["reply_text"]
+                and uid
+                and (client_gone or bg_hdr)
+                and state_sync is not None
+                and getattr(state_sync, "enabled", False)
+            ):
+                if client_gone:
+                    state_sync.save_detached_chat_reply(
+                        uid,
+                        chat_id=chat_id,
+                        reply_text=str(meta_state["reply_text"]),
+                        citations=list(meta_state["citations"]),
+                        has_canvas_doc=bool(meta_state["has_canvas_doc"]),
+                        canvas_doc_id=str(meta_state["canvas_doc_id"]),
+                    )
+                state_sync.send_chat_reply_push(
+                    uid,
+                    chat_id=chat_id,
+                    reply_text=str(meta_state["reply_text"]),
+                )
             if store is not None:
                 try:
                     store.record_api_event(
@@ -210,6 +265,31 @@ async def legal_chat_stream(
                     )
                 except Exception:
                     pass
+
+    producer_task = asyncio.create_task(_detached_producer())
+    _DETACHED_REPLY_TASKS.add(producer_task)
+    producer_task.add_done_callback(_DETACHED_REPLY_TASKS.discard)
+
+    async def _event_stream():
+        nonlocal client_gone
+        try:
+            while True:
+                item = await queue.get()
+                if item is sentinel:
+                    break
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        except (asyncio.CancelledError, GeneratorExit):
+            # App closed/disconnected mid-stream: keep producer running to finish, save & notify!
+            client_gone = True
+            raise
+        finally:
+            try:
+                if await request.is_disconnected():
+                    client_gone = True
+            except Exception:
+                pass
 
     return EventSourceResponse(
         _event_stream(),
