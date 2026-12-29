@@ -880,6 +880,7 @@ class LLMRouter:
             return {"thinking_level": "minimal", "confidence": 1.0, "needs_rag": 0.01, "model": "fast_rule"}
 
         pool = self._gemini_pool()
+        groq_key = (self.settings.groq_api_key or "").strip()
         req_key = (override.api_key if override else None) or None
         usable_key = req_key if (req_key and (override is None or (override.provider or "gemini") == "gemini")) else None
         cache_key = stable_cache_key(
@@ -887,6 +888,7 @@ class LLMRouter:
             normalize_cache_text(clean_q),
             bool(has_attachments),
             bool(pool or usable_key),
+            bool(groq_key),
         )
         hit, cached_profile = cache_manager.routing.get(cache_key)
         if hit and isinstance(cached_profile, dict):
@@ -894,6 +896,14 @@ class LLMRouter:
             observability.record_stage("decision_ms", 0.0)
             return dict(cached_profile)
         observability.record_cache("routing", "MISS")
+
+        # Ultra-low-latency Groq smart JSON router (falls back immediately to Gemini Decisions API).
+        if groq_key:
+            groq_profile = await self._decide_with_groq(clean_q, groq_key)
+            if groq_profile is not None:
+                cache_manager.routing.set(cache_key, groq_profile)
+                observability.record_stage("decision_ms", (time.perf_counter() - t0) * 1000.0)
+                return groq_profile
 
         if not pool and not usable_key:
             lvl = _infer_query_difficulty([{"role": "user", "content": clean_q}])
@@ -977,6 +987,64 @@ class LLMRouter:
         cache_manager.routing.set(cache_key, profile, ttl_seconds=120.0)
         observability.record_stage("decision_ms", (time.perf_counter() - t0) * 1000.0)
         return profile
+
+    async def _decide_with_groq(self, query: str, api_key: str) -> Optional[dict[str, Any]]:
+        """Ultra-low-latency JSON routing classifier on Groq (`~150-300ms`)."""
+        base = (self.settings.groq_base_url or "https://api.groq.com/openai/v1").rstrip("/")
+        model_id = (self.settings.groq_router_model or "openai/gpt-oss-20b").strip()
+        payload: dict[str, Any] = {
+            "model": model_id,
+            "temperature": 0.0,
+            "max_tokens": 300,
+            "reasoning_effort": "low",
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Classify a Nepalese legal assistant query into strict JSON ONLY: "
+                        '{"thinking_level":"minimal|low|medium|high","confidence":0.0-1.0,"needs_rag":0.0-1.0}. '
+                        "minimal=greetings/thanks/identity, low=simple definition or casual chat, "
+                        "medium=standard legal question/procedure, high=complex analysis, drafting, multi-statute, or case strategy."
+                    ),
+                },
+                {"role": "user", "content": query[:1500]},
+            ],
+        }
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "wakil-router/1.0",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(2.5, connect=1.2)) as client:
+                resp = await client.post(f"{base}/chat/completions", headers=headers, json=payload)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            raw_content = str(
+                ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            ).strip()
+            parsed = json.loads(raw_content)
+            choice = str(parsed.get("thinking_level") or "").lower().strip()
+            conf = float(parsed.get("confidence", 0.0) or 0.0)
+            needs_rag = float(parsed.get("needs_rag", 0.5) or 0.5)
+            if choice not in ("minimal", "low", "medium", "high"):
+                return None
+            # Safety floor so legal queries never under-think on uncertain classifications.
+            if conf < 0.55:
+                if choice == "minimal":
+                    choice = "low"
+                elif choice == "low" and needs_rag >= 0.55:
+                    choice = "medium"
+            return {
+                "thinking_level": choice,
+                "confidence": round(max(0.0, min(1.0, conf)), 4),
+                "needs_rag": round(max(0.0, min(1.0, needs_rag)), 4),
+                "model": f"groq:{model_id}",
+            }
+        except Exception:
+            return None
 
     def key_pool_status(self) -> dict[str, Any]:
         """Return non-secret Gemini key and model cooldown counts for observability."""
@@ -1314,7 +1382,25 @@ class LLMRouter:
                 now = time.monotonic()
                 healthy_g = [r for r in routes_g if self._gemini_model_cooldowns.get(r.model, 0.0) <= now]
                 cooling_g = [r for r in routes_g if self._gemini_model_cooldowns.get(r.model, 0.0) > now]
-                return healthy_g + cooling_g
+                # Roll into Groq's smartest models only after healthy Gemini models.
+                groq_routes: list[ResolvedLLMRoute] = []
+                groq_key = (self.settings.groq_api_key or "").strip()
+                if groq_key:
+                    groq_base = (self.settings.groq_base_url or "https://api.groq.com/openai/v1").rstrip("/")
+                    for gm_raw in (self.settings.groq_model_pool or "").split(","):
+                        gm = gm_raw.strip()
+                        if gm:
+                            groq_routes.append(
+                                ResolvedLLMRoute(
+                                    provider="openai_compatible",
+                                    model=gm,
+                                    base_url=groq_base,
+                                    api_key=groq_key,
+                                    temperature=primary.temperature,
+                                    max_tokens=primary.max_tokens,
+                                )
+                            )
+                return healthy_g + groq_routes + cooling_g
             return [primary]
 
         routes: list[ResolvedLLMRoute] = []
@@ -1409,6 +1495,24 @@ class LLMRouter:
                     max_tokens=primary.max_tokens,
                 )
             )
+        # Include Groq's smartest models in the rolling fallback pool (Gemini stays first).
+        groq_key = (self.settings.groq_api_key or "").strip()
+        if groq_key:
+            groq_base = (self.settings.groq_base_url or "https://api.groq.com/openai/v1").rstrip("/")
+            for gm_raw in (self.settings.groq_model_pool or "").split(","):
+                gm = gm_raw.strip()
+                if not gm:
+                    continue
+                _push(
+                    ResolvedLLMRoute(
+                        provider="openai_compatible",
+                        model=gm,
+                        base_url=groq_base,
+                        api_key=groq_key,
+                        temperature=primary.temperature,
+                        max_tokens=primary.max_tokens,
+                    )
+                )
         # Partition healthy routes ahead of cooled-down Gemini models (keeps cooled models as last resort).
         now = time.monotonic()
         healthy = [r for r in routes if r.provider != "gemini" or self._gemini_model_cooldowns.get(r.model, 0.0) <= now]
