@@ -18,6 +18,9 @@ class MemoryEntry {
   final String content;
   final bool pinned;
   final String source; // 'auto' | 'manual'
+  final String eventDate;
+  final bool isPast;
+  final String displayDate;
   final DateTime updatedAt;
 
   const MemoryEntry({
@@ -26,10 +29,17 @@ class MemoryEntry {
     required this.content,
     required this.pinned,
     required this.source,
+    this.eventDate = '',
+    this.isPast = false,
+    this.displayDate = '',
     required this.updatedAt,
   });
 
   factory MemoryEntry.fromJson(Map<String, dynamic> json) {
+    final ev = (json['event_date'] ?? json['eventDate'] ?? '').toString().trim();
+    final updated =
+        DateTime.tryParse((json['updated_at'] ?? json['updatedAt'] ?? '').toString()) ??
+        DateTime.now().toUtc();
     return MemoryEntry(
       id: (json['id'] ?? '').toString(),
       bucket: (json['bucket'] ?? 'memory').toString() == 'user'
@@ -40,9 +50,10 @@ class MemoryEntry {
       source: (json['source'] ?? 'auto').toString() == 'manual'
           ? 'manual'
           : 'auto',
-      updatedAt:
-          DateTime.tryParse((json['updated_at'] ?? json['updatedAt'] ?? '').toString()) ??
-          DateTime.now().toUtc(),
+      eventDate: ev,
+      isPast: json['is_past'] == true,
+      displayDate: (json['display_date'] ?? json['displayDate'] ?? '').toString().trim(),
+      updatedAt: updated,
     );
   }
 
@@ -52,6 +63,9 @@ class MemoryEntry {
     'content': content,
     'pinned': pinned,
     'source': source,
+    if (eventDate.isNotEmpty) 'event_date': eventDate,
+    'is_past': isPast,
+    if (displayDate.isNotEmpty) 'display_date': displayDate,
     'updated_at': updatedAt.toUtc().toIso8601String(),
   };
 }

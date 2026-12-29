@@ -335,6 +335,17 @@ class _MemoryPersonalizationScreenState
     );
   }
 
+  String _formatEntryDate(MemoryEntry entry) {
+    if (entry.displayDate.isNotEmpty) {
+      return entry.displayDate.replaceFirst('updated ', '');
+    }
+    final local = entry.updatedAt.toLocal();
+    final mm = local.month.toString().padLeft(2, '0');
+    final dd = local.day.toString().padLeft(2, '0');
+    final base = '${local.year}-$mm-$dd';
+    return entry.eventDate.isNotEmpty ? '$base • ${entry.eventDate}' : base;
+  }
+
   Widget _entryRow(MemoryEntry entry) {
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -346,13 +357,49 @@ class _MemoryPersonalizationScreenState
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              entry.content,
-              style: const TextStyle(
-                fontSize: 14,
-                height: 1.4,
-                color: AppColors.textPrimary,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  entry.content,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    height: 1.4,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      _formatEntryDate(entry),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                    if (entry.isPast)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: AppColors.hairline,
+                          borderRadius: BorderRadius.circular(9999),
+                        ),
+                        child: Text(
+                          _tr('PAST', 'बितेको'),
+                          style: const TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ),
           ),
           IconButton(
