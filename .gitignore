@@ -65,6 +65,8 @@ key.properties
 *service_account*.json
 *-firebase-adminsdk-*.json
 serviceAccountKey.json
+backend/secrets/
+secrets/
 *.pem
 *.p12
 *.secret
