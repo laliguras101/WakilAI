@@ -13,7 +13,9 @@ from datetime import date
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Literal, Mapping, Optional, Sequence
 
+from app.cache import cache_manager, normalize_cache_text, stable_cache_key
 from app.config import Settings, get_settings
+from app.observability import emit_event, observability
 from app.ingestion.pipeline import IngestionPipeline
 from app.llm.prompts import (
     build_rag_messages,
@@ -324,6 +326,8 @@ class WakilRAGPipeline:
         outcome = await _maybe_await(self.ingestion.delete_document(doc_id))
         if isinstance(outcome, IngestResponse):
             deleted = outcome.status not in {"not_found", "error"}
+            if deleted:
+                cache_manager.invalidate_corpus()
             return {
                 "deleted": deleted,
                 "doc_id": doc_id,
@@ -332,6 +336,8 @@ class WakilRAGPipeline:
             }
         if isinstance(outcome, Mapping):
             deleted = bool(outcome.get("deleted", outcome.get("status") not in {"not_found", "error"}))
+            if deleted:
+                cache_manager.invalidate_corpus()
             return {
                 "deleted": deleted,
                 "doc_id": doc_id,
@@ -339,6 +345,8 @@ class WakilRAGPipeline:
                 "message": str(outcome.get("message", "")),
             }
         deleted = bool(outcome)
+        if deleted:
+            cache_manager.invalidate_corpus()
         return {
             "deleted": deleted,
             "doc_id": doc_id,
@@ -374,7 +382,10 @@ class WakilRAGPipeline:
                 force_reindex=force_reindex,
             )
         )
-        return res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
+        parsed = res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
+        if parsed.chunks_indexed > 0:
+            cache_manager.invalidate_corpus()
+        return parsed
 
     async def ingest_path(self, req: IngestPathRequest) -> IngestResponse:
         """Ingest a local file or directory path."""
@@ -406,7 +417,10 @@ class WakilRAGPipeline:
                     force_reindex=req.force_reindex,
                 )
             )
-        return res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
+        parsed = res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
+        if parsed.chunks_indexed > 0:
+            cache_manager.invalidate_corpus()
+        return parsed
 
     async def ingest_url(self, req: IngestUrlRequest) -> IngestResponse:
         """Fetch and ingest a statutory PDF or web page by URL."""
@@ -421,7 +435,10 @@ class WakilRAGPipeline:
                 force_reindex=req.force_reindex,
             )
         )
-        return res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
+        parsed = res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
+        if parsed.chunks_indexed > 0:
+            cache_manager.invalidate_corpus()
+        return parsed
 
     async def bootstrap_corpus(
         self,
@@ -441,12 +458,16 @@ class WakilRAGPipeline:
                 force_reindex=force_reindex,
             )
         )
-        return res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
+        parsed = res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
+        cache_manager.invalidate_corpus()
+        return parsed
 
     async def reindex_corpus(self) -> IngestResponse:
         """Rebuild Qdrant and BM25 indexes from tracked corpus sources."""
         res = await _maybe_await(_call_with_supported_kwargs(self.ingestion.reindex_all))
-        return res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
+        parsed = res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
+        cache_manager.invalidate_corpus()
+        return parsed
 
     # ------------------------------------------------------------------
     # Retrieval & Live Web Search
@@ -555,6 +576,19 @@ class WakilRAGPipeline:
         clean_query = (query or "").strip()
         if not clean_query:
             return []
+        t0 = time.perf_counter()
+        nkp_cache_key = stable_cache_key(
+            "nkp",
+            cache_manager.corpus_version,
+            normalize_cache_text(clean_query),
+            int(max_results),
+        )
+        hit, cached_hits = cache_manager.nkp.get(nkp_cache_key)
+        if hit and isinstance(cached_hits, list):
+            observability.record_cache("nkp", "HIT")
+            observability.record_stage("nkp_ms", (time.perf_counter() - t0) * 1000.0)
+            return cached_hits
+        observability.record_cache("nkp", "MISS")
         merged: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
         fts_hits: list[dict[str, Any]] = []
@@ -647,7 +681,11 @@ class WakilRAGPipeline:
                         merged.append(item)
         except Exception:
             pass
-        return merged[:max_results]
+        result_slice = merged[:max_results]
+        observability.record_stage("nkp_ms", (time.perf_counter() - t0) * 1000.0)
+        if result_slice:
+            cache_manager.nkp.set(nkp_cache_key, result_slice)
+        return result_slice
 
     async def _prepare_chat_context(
         self,
@@ -1392,6 +1430,45 @@ class WakilRAGPipeline:
         memory_block = ""
         if memory_enabled:
             memory_block = self.memory_store.render_frozen_snapshot(uid)
+        req_temp = req.llm.temperature if (req.llm and req.llm.temperature is not None) else None
+        cache_eligible = (
+            rag_enabled
+            and not req.history
+            and not req.attachments
+            and not memory_enabled
+            and req.web_search != WebSearchMode.ALWAYS
+            and (req_temp is None or req_temp <= 0.3)
+        )
+        chat_cache_key = ""
+        if cache_eligible:
+            chat_cache_key = stable_cache_key(
+                "chat",
+                cache_manager.corpus_version,
+                cache_manager.config_version,
+                normalize_cache_text(req.query),
+                req.language,
+                req.top_k,
+                req.web_search.value,
+                req.filters.model_dump(mode="json", exclude_none=True) if req.filters else {},
+                req.llm.provider if req.llm else None,
+                req.llm.model if req.llm else None,
+            )
+            hit, cached_payload = cache_manager.stateless_chat.get(chat_cache_key)
+            if hit and isinstance(cached_payload, dict):
+                hit_ms = round((time.perf_counter() - t0) * 1000, 2)
+                observability.record_cache("stateless_chat", "HIT")
+                observability.record_stage("chat_total_ms", hit_ms)
+                emit_event(
+                    "chat_complete",
+                    cache="HIT",
+                    provider=cached_payload.get("provider"),
+                    model=cached_payload.get("model"),
+                    latency_ms=hit_ms,
+                )
+                return ChatResponse.model_validate(
+                    {**cached_payload, "cache_hit": True, "latency_ms": hit_ms}
+                )
+            observability.record_cache("stateless_chat", "MISS")
         augmented_query, binary_parts = self._prepare_attachment_input(req.query, req.attachments)
         decision = await self.llm_router.decide_query_profile(
             req.query,
@@ -1399,6 +1476,7 @@ class WakilRAGPipeline:
             override=req.llm,
         )
         difficulty = str(decision.get("thinking_level") or "medium")
+        decision_model = str(decision.get("model") or "unknown")
         messages, resolved_lang = self.build_wakil_messages(
             query=augmented_query,
             history=req.history,
@@ -1423,6 +1501,7 @@ class WakilRAGPipeline:
             memory_enabled=memory_enabled,
             user_query=req.query,
         )
+        t_llm = time.perf_counter()
         completion = await self.llm_router.complete_with_tools(
             messages,
             tool_executor=executor,
@@ -1434,6 +1513,7 @@ class WakilRAGPipeline:
             llm=req.llm,
             difficulty_override=difficulty,
         )
+        observability.record_stage("llm_total_ms", (time.perf_counter() - t_llm) * 1000.0)
         answer_text = completion.content
         actual_provider = completion.provider
         actual_model = completion.model
@@ -1470,6 +1550,7 @@ class WakilRAGPipeline:
         has_rag = bool(state.rag_called and state.citations)
         has_nkp = bool(state.nkp_precedents)
         embedder = getattr(self.retriever, "embedding_provider", None) if self.retriever is not None else None
+        t_gr = time.perf_counter()
         grounding_report = await verify_answer_grounding_with_embeddings(
             answer_text,
             citations=state.citations,
@@ -1478,7 +1559,29 @@ class WakilRAGPipeline:
             tool_evidence=state.tool_evidence,
             embedding_provider=embedder,
         )
-        return ChatResponse(
+        observability.record_stage("grounding_ms", (time.perf_counter() - t_gr) * 1000.0)
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        observability.record_stage("chat_total_ms", latency_ms)
+        observability.record_routing(
+            difficulty=difficulty,
+            decision_model=decision_model,
+            route_model=actual_model,
+            provider=actual_provider,
+            fallback_used=False,
+        )
+        emit_event(
+            "chat_complete",
+            cache="MISS" if cache_eligible else "BYPASS",
+            difficulty=difficulty,
+            decision_model=decision_model,
+            provider=actual_provider,
+            model=actual_model,
+            used_rag=has_rag,
+            used_nkp=has_nkp,
+            used_web=state.web_called,
+            latency_ms=latency_ms,
+        )
+        response = ChatResponse(
             answer=answer_text,
             language=resolved_lang,
             provider=actual_provider,
@@ -1486,6 +1589,7 @@ class WakilRAGPipeline:
             used_rag=has_rag,
             used_web_search=state.web_called,
             used_nkp=has_nkp,
+            cache_hit=False,
             citations=state.citations,
             web_results=state.web_results,
             nkp_precedents=[NkpPrecedentRecord.model_validate(p) for p in state.nkp_precedents],
@@ -1496,6 +1600,9 @@ class WakilRAGPipeline:
             memory_events=state.memory_events,
             latency_ms=latency_ms,
         )
+        if cache_eligible and chat_cache_key and answer_text.strip():
+            cache_manager.stateless_chat.set(chat_cache_key, response.model_dump(mode="json"))
+        return response
 
     async def chat_stream(self, req: ChatRequest) -> AsyncIterator[dict[str, Any]]:
         """Yield SSE event dictionaries (`meta`, `token`, `done`, `error`) for the agentic chat stream."""
@@ -1514,6 +1621,9 @@ class WakilRAGPipeline:
             override=req.llm,
         )
         difficulty = str(decision.get("thinking_level") or "medium")
+        decision_model = str(decision.get("model") or "unknown")
+        first_token_recorded = False
+        stream_llm_started = time.perf_counter()
         messages, resolved_lang = self.build_wakil_messages(
             query=augmented_query,
             history=req.history,
@@ -1682,6 +1792,11 @@ class WakilRAGPipeline:
                 if nkp_event is not None:
                     yield nkp_event
                 if chunk.delta:
+                    if not first_token_recorded:
+                        first_token_recorded = True
+                        observability.record_stage(
+                            "llm_ttft_ms", (time.perf_counter() - stream_llm_started) * 1000.0
+                        )
                     answer_parts.append(chunk.delta)
                     yield {
                         "event": "token",
@@ -1762,6 +1877,7 @@ class WakilRAGPipeline:
             self.memory_store.index_turn(uid, chat_id, "assistant", full_answer)
         takeaways = extract_statutory_takeaways(full_answer, state.citations)
         embedder = getattr(self.retriever, "embedding_provider", None) if self.retriever is not None else None
+        t_gr = time.perf_counter()
         grounding_report = await verify_answer_grounding_with_embeddings(
             full_answer,
             citations=state.citations,
@@ -1769,6 +1885,28 @@ class WakilRAGPipeline:
             nkp_precedents=state.nkp_precedents,
             tool_evidence=state.tool_evidence,
             embedding_provider=embedder,
+        )
+        observability.record_stage("grounding_ms", (time.perf_counter() - t_gr) * 1000.0)
+        total_ms = round((time.perf_counter() - t0) * 1000, 2)
+        observability.record_stage("chat_total_ms", total_ms)
+        observability.record_routing(
+            difficulty=difficulty,
+            decision_model=decision_model,
+            route_model=actual_model,
+            provider=actual_provider,
+            fallback_used=(actual_model != route.model),
+        )
+        emit_event(
+            "chat_stream_complete",
+            difficulty=difficulty,
+            decision_model=decision_model,
+            provider=actual_provider,
+            model=actual_model,
+            fallback_used=(actual_model != route.model),
+            used_rag=has_rag,
+            used_nkp=has_nkp,
+            used_web=state.web_called,
+            latency_ms=total_ms,
         )
         yield {
             "event": "done",

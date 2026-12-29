@@ -9,7 +9,9 @@ from typing import Any, Sequence
 
 from pydantic import BaseModel
 
+from app.cache import cache_manager, normalize_cache_text, stable_cache_key
 from app.config import Settings, get_settings
+from app.observability import observability
 from app.rag.bm25_store import BM25Store
 from app.rag.embeddings import EmbeddingProvider, create_embedding_provider
 from app.rag.qdrant_store import QdrantVectorStore
@@ -177,6 +179,25 @@ class HybridRetriever:
             if (filters is None or isinstance(filters, SearchFilter))
             else SearchFilter.model_validate(filters)
         )
+        cache_key = stable_cache_key(
+            "rag",
+            cache_manager.corpus_version,
+            self.qdrant_store.collection_name,
+            normalize_cache_text(query),
+            limit,
+            sf.model_dump(mode="json", exclude_none=True) if sf else {},
+            bool(use_dense),
+            bool(use_bm25),
+            min_score,
+        )
+        hit, cached_resp = cache_manager.rag.get(cache_key)
+        if hit and isinstance(cached_resp, RAGSearchResponse):
+            hit_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            observability.record_cache("rag", "HIT")
+            observability.record_stage("rag_ms", hit_ms)
+            return cached_resp.model_copy(update={"latency_ms": hit_ms, "cache_hit": True})
+        observability.record_cache("rag", "MISS")
+
         expanded_tokens = expand_query_tokens(query)
         expansion_terms, act_hints = detect_query_concepts(query)
         query_variants = build_search_variants(query, max_variants=2)
@@ -347,14 +368,18 @@ class HybridRetriever:
             results.extend(overflow[: limit - len(results)])
 
         latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
-        return RAGSearchResponse(
+        observability.record_stage("rag_ms", latency_ms)
+        response = RAGSearchResponse(
             query=query,
             expanded_tokens=expanded_tokens,
             results=results,
             total_results=len(results),
             embedding_provider=self.embedding_provider.provider_name,
             latency_ms=latency_ms,
+            cache_hit=False,
         )
+        cache_manager.rag.set(cache_key, response)
+        return response
 
     def get_stats(self) -> dict[str, Any]:
         """Return health & index statistics for Qdrant, BM25, and active embeddings."""

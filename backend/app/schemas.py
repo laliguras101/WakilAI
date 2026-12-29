@@ -300,6 +300,7 @@ class RAGSearchResponse(BaseModel):
     total_results: int = Field(default=0, ge=0, description="Count of returned chunks.")
     embedding_provider: Optional[str] = Field(default=None, description="Active dense embedding backend.")
     latency_ms: Optional[float] = Field(default=None, description="Retrieval execution time in milliseconds.")
+    cache_hit: bool = Field(default=False, description="True when served from the in-memory RAG retrieval cache.")
 
 
 class WebSearchRequest(BaseModel):
@@ -488,6 +489,7 @@ class ChatResponse(BaseModel):
     used_rag: bool = Field(default=False, description="Whether hybrid RAG retrieval returned real sources.")
     used_web_search: bool = Field(default=False, description="Whether live web search was executed.")
     used_nkp: bool = Field(default=False, description="Whether real NKP / Supreme Court precedents were matched.")
+    cache_hit: bool = Field(default=False, description="True when served from the stateless response cache.")
     citations: list[RetrievedChunk] = Field(
         default_factory=list,
         description="Retrieved statutory chunks provided as grounding context.",

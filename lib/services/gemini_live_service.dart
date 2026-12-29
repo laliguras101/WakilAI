@@ -980,8 +980,8 @@ class GeminiLiveService extends ChangeNotifier {
   }
 
   Future<String?> _resolveBase() async {
-    String? base = BackendDiscovery.configuredOverride ??
-        BackendDiscovery.active;
+    String? base = BackendDiscovery.active ??
+        BackendDiscovery.configuredOverride;
     base ??= await BackendDiscovery.discover(
       timeout: const Duration(milliseconds: 1200),
       scanLocalNetwork: false,

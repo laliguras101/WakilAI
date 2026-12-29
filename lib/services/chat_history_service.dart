@@ -563,39 +563,40 @@ class ChatHistoryService {
       if (pendingAttachments.isNotEmpty) 'attachments': pendingAttachments,
     };
 
-    var emittedAny = false;
-    try {
-      await for (final event in PromptBackendService.streamSseChat(
-        baseUrl: baseUrl,
-        payload: payload,
-        connectTimeout: _backendConnectTimeout,
-        requestTimeout: _backendRequestTimeout,
-        onMemoryEvents: onMemoryEvents,
-      )) {
-        emittedAny = true;
-        yield event;
-      }
-      return;
-    } catch (error) {
-      if (emittedAny || _explicitBackendBaseUrl?.trim().isNotEmpty == true) {
-        rethrow;
-      }
-      debugPrint(
-        'Wakil ChatHistoryService stream failed at $baseUrl ($error); '
-        'refreshing discovery…',
-      );
-      final refreshed = await BackendDiscovery.refresh();
-      if (refreshed == null || refreshed == baseUrl) {
-        rethrow;
-      }
-      await for (final event in PromptBackendService.streamSseChat(
-        baseUrl: refreshed,
-        payload: payload,
-        connectTimeout: _backendConnectTimeout,
-        requestTimeout: _backendRequestTimeout,
-        onMemoryEvents: onMemoryEvents,
-      )) {
-        yield event;
+    var currentBase = baseUrl;
+    final tried = <String>{};
+    for (var attempt = 0; attempt < 3; attempt++) {
+      tried.add(currentBase);
+      var emittedAny = false;
+      try {
+        await for (final event in PromptBackendService.streamSseChat(
+          baseUrl: currentBase,
+          payload: payload,
+          connectTimeout: _backendConnectTimeout,
+          requestTimeout: _backendRequestTimeout,
+          onMemoryEvents: onMemoryEvents,
+        )) {
+          emittedAny = true;
+          yield event;
+        }
+        return;
+      } catch (error) {
+        if (emittedAny ||
+            _explicitBackendBaseUrl?.trim().isNotEmpty == true ||
+            !BackendDiscovery.isFailoverWorthyError(error)) {
+          rethrow;
+        }
+        final nextBase = await BackendDiscovery.failoverFrom(
+          currentBase,
+          exclude: tried,
+        );
+        if (nextBase == null || tried.contains(nextBase)) {
+          rethrow;
+        }
+        debugPrint(
+          'Wakil ChatHistoryService failing over stream $currentBase -> $nextBase ($error)',
+        );
+        currentBase = nextBase;
       }
     }
   }
@@ -2009,33 +2010,33 @@ class ChatHistoryService {
 
     final baseUrl = _backendBaseUrl?.trim();
     if (!_forceLocalFallback && baseUrl != null && baseUrl.isNotEmpty) {
-      var remote = await _callBackendChat(
-        baseUrl: baseUrl,
-        query: query,
-        history: history,
-        language: normalizedLang,
-      );
-      if (remote == null &&
-          _explicitBackendBaseUrl?.trim().isNotEmpty != true) {
-        // The cached URL may be stale (backend restarted elsewhere, DHCP
-        // changed the dev machine's address, or discovery ran before the
-        // backend was up). Re-discover once and retry against the fresh URL.
-        final refreshed = await BackendDiscovery.refresh();
-        if (refreshed != null && refreshed != baseUrl) {
-          debugPrint(
-            'Wakil ChatHistoryService retrying backend at $refreshed '
-            '(was $baseUrl)',
-          );
-          remote = await _callBackendChat(
-            baseUrl: refreshed,
-            query: query,
-            history: history,
-            language: normalizedLang,
-          );
+      var currentBase = baseUrl;
+      final tried = <String>{};
+      for (var attempt = 0; attempt < 3; attempt++) {
+        tried.add(currentBase);
+        final remote = await _callBackendChat(
+          baseUrl: currentBase,
+          query: query,
+          history: history,
+          language: normalizedLang,
+        );
+        if (remote != null) {
+          return remote;
         }
-      }
-      if (remote != null) {
-        return remote;
+        if (_explicitBackendBaseUrl?.trim().isNotEmpty == true) {
+          break;
+        }
+        final nextBase = await BackendDiscovery.failoverFrom(
+          currentBase,
+          exclude: tried,
+        );
+        if (nextBase == null || tried.contains(nextBase)) {
+          break;
+        }
+        debugPrint(
+          'Wakil ChatHistoryService failing over $currentBase -> $nextBase',
+        );
+        currentBase = nextBase;
       }
     }
 

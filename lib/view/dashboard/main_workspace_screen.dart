@@ -23,6 +23,7 @@ import '../../services/user_memory_service.dart';
 import '../../widgets/modern_ui.dart';
 import '../../widgets/wakil_logo.dart';
 import '../canvas/canvas_document_screen.dart';
+import '../onboarding/privacy_disclosure_sheet.dart';
 import '../chat/widgets/clarifying_choices_card.dart';
 import '../chat/widgets/floating_prompt_bar.dart';
 import '../chat/widgets/legal_markdown_view.dart';
@@ -3646,6 +3647,31 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   onTap: () {
                     Navigator.of(sheetCtx).pop();
                     _openPersonalizationScreen();
+                  },
+                ),
+                ListTile(
+                  key: const Key('drawer_privacy_button'),
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.privacy_tip_outlined,
+                    size: 20,
+                    color: AppColors.textPrimary,
+                  ),
+                  title: Text(
+                    _tr('Privacy & Data', 'गोपनीयता र डेटा'),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    unawaited(
+                      PrivacyDisclosureSheet.show(
+                        context,
+                        isNepali: _isNepali,
+                      ),
+                    );
                   },
                 ),
                 if (widget.onOpenAdminConsole != null)

@@ -8,14 +8,22 @@ from typing import AsyncIterator, Optional
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.admin_store import AdminTelemetryStore
+from app.cache import cache_manager
+from app.observability import (
+    emit_event,
+    new_request_id,
+    observability,
+    reset_request_id,
+    set_request_id,
+)
 from app.api.dependencies import get_pipeline
 from app.api.routes_admin import router as admin_router
 from app.api.routes_canvas import router as canvas_router
 from app.api.routes_chat import router as chat_router
-from app.api.routes_dictation import router as dictation_router
+from app.api.routes_dictation import router as dictation_router, ws_router as dictation_ws_router
 from app.api.routes_ingest import router as ingest_router
 from app.api.routes_live import router as live_router
 from app.api.routes_memory import router as memory_router
@@ -24,6 +32,7 @@ from app.api.routes_openai import router as openai_router
 from app.api.routes_rag import router as rag_router
 from app.api.routes_templates import router as templates_router
 from app.config import Settings, get_settings
+from app.firebase_admin_sync import FirebaseAdminDirectory
 from app.firebase_auth import require_admin_if_required, verify_firebase_if_required
 from app.pipeline import WakilRAGPipeline
 from app.schemas import HealthResponse
@@ -53,10 +62,15 @@ def create_app(
         admin_store = AdminTelemetryStore(
             cfg.admin_db_path or (cfg.data_dir / "admin_telemetry.db")
         )
+        firebase_admin_dir = FirebaseAdminDirectory(
+            service_account_path=cfg.firebase_service_account_path,
+            project_id=cfg.firebase_project_id,
+        )
         await active_pipeline.startup()
         fastapi_app.state.pipeline = active_pipeline
         fastapi_app.state.settings = cfg
         fastapi_app.state.admin_store = admin_store
+        fastapi_app.state.firebase_admin_dir = firebase_admin_dir
         admin_store.record_audit_event(
             code="OK",
             title=f"WakilAI API started (qdrant_mode={'remote' if cfg.qdrant_url else 'embedded'})",
@@ -107,14 +121,46 @@ def create_app(
                 )
 
         t0 = time.perf_counter()
-        response = await call_next(request)
-        latency_ms = max(0, int(round((time.perf_counter() - t0) * 1000)))
+        req_id = new_request_id(request.headers.get("x-request-id"))
+        req_token = set_request_id(req_id)
+        try:
+            response = await call_next(request)
+        finally:
+            elapsed_ms = max(0.0, (time.perf_counter() - t0) * 1000.0)
+            reset_request_id(req_token)
+        latency_ms = max(0, int(round(elapsed_ms)))
+        cache_hdr = response.headers.get("x-wakil-cache", "BYPASS")
+        response.headers["X-Request-ID"] = req_id
+        response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.1f}"
+        if path != "/metrics":
+            observability.record_http(
+                method=request.method,
+                path=path,
+                status_code=response.status_code,
+                latency_ms=elapsed_ms,
+                cache_status=cache_hdr,
+            )
+            if path.startswith(("/api/v1/", "/v1/")):
+                emit_event(
+                    "http_request",
+                    request_id=req_id,
+                    method=request.method,
+                    path=path,
+                    status=response.status_code,
+                    latency_ms=round(elapsed_ms, 2),
+                    cache=cache_hdr,
+                )
         if (
             store is not None
             and path.startswith(("/api/v1/", "/v1/"))
             and not path.startswith("/api/v1/admin")
+            and not getattr(request.state, "skip_auto_telemetry", False)
         ):
             claims = getattr(request.state, "firebase_claims", None) or {}
+            ct = getattr(request.state, "chat_telemetry", None) or {}
+            app_ver = request.headers.get("x-wakil-app-version", "")
+            plat = request.headers.get("x-wakil-platform", "")
+            lang = ct.get("language") or request.headers.get("x-wakil-language", "")
             try:
                 store.record_api_event(
                     method=request.method,
@@ -123,6 +169,17 @@ def create_app(
                     latency_ms=latency_ms,
                     user_uid=str(claims.get("sub") or ""),
                     user_email=str(claims.get("email") or ""),
+                    app_version=app_ver,
+                    platform=plat,
+                    language=str(lang or ""),
+                    model_used=str(ct.get("model_used") or ""),
+                    prompt_tokens=int(ct.get("prompt_tokens") or 0),
+                    completion_tokens=int(ct.get("completion_tokens") or 0),
+                    total_tokens=int(ct.get("total_tokens") or 0),
+                    used_rag=bool(ct.get("used_rag")),
+                    used_nkp=bool(ct.get("used_nkp")),
+                    used_web=bool(ct.get("used_web")),
+                    error_code=str(ct.get("error_code") or ""),
                 )
             except Exception:
                 pass
@@ -147,6 +204,34 @@ def create_app(
         """Report Qdrant, BM25, embedding backend, and AI provider readiness."""
         return await active_pipeline.health()
 
+    @fastapi_app.get("/metrics", tags=["Health"], response_class=PlainTextResponse)
+    async def prometheus_metrics(
+        active_pipeline: WakilRAGPipeline = Depends(get_pipeline),
+    ) -> PlainTextResponse:
+        """Expose secret-free, PII-free Prometheus metrics for scraping and dashboards."""
+        pool_info = active_pipeline.llm_router.key_pool_status()
+        gauges: dict[str, object] = {
+            "gemini_pool_keys_total": pool_info["total_keys"],
+            "gemini_pool_keys_healthy": pool_info["healthy_keys"],
+            "gemini_pool_keys_cooling": pool_info["cooling_keys"],
+        }
+        try:
+            health_snap = await active_pipeline.health()
+            gauges["qdrant_connected"] = health_snap.qdrant_connected
+            gauges["qdrant_points"] = health_snap.qdrant_points
+            gauges["bm25_docs"] = health_snap.bm25_docs
+            gauges["corpus_documents"] = health_snap.corpus_documents
+        except Exception:
+            gauges["qdrant_connected"] = False
+        body = observability.render_prometheus(
+            cache_stats=cache_manager.stats(),
+            health_gauges=gauges,
+        )
+        return PlainTextResponse(
+            content=body,
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
     auth_deps = [Depends(verify_firebase_if_required)]
     admin_deps = [Depends(require_admin_if_required)]
     fastapi_app.include_router(admin_router, dependencies=admin_deps)
@@ -159,8 +244,9 @@ def create_app(
     fastapi_app.include_router(memory_router, dependencies=auth_deps)
     fastapi_app.include_router(models_router, dependencies=auth_deps)
     fastapi_app.include_router(openai_router, dependencies=auth_deps)
-    # WebSocket route performs its own optional Firebase check inside the handler.
+    # WebSocket routes perform their own optional Firebase check inside the handler.
     fastapi_app.include_router(live_router)
+    fastapi_app.include_router(dictation_ws_router)
 
     return fastapi_app
 
