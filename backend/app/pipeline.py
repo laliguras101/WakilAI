@@ -1212,6 +1212,8 @@ class WakilRAGPipeline:
                     language=doc_lang,
                 )
                 state.canvas_documents.append(doc)
+                if user_id and self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+                    self._state_sync.upsert_canvas_doc(user_id, doc)
                 state.add_step(f"Drafted Canvas document: {doc['title'][:48]}")
                 return {
                     "ok": True,

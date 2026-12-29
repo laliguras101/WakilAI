@@ -126,6 +126,26 @@ class CanvasService {
       _keyFor(userId),
       jsonEncode(current.map((d) => d.toJson()).toList()),
     );
+    unawaited(_syncToBackend(userId, doc));
+  }
+
+  Future<void> _syncToBackend(String userId, CanvasDocument doc) async {
+    try {
+      await _postJson('/api/v1/canvas/sync', <String, dynamic>{
+        'doc_id': doc.id,
+        'user_id': userId,
+        'title': doc.title,
+        'doc_type': doc.docType,
+        'language': doc.language,
+        'content_markdown': doc.contentMarkdown,
+        'summary': doc.summary,
+        'citations': doc.citations,
+        'chat_id': doc.chatId,
+        'updated_at': doc.updatedAt.toUtc().toIso8601String(),
+      });
+    } catch (_) {
+      // Best-effort Admin SDK mirror; local save already succeeded.
+    }
   }
 
   Future<CanvasDocument> generateDocument({

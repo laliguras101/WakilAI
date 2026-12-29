@@ -11,7 +11,7 @@ import zipfile
 from typing import Any, Literal, Optional
 from xml.etree import ElementTree as ET
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from app.api.dependencies import get_pipeline, raise_for_llm_error
@@ -37,7 +37,22 @@ class CanvasGenerateRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=8000)
     doc_type: str = Field(default="document", max_length=48)
     language: Literal["auto", "EN", "NP"] = "auto"
+    user_id: Optional[str] = Field(default=None, max_length=128)
+    chat_id: Optional[str] = Field(default=None, max_length=128)
     llm: Optional[LLMOverride] = None
+
+
+class CanvasSyncRequest(BaseModel):
+    doc_id: str = Field(..., min_length=1, max_length=128)
+    title: str = Field(default="Untitled Document", max_length=200)
+    doc_type: str = Field(default="document", max_length=60)
+    language: str = Field(default="EN", max_length=16)
+    content_markdown: str = Field(..., min_length=1, max_length=80000)
+    summary: str = Field(default="", max_length=1000)
+    citations: list[str] = Field(default_factory=list)
+    chat_id: str = Field(default="", max_length=128)
+    updated_at: Optional[str] = None
+    user_id: Optional[str] = Field(default=None, max_length=128)
 
 
 class TemplateUsedMeta(BaseModel):
@@ -170,9 +185,31 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
     return {}
 
 
+def _canvas_uid(request: Request, explicit: Optional[str] = None) -> str:
+    claims = getattr(request.state, "firebase_claims", None)
+    if isinstance(claims, dict) and claims.get("sub"):
+        return str(claims["sub"]).strip()
+    return (explicit or "").strip()
+
+
+@router.post("/canvas/sync")
+async def canvas_sync(
+    body: CanvasSyncRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Mirror a client-saved Canvas document to `/server_state/canvas_docs/{uid}` via Admin SDK."""
+    uid = _canvas_uid(request, body.user_id)
+    state_sync = getattr(request.app.state, "state_sync", None)
+    if not uid or state_sync is None or not state_sync.enabled:
+        return {"synced": False}
+    state_sync.upsert_canvas_doc(uid, body.model_dump())
+    return {"synced": True, "doc_id": body.doc_id}
+
+
 @router.post("/canvas/generate", response_model=CanvasGenerateResponse)
 async def canvas_generate(
     body: CanvasGenerateRequest,
+    request: Request,
     pipeline: WakilRAGPipeline = Depends(get_pipeline),
 ) -> CanvasGenerateResponse:
     """Draft a grounded, standalone Nepalese legal document for the Canvas editor."""
@@ -186,6 +223,13 @@ async def canvas_generate(
             language=body.language,
             llm=body.llm,
         )
+        uid = _canvas_uid(request, body.user_id)
+        state_sync = getattr(request.app.state, "state_sync", None)
+        if uid and state_sync is not None and state_sync.enabled:
+            state_sync.upsert_canvas_doc(
+                uid,
+                {**payload, "chat_id": body.chat_id or ""},
+            )
         return CanvasGenerateResponse.model_validate(payload)
     except (LLMConfigurationError, LLMProviderError) as exc:
         raise_for_llm_error(exc)
