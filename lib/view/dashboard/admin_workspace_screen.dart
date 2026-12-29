@@ -977,7 +977,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       final results = await (widget.serverNodesProber != null
           ? widget.serverNodesProber!()
           : BackendDiscovery.probeAllNodes(
-              timeout: const Duration(seconds: 6),
+              timeout: const Duration(milliseconds: 2500),
             ));
       if (!mounted) return;
       String? switchedTo;

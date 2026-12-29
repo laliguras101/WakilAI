@@ -65,8 +65,8 @@ class PromptBackendService extends ChangeNotifier {
   /// Grounded answers wait on retrieval plus the LLM (often 10–60 s).
   static const Duration defaultRequestTimeout = Duration(seconds: 120);
 
-  /// Default timeout for establishing the connection to the backend.
-  static const Duration defaultConnectTimeout = Duration(seconds: 8);
+  /// Default timeout for establishing the connection to the backend (reject offline servers fast).
+  static const Duration defaultConnectTimeout = Duration(seconds: 3);
 
   final PromptDatabaseService _databaseService;
   final PromptRagTransport? _customTransport;
