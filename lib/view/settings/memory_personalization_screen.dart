@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../constants/app_colors.dart';
+import '../../services/app_update_service.dart';
 import '../../services/user_memory_service.dart';
+import '../widgets/app_update_dialog.dart';
 
 /// Clean, minimal Gemini-style Personalization & Saved Info screen.
 class MemoryPersonalizationScreen extends StatefulWidget {
@@ -23,6 +25,11 @@ class MemoryPersonalizationScreen extends StatefulWidget {
 
 class _MemoryPersonalizationScreenState
     extends State<MemoryPersonalizationScreen> {
+  final AppUpdateService _updateService = AppUpdateService();
+  AppVersionInfo _installedVersion = AppUpdateService.fallbackVersion;
+  bool _checkingUpdates = false;
+  String? _updateStatusMessage;
+
   String _tr(String en, String np) => widget.isNepali ? np : en;
 
   @override
@@ -32,6 +39,45 @@ class _MemoryPersonalizationScreenState
     unawaited(
       widget.memoryService.refreshMemory(),
     );
+    unawaited(_loadAppVersion());
+  }
+
+  Future<void> _loadAppVersion() async {
+    final ver = await _updateService.getInstalledVersion();
+    if (!mounted) return;
+    setState(() => _installedVersion = ver);
+  }
+
+  Future<void> _checkUpdates() async {
+    if (_checkingUpdates) return;
+    setState(() {
+      _checkingUpdates = true;
+      _updateStatusMessage = null;
+    });
+    try {
+      final info = await _updateService.checkForUpdate();
+      if (!mounted) return;
+      if (info == null) {
+        setState(() {
+          _updateStatusMessage = _tr(
+            'You are on the latest version.',
+            'तपाईं नवीनतम संस्करणमा हुनुहुन्छ।',
+          );
+        });
+      } else {
+        await showAppUpdateDialog(context, info, service: _updateService);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _updateStatusMessage = _tr(
+          'Could not check for updates right now.',
+          'अहिले अपडेट जाँच्न सकिएन।',
+        );
+      });
+    } finally {
+      if (mounted) setState(() => _checkingUpdates = false);
+    }
   }
 
   @override
@@ -307,6 +353,82 @@ class _MemoryPersonalizationScreenState
             ),
           ],
           const SizedBox(height: 24),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceLow,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.system_update_rounded,
+                      size: 18,
+                      color: AppColors.textPrimary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _tr('App updates', 'एप अपडेट'),
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            _installedVersion.displayLabel,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      key: const Key('settings_check_updates_button'),
+                      onPressed: _checkingUpdates
+                          ? null
+                          : () => unawaited(_checkUpdates()),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.primaryBlack,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      child: _checkingUpdates
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppColors.primaryBlack,
+                              ),
+                            )
+                          : Text(_tr('Check', 'जाँच्नुहोस्')),
+                    ),
+                  ],
+                ),
+                if (_updateStatusMessage != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    _updateStatusMessage!,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
           const Text(
             'Made by theWrongBrothers',
             textAlign: TextAlign.center,

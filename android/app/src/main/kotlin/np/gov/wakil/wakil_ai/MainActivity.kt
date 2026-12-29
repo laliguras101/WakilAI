@@ -37,6 +37,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -52,11 +53,18 @@ import android.view.Surface
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -68,6 +76,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val SPEECH_CHANNEL = "np.gov.wakil.wakil_ai/speech"
         private const val LIVE_AUDIO_CHANNEL = "np.gov.wakil.wakil_ai/live_audio"
+        private const val APP_UPDATE_CHANNEL = "np.gov.wakil.wakil_ai/app_update"
         private const val RECORD_AUDIO_REQUEST_CODE = 4102
         private const val CAMERA_REQUEST_CODE = 4103
         private const val PICK_FILE_REQUEST_CODE = 4104
@@ -87,6 +96,9 @@ class MainActivity : FlutterActivity() {
     private var pendingFilePickResult: MethodChannel.Result? = null
 
     private var liveAudioChannel: MethodChannel? = null
+    private var appUpdateChannel: MethodChannel? = null
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+    private val updateDownloading = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val liveCaptureThreadLock = Any()
     @Volatile private var liveCapturing = false
@@ -174,6 +186,355 @@ class MainActivity : FlutterActivity() {
         }
 
         configureLiveAudioChannel(flutterEngine)
+        configureAppUpdateChannel(flutterEngine)
+    }
+
+    private fun configureAppUpdateChannel(flutterEngine: FlutterEngine) {
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_UPDATE_CHANNEL)
+        appUpdateChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppVersion" -> {
+                    try {
+                        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            packageManager.getPackageInfo(
+                                packageName,
+                                PackageManager.PackageInfoFlags.of(0)
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(packageName, 0)
+                        }
+                        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            pkgInfo.longVersionCode
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pkgInfo.versionCode.toLong()
+                        }
+                        result.success(
+                            mapOf(
+                                "versionName" to (pkgInfo.versionName ?: "0.0.0"),
+                                "versionCode" to versionCode
+                            )
+                        )
+                    } catch (e: Exception) {
+                        result.error("version_failed", e.message, null)
+                    }
+                }
+
+                "canInstallPackages" -> {
+                    val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        packageManager.canRequestPackageInstalls()
+                    } else {
+                        true
+                    }
+                    result.success(allowed)
+                }
+
+                "openInstallPermissionSettings" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("settings_failed", e.message, null)
+                    }
+                }
+
+                "downloadAndInstallApk" -> {
+                    val url = call.argument<String>("url")?.trim().orEmpty()
+                    val fileName = sanitizeUpdateFileName(
+                        call.argument<String>("fileName") ?: "Wakil-update.apk"
+                    )
+                    val expectedSha = call.argument<String>("sha256")?.trim()?.lowercase().orEmpty()
+                    val autoInstall = call.argument<Boolean>("autoInstall") ?: true
+                    if (!url.startsWith("https://") && !url.startsWith("http://")) {
+                        result.error("invalid_url", "Update URL must use http:// or https://.", null)
+                        return@setMethodCallHandler
+                    }
+                    if (!updateDownloading.compareAndSet(false, true)) {
+                        result.error("busy", "An update download is already in progress.", null)
+                        return@setMethodCallHandler
+                    }
+                    updateExecutor.execute {
+                        try {
+                            val res = downloadVerifyAndMaybeInstallApk(
+                                initialUrl = url,
+                                fileName = fileName,
+                                expectedSha = expectedSha,
+                                autoInstall = autoInstall
+                            )
+                            mainHandler.post { result.success(res) }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("update_failed", e.message ?: "Update failed.", null)
+                            }
+                        } finally {
+                            updateDownloading.set(false)
+                        }
+                    }
+                }
+
+                "installCachedApk" -> {
+                    val fileName = sanitizeUpdateFileName(
+                        call.argument<String>("fileName") ?: "Wakil-update.apk"
+                    )
+                    val expectedSha = call.argument<String>("sha256")?.trim()?.lowercase().orEmpty()
+                    updateExecutor.execute {
+                        try {
+                            val dir = File(cacheDir, "updates")
+                            val apkFile = File(dir, fileName)
+                            if (!apkFile.exists() || apkFile.length() == 0L) {
+                                mainHandler.post {
+                                    result.error("missing_apk", "Downloaded APK not found.", null)
+                                }
+                                return@execute
+                            }
+                            if (expectedSha.isNotEmpty()) {
+                                val actualSha = computeFileSha256(apkFile)
+                                if (actualSha != expectedSha) {
+                                    apkFile.delete()
+                                    mainHandler.post {
+                                        result.error(
+                                            "sha256_mismatch",
+                                            "Downloaded APK failed integrity check.",
+                                            null
+                                        )
+                                    }
+                                    return@execute
+                                }
+                            }
+                            verifyApkPackageMatchesSelf(apkFile)
+                            if (!canRequestInstalls()) {
+                                mainHandler.post {
+                                    result.success(
+                                        mapOf(
+                                            "status" to "permission_required",
+                                            "fileName" to fileName
+                                        )
+                                    )
+                                }
+                                return@execute
+                            }
+                            mainHandler.post {
+                                try {
+                                    launchApkInstaller(apkFile)
+                                    result.success(
+                                        mapOf(
+                                            "status" to "installing",
+                                            "fileName" to fileName
+                                        )
+                                    )
+                                } catch (e: Exception) {
+                                    result.error("install_failed", e.message, null)
+                                }
+                            }
+                        } catch (e: Exception) {
+                            mainHandler.post {
+                                result.error("install_failed", e.message, null)
+                            }
+                        }
+                    }
+                }
+
+                "clearCachedUpdates" -> {
+                    val dir = File(cacheDir, "updates")
+                    if (dir.exists()) {
+                        dir.listFiles()?.forEach { it.delete() }
+                    }
+                    result.success(true)
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun sanitizeUpdateFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("""[^A-Za-z0-9._-]+"""), "-")
+            .trim('.', '-')
+        val withExt = if (base.lowercase().endsWith(".apk")) base else "${base.ifEmpty { "Wakil-update" }}.apk"
+        return withExt.take(124)
+    }
+
+    private fun canRequestInstalls(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        packageManager.canRequestPackageInstalls()
+    } else {
+        true
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun verifyApkPackageMatchesSelf(apkFile: File) {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(0)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+        } ?: throw IllegalStateException("Downloaded file is not a valid Android APK.")
+        if (info.packageName != packageName) {
+            apkFile.delete()
+            throw IllegalStateException("APK package mismatch (${info.packageName}). Update aborted.")
+        }
+    }
+
+    private fun downloadVerifyAndMaybeInstallApk(
+        initialUrl: String,
+        fileName: String,
+        expectedSha: String,
+        autoInstall: Boolean
+    ): Map<String, Any> {
+        val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+        // Clear old cached APKs to keep storage lean.
+        updatesDir.listFiles()?.forEach { old ->
+            if (old.name != "$fileName.part") {
+                old.delete()
+            }
+        }
+        val partFile = File(updatesDir, "$fileName.part")
+        val targetFile = File(updatesDir, fileName)
+        if (partFile.exists()) partFile.delete()
+
+        var currentUrl = initialUrl
+        var connection: HttpURLConnection? = null
+        var redirects = 0
+        try {
+            while (true) {
+                if (!currentUrl.startsWith("https://") && !currentUrl.startsWith("http://")) {
+                    throw IllegalStateException("Blocked redirect to unsupported scheme.")
+                }
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/vnd.android.package-archive, */*")
+                }
+                val code = conn.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = conn.getHeaderField("Location").orEmpty().trim()
+                    conn.disconnect()
+                    if (loc.isEmpty() || ++redirects > 6) {
+                        throw IllegalStateException("Too many redirects while downloading update.")
+                    }
+                    currentUrl = URL(URL(currentUrl), loc).toString()
+                    continue
+                }
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    throw IllegalStateException("Download failed with HTTP $code.")
+                }
+                connection = conn
+                break
+            }
+
+            val totalBytes = connection!!.contentLengthLong
+            val digest = MessageDigest.getInstance("SHA-256")
+            var received = 0L
+            var checkedMagic = false
+            var lastEmitMs = 0L
+            val buf = ByteArray(64 * 1024)
+            connection.inputStream.use { input ->
+                FileOutputStream(partFile).use { output ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        if (!checkedMagic && read >= 2) {
+                            checkedMagic = true
+                            if (buf[0] != 'P'.code.toByte() || buf[1] != 'K'.code.toByte()) {
+                                throw IllegalStateException("Server did not return a valid APK archive.")
+                            }
+                        }
+                        output.write(buf, 0, read)
+                        digest.update(buf, 0, read)
+                        received += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmitMs >= 120L || (totalBytes > 0 && received >= totalBytes)) {
+                            lastEmitMs = now
+                            val snapReceived = received
+                            val snapTotal = totalBytes
+                            mainHandler.post {
+                                appUpdateChannel?.invokeMethod(
+                                    "onDownloadProgress",
+                                    mapOf("received" to snapReceived, "total" to snapTotal)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (received == 0L) {
+                throw IllegalStateException("Downloaded APK is empty.")
+            }
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (expectedSha.isNotEmpty() && actualSha != expectedSha) {
+                partFile.delete()
+                throw IllegalStateException("APK integrity verification failed (SHA-256 mismatch).")
+            }
+            if (targetFile.exists()) targetFile.delete()
+            if (!partFile.renameTo(targetFile)) {
+                partFile.copyTo(targetFile, overwrite = true)
+                partFile.delete()
+            }
+            verifyApkPackageMatchesSelf(targetFile)
+
+            if (autoInstall && canRequestInstalls()) {
+                mainHandler.post { launchApkInstaller(targetFile) }
+                return mapOf(
+                    "status" to "installing",
+                    "fileName" to fileName,
+                    "sha256" to actualSha,
+                    "bytes" to received
+                )
+            }
+            return mapOf(
+                "status" to if (autoInstall) "permission_required" else "downloaded",
+                "fileName" to fileName,
+                "sha256" to actualSha,
+                "bytes" to received
+            )
+        } catch (e: Exception) {
+            partFile.delete()
+            throw e
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        val uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            apkFile
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
     }
 
     private fun configureLiveAudioChannel(flutterEngine: FlutterEngine) {
@@ -1268,6 +1629,8 @@ class MainActivity : FlutterActivity() {
         restoreVoiceAudioMode()
         setKeepScreenOn(false)
         fileExecutor.shutdownNow()
+        updateExecutor.shutdownNow()
+        appUpdateChannel = null
         liveAudioChannel = null
         speechRecognizer?.destroy()
         speechRecognizer = null
