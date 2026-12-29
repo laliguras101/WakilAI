@@ -61,14 +61,19 @@ def _nepal_date_key(dt: Optional[datetime] = None) -> str:
 class AdminTelemetryStore:
     """Thread-safe SQLite store backing `/api/v1/admin/*` endpoints."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, state_sync: Any = None) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._started_at = time.monotonic()
+        self._state_sync = state_sync
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+
+    def attach_state_sync(self, state_sync: Any) -> None:
+        """Attach an optional FirebaseStateSync mirror for cluster-wide operational state."""
+        self._state_sync = state_sync
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -291,6 +296,14 @@ class AdminTelemetryStore:
                 )
                 suspended = bool(row["suspended"])
             self._conn.commit()
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            self._state_sync.record_user_seen(
+                uid=uid,
+                email=clean_email,
+                display_name=clean_name,
+                email_verified=email_verified,
+                is_chat=is_chat,
+            )
         return suspended
 
     def is_user_suspended(self, uid: str) -> bool:
@@ -318,6 +331,7 @@ class AdminTelemetryStore:
             ).fetchall()
 
         results: list[dict[str, Any]] = []
+        by_uid: dict[str, dict[str, Any]] = {}
         seen_emails: set[str] = set()
         for row in rows:
             email = (row["email"] or "").strip().lower()
@@ -334,30 +348,103 @@ class AdminTelemetryStore:
             haystack = f"{row['uid']} {email} {row['display_name']} {row['note']}".lower()
             if clean_q and clean_q not in haystack:
                 continue
-            results.append(
-                {
-                    "uid": row["uid"],
-                    "email": email,
-                    "display_name": row["display_name"] or email or row["uid"],
-                    "email_verified": bool(row["email_verified"]),
-                    "account_status": role_status,
-                    "is_admin": is_admin,
-                    "suspended": suspended,
-                    "request_count": int(row["request_count"] or 0),
-                    "chat_count": int(row["chat_count"] or 0),
-                    "total_tokens": int(row["total_tokens"] or 0),
-                    "est_cost_usd": round(float(row["est_cost_usd"] or 0.0), 6),
-                    "last_platform": str(row["last_platform"] or ""),
-                    "last_app_version": str(row["last_app_version"] or ""),
-                    "last_language": str(row["last_language"] or ""),
-                    "feedback_up": int(row["feedback_up"] or 0),
-                    "feedback_down": int(row["feedback_down"] or 0),
-                    "feedback_flags": int(row["feedback_flags"] or 0),
-                    "note": row["note"] or "",
-                    "first_seen_at": row["first_seen_at"],
-                    "last_seen_at": row["last_seen_at"],
-                }
-            )
+            entry = {
+                "uid": row["uid"],
+                "email": email,
+                "display_name": row["display_name"] or email or row["uid"],
+                "email_verified": bool(row["email_verified"]),
+                "account_status": role_status,
+                "is_admin": is_admin,
+                "suspended": suspended,
+                "request_count": int(row["request_count"] or 0),
+                "chat_count": int(row["chat_count"] or 0),
+                "total_tokens": int(row["total_tokens"] or 0),
+                "est_cost_usd": round(float(row["est_cost_usd"] or 0.0), 6),
+                "last_platform": str(row["last_platform"] or ""),
+                "last_app_version": str(row["last_app_version"] or ""),
+                "last_language": str(row["last_language"] or ""),
+                "feedback_up": int(row["feedback_up"] or 0),
+                "feedback_down": int(row["feedback_down"] or 0),
+                "feedback_flags": int(row["feedback_flags"] or 0),
+                "note": row["note"] or "",
+                "first_seen_at": row["first_seen_at"],
+                "last_seen_at": row["last_seen_at"],
+            }
+            results.append(entry)
+            by_uid[str(row["uid"])] = entry
+
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            remote_users = self._state_sync.list_users(limit=500) or []
+            for ru in remote_users:
+                r_uid = str(ru.get("uid") or "").strip()
+                if not r_uid:
+                    continue
+                r_email = str(ru.get("email") or "").strip().lower()
+                is_admin = r_email in admin_emails
+                if r_uid in by_uid:
+                    cur = by_uid[r_uid]
+                    cur["request_count"] = max(cur["request_count"], int(ru.get("request_count") or 0))
+                    cur["chat_count"] = max(cur["chat_count"], int(ru.get("chat_count") or 0))
+                    cur["total_tokens"] = max(cur["total_tokens"], int(ru.get("total_tokens") or 0))
+                    cur["est_cost_usd"] = round(
+                        max(cur["est_cost_usd"], float(ru.get("est_cost_usd") or 0.0)), 6
+                    )
+                    cur["feedback_up"] = max(cur["feedback_up"], int(ru.get("feedback_up") or 0))
+                    cur["feedback_down"] = max(cur["feedback_down"], int(ru.get("feedback_down") or 0))
+                    cur["feedback_flags"] = max(cur["feedback_flags"], int(ru.get("feedback_flags") or 0))
+                    if ru.get("suspended") is True and not is_admin:
+                        cur["suspended"] = True
+                        cur["account_status"] = "SUSPENDED"
+                    if not cur.get("note") and ru.get("note"):
+                        cur["note"] = str(ru["note"])
+                    if str(ru.get("last_seen_at") or "") > str(cur.get("last_seen_at") or ""):
+                        cur["last_seen_at"] = str(ru.get("last_seen_at") or "")
+                        for fld in ("last_platform", "last_app_version", "last_language"):
+                            if ru.get(fld):
+                                cur[fld] = str(ru[fld])
+                    if ru.get("last_node_id"):
+                        cur["last_node_id"] = str(ru["last_node_id"])
+                else:
+                    r_suspended = bool(ru.get("suspended")) and not is_admin
+                    role_status = "ADMIN" if is_admin else ("SUSPENDED" if r_suspended else "ACTIVE")
+                    if clean_status == "admin" and role_status != "ADMIN":
+                        continue
+                    if clean_status == "suspended" and role_status != "SUSPENDED":
+                        continue
+                    if clean_status == "active" and role_status != "ACTIVE":
+                        continue
+                    r_name = str(ru.get("display_name") or r_email or r_uid)
+                    r_note = str(ru.get("note") or "")
+                    haystack = f"{r_uid} {r_email} {r_name} {r_note}".lower()
+                    if clean_q and clean_q not in haystack:
+                        continue
+                    if r_email:
+                        seen_emails.add(r_email)
+                    entry = {
+                        "uid": r_uid,
+                        "email": r_email,
+                        "display_name": r_name,
+                        "email_verified": bool(ru.get("email_verified")),
+                        "account_status": role_status,
+                        "is_admin": is_admin,
+                        "suspended": r_suspended,
+                        "request_count": int(ru.get("request_count") or 0),
+                        "chat_count": int(ru.get("chat_count") or 0),
+                        "total_tokens": int(ru.get("total_tokens") or 0),
+                        "est_cost_usd": round(float(ru.get("est_cost_usd") or 0.0), 6),
+                        "last_platform": str(ru.get("last_platform") or ""),
+                        "last_app_version": str(ru.get("last_app_version") or ""),
+                        "last_language": str(ru.get("last_language") or ""),
+                        "feedback_up": int(ru.get("feedback_up") or 0),
+                        "feedback_down": int(ru.get("feedback_down") or 0),
+                        "feedback_flags": int(ru.get("feedback_flags") or 0),
+                        "last_node_id": str(ru.get("last_node_id") or ""),
+                        "note": r_note,
+                        "first_seen_at": str(ru.get("first_seen_at") or ""),
+                        "last_seen_at": str(ru.get("last_seen_at") or ""),
+                    }
+                    results.append(entry)
+                    by_uid[r_uid] = entry
 
         # Surface configured allowlisted admins even before they hit their first API call.
         for admin_email in sorted(admin_emails):
@@ -411,6 +498,12 @@ class AdminTelemetryStore:
                 (new_suspended, new_note, uid),
             )
             self._conn.commit()
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            self._state_sync.push_user_moderation(
+                uid=uid,
+                suspended=suspended,
+                note=note,
+            )
         action = (
             f"Suspended {email or uid}"
             if suspended is True
@@ -529,6 +622,26 @@ class AdminTelemetryStore:
                     ),
                 )
             self._conn.commit()
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            self._state_sync.record_api_event(
+                date_key=_nepal_date_key(now),
+                is_chat=bool(is_chat),
+                is_error=bool(is_error),
+                latency_ms=max(0, int(latency_ms)),
+                user_uid=clean_uid,
+                app_version=clean_ver,
+                platform=clean_plat,
+                language=clean_lang,
+                model_used=(model_used or "").strip()[:80],
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                total_tokens=t_tok,
+                est_cost_usd=cost,
+                used_rag=bool(used_rag),
+                used_nkp=bool(used_nkp),
+                used_web=bool(used_web),
+                error_code=err_cls,
+            )
         if status_code >= 500:
             self.record_audit_event(
                 code="ERR",
@@ -569,6 +682,12 @@ class AdminTelemetryStore:
                 ),
             )
             self._conn.commit()
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            self._state_sync.record_stt_event(
+                date_key=_nepal_date_key(now),
+                used_fallback=bool(used_fallback),
+                ok=bool(ok),
+            )
 
     def record_feedback(
         self,
@@ -631,6 +750,24 @@ class AdminTelemetryStore:
                     (clean_uid,),
                 )
             self._conn.commit()
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            self._state_sync.record_feedback(
+                {
+                    "id": fid,
+                    "ts_iso": now,
+                    "user_uid": clean_uid,
+                    "user_email": (user_email or "").strip().lower(),
+                    "chat_id": (chat_id or "").strip()[:128],
+                    "message_id": (message_id or "").strip()[:128],
+                    "rating": clean_rating,
+                    "reason": (reason or "").strip()[:400],
+                    "model_used": (model_used or "").strip()[:80],
+                    "query_excerpt": q_ex,
+                    "response_excerpt": r_ex,
+                    "citations": list(citations or [])[:10] if keep_excerpt else [],
+                    "resolved": clean_rating == "up",
+                }
+            )
         if clean_rating == "flag":
             self.record_audit_event(
                 code="FLAG",
@@ -706,6 +843,8 @@ class AdminTelemetryStore:
         )
         for item in self.list_feedback(only_open=False, limit=200):
             if item["id"] == int(feedback_id):
+                if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+                    self._state_sync.record_feedback(item)
                 return item
         return None
 
@@ -726,6 +865,13 @@ class AdminTelemetryStore:
                 (_utc_now_iso(), code.upper()[:16], title[:300], actor_email[:200], 1 if is_alert else 0),
             )
             self._conn.commit()
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            self._state_sync.record_audit_event(
+                code=code,
+                title=title,
+                actor_email=actor_email,
+                is_alert=is_alert,
+            )
 
     def list_audit_events(self, limit: int = 50) -> list[dict[str, Any]]:
         safe_limit = max(1, min(200, int(limit)))
@@ -787,6 +933,12 @@ class AdminTelemetryStore:
                 cfg[row["key"]] = json.loads(row["value_json"])
             except Exception:
                 continue
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            remote_cfg = self._state_sync.get_config()
+            if isinstance(remote_cfg, dict):
+                for key in DEFAULT_RUNTIME_CONFIG:
+                    if key in remote_cfg and remote_cfg[key] is not None:
+                        cfg[key] = remote_cfg[key]
         return cfg
 
     def update_config(self, patch: dict[str, Any], actor_email: str = "") -> dict[str, Any]:
@@ -833,7 +985,20 @@ class AdminTelemetryStore:
                 actor_email=actor_email,
                 is_alert=("maintenance_mode=True" in changes),
             )
-        return self.get_config()
+        updated = self.get_config()
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            # Re-read local values only so newly saved patch isn't masked by stale cache.
+            with self._lock:
+                local_rows = self._conn.execute("SELECT key, value_json FROM runtime_config;").fetchall()
+            local_cfg = dict(DEFAULT_RUNTIME_CONFIG)
+            for row in local_rows:
+                try:
+                    local_cfg[row["key"]] = json.loads(row["value_json"])
+                except Exception:
+                    continue
+            self._state_sync.push_config(local_cfg, actor_email=actor_email)
+            return local_cfg
+        return updated
 
     # ------------------------------------------------------------------
     # Real Aggregated Metrics
@@ -950,6 +1115,51 @@ class AdminTelemetryStore:
         )
 
         counts_by_date = {r["date_key"]: int(r["cnt"]) for r in day_counts_rows}
+        cluster_synced = bool(self._state_sync is not None and getattr(self._state_sync, "enabled", False))
+        node_breakdown: dict[str, int] = {}
+        remote_total_req = 0
+        remote_total_chats = 0
+        remote_total_err = 0
+        remote_daily_req = 0
+        remote_daily_chats = 0
+        remote_daily_err = 0
+        remote_daily_tokens = 0
+        remote_daily_cost = 0.0
+        remote_total_tokens = 0
+        remote_total_cost = 0.0
+        remote_stt_total = 0
+        remote_stt_gemini = 0
+        remote_stt_fallback = 0
+        if cluster_synced:
+            remote_days = self._state_sync.get_daily_metrics(week_keys) or []
+            for rd in remote_days:
+                dk = str(rd.get("date_key") or "")
+                r_req = int(rd.get("total_requests") or 0)
+                r_chat = int(rd.get("total_chats") or 0)
+                r_err = int(rd.get("total_errors") or 0)
+                r_tok = int(rd.get("total_tokens") or 0)
+                r_cost = float(rd.get("est_cost_usd") or 0.0)
+                if dk:
+                    counts_by_date[dk] = max(counts_by_date.get(dk, 0), r_req)
+                remote_total_req += r_req
+                remote_total_chats += r_chat
+                remote_total_err += r_err
+                remote_total_tokens += r_tok
+                remote_total_cost += r_cost
+                remote_stt_total += int(rd.get("stt_total") or 0)
+                remote_stt_gemini += int(rd.get("stt_gemini_hits") or 0)
+                remote_stt_fallback += int(rd.get("stt_fallback_hits") or 0)
+                if dk == today_key:
+                    remote_daily_req = r_req
+                    remote_daily_chats = r_chat
+                    remote_daily_err = r_err
+                    remote_daily_tokens = r_tok
+                    remote_daily_cost = r_cost
+                nodes_map = rd.get("nodes")
+                if isinstance(nodes_map, dict):
+                    for n_key, n_val in nodes_map.items():
+                        node_breakdown[str(n_key)] = node_breakdown.get(str(n_key), 0) + int(n_val or 0)
+
         max_cnt = max((counts_by_date.get(k, 0) for k in week_keys), default=0)
         weekly_volume = []
         total_week = 0
@@ -972,9 +1182,9 @@ class AdminTelemetryStore:
             )
 
         observed_count = int(user_totals["total_users"] or 0)
-        total_req = int(req_totals["total_requests"] or 0)
-        total_err = int(req_totals["total_errors"] or 0)
-        total_chats = int(req_totals["total_chats"] or 0)
+        total_req = max(int(req_totals["total_requests"] or 0), remote_total_req)
+        total_err = max(int(req_totals["total_errors"] or 0), remote_total_err)
+        total_chats = max(int(req_totals["total_chats"] or 0), remote_total_chats)
         chat_denom = total_chats if total_chats > 0 else 1
 
         return {
@@ -984,22 +1194,22 @@ class AdminTelemetryStore:
             "suspended_users": int(user_totals["suspended_users"] or 0),
             "total_requests": total_req,
             "total_chats": total_chats,
-            "daily_requests": int(req_totals["daily_requests"] or 0),
-            "daily_chats": int(req_totals["daily_chats"] or 0),
+            "daily_requests": max(int(req_totals["daily_requests"] or 0), remote_daily_req),
+            "daily_chats": max(int(req_totals["daily_chats"] or 0), remote_daily_chats),
             "weekly_requests": total_week,
             "avg_latency_ms": avg_lat,
             "p50_latency_ms": p50_lat,
             "p95_latency_ms": p95_lat,
             "p99_latency_ms": p99_lat,
             "error_count": total_err,
-            "daily_error_count": int(req_totals["daily_errors"] or 0),
+            "daily_error_count": max(int(req_totals["daily_errors"] or 0), remote_daily_err),
             "error_rate_pct": round((total_err / total_req) * 100.0, 2) if total_req > 0 else 0.0,
             "prompt_tokens": int(req_totals["prompt_tokens"] or 0),
             "completion_tokens": int(req_totals["completion_tokens"] or 0),
-            "total_tokens": int(req_totals["total_tokens"] or 0),
-            "daily_tokens": int(req_totals["daily_tokens"] or 0),
-            "total_est_cost_usd": round(float(req_totals["total_est_cost_usd"] or 0.0), 6),
-            "daily_est_cost_usd": round(float(req_totals["daily_est_cost_usd"] or 0.0), 6),
+            "total_tokens": max(int(req_totals["total_tokens"] or 0), remote_total_tokens),
+            "daily_tokens": max(int(req_totals["daily_tokens"] or 0), remote_daily_tokens),
+            "total_est_cost_usd": round(max(float(req_totals["total_est_cost_usd"] or 0.0), remote_total_cost), 6),
+            "daily_est_cost_usd": round(max(float(req_totals["daily_est_cost_usd"] or 0.0), remote_daily_cost), 6),
             "tool_hit_rates": {
                 "rag_pct": round((int(req_totals["rag_chats"] or 0) / chat_denom) * 100.0, 1) if total_chats else 0.0,
                 "nkp_pct": round((int(req_totals["nkp_chats"] or 0) / chat_denom) * 100.0, 1) if total_chats else 0.0,
@@ -1010,6 +1220,8 @@ class AdminTelemetryStore:
             "platform_breakdown": {str(r["k"]): int(r["c"]) for r in plat_rows},
             "app_version_breakdown": {str(r["k"]): int(r["c"]) for r in ver_rows},
             "error_code_breakdown": {str(r["k"]): int(r["c"]) for r in err_rows},
+            "node_breakdown": node_breakdown,
+            "cluster_synced": cluster_synced,
             "feedback_totals": {
                 "up": int(fb_totals["up_cnt"] or 0),
                 "down": int(fb_totals["down_cnt"] or 0),
@@ -1017,9 +1229,9 @@ class AdminTelemetryStore:
                 "open_review": int(fb_totals["open_cnt"] or 0),
             },
             "stt_usage": {
-                "total": int(stt_totals["total_cnt"] or 0),
-                "gemini_hits": int(stt_totals["gemini_ok"] or 0),
-                "fallback_hits": int(stt_totals["fallback_cnt"] or 0),
+                "total": max(int(stt_totals["total_cnt"] or 0), remote_stt_total),
+                "gemini_hits": max(int(stt_totals["gemini_ok"] or 0), remote_stt_gemini),
+                "fallback_hits": max(int(stt_totals["fallback_cnt"] or 0), remote_stt_fallback),
             },
             "peak_day": peak_day or "No traffic yet",
             "uptime_seconds": self.uptime_seconds,

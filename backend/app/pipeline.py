@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import re
+import socket
 import time
 import uuid
 from dataclasses import dataclass
@@ -229,6 +231,76 @@ class WakilRAGPipeline:
         self.case_store = case_store or CaseTrackerStore(
             db_path=self.settings.data_dir / "user_cases.db"
         )
+        self._state_sync: Any = None
+        self._node_id: str = self._resolve_node_id(self.settings.node_id)
+        self._corpus_version_cache: Optional[tuple[tuple[int, int, str, int, int, int], str]] = None
+
+    @staticmethod
+    def _resolve_node_id(configured: Optional[str]) -> str:
+        raw = (configured or "").strip() or socket.gethostname() or "wakil-node"
+        return re.sub(r"[^a-zA-Z0-9_\-:.]", "-", raw).strip("-")[:48] or "wakil-node"
+
+    def attach_state_sync(self, state_sync: Any) -> None:
+        """Attach an optional FirebaseStateSync mirror to the pipeline and case store."""
+        self._state_sync = state_sync
+        if state_sync is not None and getattr(state_sync, "node_id", None):
+            self._node_id = str(state_sync.node_id)
+        if hasattr(self.case_store, "attach_state_sync"):
+            self.case_store.attach_state_sync(state_sync)
+
+    def _invalidate_corpus_state(self) -> None:
+        self._corpus_version_cache = None
+        cache_manager.invalidate_corpus()
+
+    def compute_corpus_version(
+        self,
+        *,
+        qdrant_points: int = 0,
+        bm25_docs: int = 0,
+        embedding_model: str = "",
+        embedding_dim: int = 0,
+    ) -> str:
+        """Return a deterministic 12-char SHA-256 fingerprint for multi-server corpus parity."""
+        manifest_path = Path(self.settings.manifest_path)
+        m_sig = (0, 0)
+        if manifest_path.is_file():
+            try:
+                st = manifest_path.stat()
+                m_sig = (int(st.st_mtime_ns), int(st.st_size))
+            except OSError:
+                m_sig = (0, 0)
+        emb_m = embedding_model or self.settings.embedding_model
+        emb_d = int(embedding_dim or self.settings.embedding_dim)
+        cache_key = (m_sig[0], m_sig[1], emb_m, emb_d, int(qdrant_points), int(bm25_docs))
+        cached = self._corpus_version_cache
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+        h = hashlib.sha256()
+        h.update(f"q={int(qdrant_points)}|b={int(bm25_docs)}|em={emb_m}|ed={emb_d}\n".encode("utf-8"))
+        if manifest_path.is_file():
+            try:
+                raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+                docs_map = raw.get("documents", raw) if isinstance(raw, dict) else raw
+                entries: list[str] = []
+                if isinstance(docs_map, dict):
+                    for k, v in docs_map.items():
+                        if isinstance(v, Mapping):
+                            entries.append(
+                                f"{v.get('doc_id', k)}|{v.get('sha256', '')}|{v.get('chunks_count', 0)}"
+                            )
+                elif isinstance(docs_map, list):
+                    for v in docs_map:
+                        if isinstance(v, Mapping):
+                            entries.append(
+                                f"{v.get('doc_id', '')}|{v.get('sha256', '')}|{v.get('chunks_count', 0)}"
+                            )
+                for line in sorted(entries):
+                    h.update((line + "\n").encode("utf-8"))
+            except Exception:
+                pass
+        digest = h.hexdigest()[:12]
+        self._corpus_version_cache = (cache_key, digest)
+        return digest
 
     async def startup(self) -> None:
         """Initialize data dirs and warm up GPU embedding + BM25 so query #1 has no cold start."""
@@ -290,6 +362,16 @@ class WakilRAGPipeline:
             llm_model = self.settings.default_kilo_model
 
         qdrant_connected = bool(stats.get("qdrant_connected", False))
+        q_pts = int(stats.get("qdrant_points", 0) or 0)
+        b_docs = int(stats.get("bm25_docs", 0) or 0)
+        emb_model = str(stats.get("embedding_model") or self.settings.embedding_model)
+        emb_dim = int(stats.get("embedding_dim") or self.settings.embedding_dim)
+        corpus_version = self.compute_corpus_version(
+            qdrant_points=q_pts,
+            bm25_docs=b_docs,
+            embedding_model=emb_model,
+            embedding_dim=emb_dim,
+        )
         return HealthResponse(
             status="ok" if qdrant_connected else "degraded",
             app_name=self.settings.app_name,
@@ -297,12 +379,14 @@ class WakilRAGPipeline:
             qdrant_connected=qdrant_connected,
             qdrant_mode=str(stats.get("qdrant_mode") or ("remote" if self.settings.qdrant_url else "embedded")),
             qdrant_collection=str(stats.get("qdrant_collection") or ""),
-            qdrant_points=int(stats.get("qdrant_points", 0) or 0),
-            bm25_docs=int(stats.get("bm25_docs", 0) or 0),
+            qdrant_points=q_pts,
+            bm25_docs=b_docs,
             corpus_documents=corpus_count,
+            node_id=self._node_id,
+            corpus_version=corpus_version,
             embedding_provider=str(stats.get("embedding_provider") or self.settings.embedding_provider),
-            embedding_model=str(stats.get("embedding_model") or self.settings.embedding_model),
-            embedding_dim=int(stats.get("embedding_dim") or self.settings.embedding_dim),
+            embedding_model=emb_model,
+            embedding_dim=emb_dim,
             llm_default_provider=llm_provider,
             llm_default_model=llm_model,
             tavily_configured=bool(self.settings.tavily_api_key),
@@ -329,6 +413,7 @@ class WakilRAGPipeline:
             deleted = outcome.status not in {"not_found", "error"}
             if deleted:
                 cache_manager.invalidate_corpus()
+                self._corpus_version_cache = None
             return {
                 "deleted": deleted,
                 "doc_id": doc_id,
@@ -339,6 +424,7 @@ class WakilRAGPipeline:
             deleted = bool(outcome.get("deleted", outcome.get("status") not in {"not_found", "error"}))
             if deleted:
                 cache_manager.invalidate_corpus()
+                self._corpus_version_cache = None
             return {
                 "deleted": deleted,
                 "doc_id": doc_id,
@@ -348,6 +434,7 @@ class WakilRAGPipeline:
         deleted = bool(outcome)
         if deleted:
             cache_manager.invalidate_corpus()
+            self._corpus_version_cache = None
         return {
             "deleted": deleted,
             "doc_id": doc_id,
@@ -386,6 +473,7 @@ class WakilRAGPipeline:
         parsed = res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
         if parsed.chunks_indexed > 0:
             cache_manager.invalidate_corpus()
+            self._corpus_version_cache = None
         return parsed
 
     async def ingest_path(self, req: IngestPathRequest) -> IngestResponse:
@@ -421,6 +509,7 @@ class WakilRAGPipeline:
         parsed = res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
         if parsed.chunks_indexed > 0:
             cache_manager.invalidate_corpus()
+            self._corpus_version_cache = None
         return parsed
 
     async def ingest_url(self, req: IngestUrlRequest) -> IngestResponse:
@@ -439,6 +528,7 @@ class WakilRAGPipeline:
         parsed = res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
         if parsed.chunks_indexed > 0:
             cache_manager.invalidate_corpus()
+            self._corpus_version_cache = None
         return parsed
 
     async def bootstrap_corpus(
@@ -460,14 +550,14 @@ class WakilRAGPipeline:
             )
         )
         parsed = res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
-        cache_manager.invalidate_corpus()
+        self._invalidate_corpus_state()
         return parsed
 
     async def reindex_corpus(self) -> IngestResponse:
         """Rebuild Qdrant and BM25 indexes from tracked corpus sources."""
         res = await _maybe_await(_call_with_supported_kwargs(self.ingestion.reindex_all))
         parsed = res if isinstance(res, IngestResponse) else IngestResponse.model_validate(res)
-        cache_manager.invalidate_corpus()
+        self._invalidate_corpus_state()
         return parsed
 
     # ------------------------------------------------------------------

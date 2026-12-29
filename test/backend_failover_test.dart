@@ -175,6 +175,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('admin_server_selector_card')), findsOneWidget);
+    expect(find.byKey(const Key('admin_firebase_sync_pill')), findsOneWidget);
+    expect(find.text('SQLite-only'), findsOneWidget);
+    expect(find.byKey(const Key('admin_corpus_drift_badge')), findsNothing);
     expect(find.text('120 ms'), findsOneWidget);
     expect(find.text('900 ms'), findsOneWidget);
     expect(find.text('Offline'), findsWidgets);
@@ -194,6 +197,85 @@ void main() {
     expect(BackendDiscovery.isAutoMode, isTrue);
     expect(BackendDiscovery.active, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
     expect(find.text('AUTO'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AdminWorkspaceScreen shows CORPUS DRIFT badge when healthy nodes differ and Firebase Sync ON', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    BackendDiscovery.resetForTest();
+    BackendDiscovery.nodeProbeOverride = (url, _) async {
+      final isHomelab = url.contains('homelab');
+      return BackendNodeStatus(
+        url: url,
+        label: BackendDiscovery.nodeLabel(url),
+        healthy: true,
+        latencyMs: isHomelab ? 200 : 80,
+        qdrantPoints: 53775,
+        corpusVersion: isHomelab ? 'aaa111222333' : 'bbb444555666',
+        checkedAt: DateTime(2026, 12, 29),
+      );
+    };
+    await BackendDiscovery.setAutoMode();
+
+    final fakeAdmin = AdminBackendService(
+      dashboardFetcher: () async => AdminDashboardData(
+        health: AdminTelemetrySnapshot(
+          status: 'ok',
+          qdrantConnected: true,
+          qdrantMode: 'remote',
+          qdrantCollection: 'wakil_nepal_laws_local_qwen3_1024',
+          qdrantPoints: 53775,
+          bm25Docs: 53775,
+          corpusDocuments: 748,
+          nodeId: 'desktop-node',
+          corpusVersion: 'bbb444555666',
+          embeddingProvider: 'torch_local',
+          embeddingModel: 'Qwen/Qwen3-Embedding-0.6B',
+          embeddingDim: 1024,
+          llmDefaultProvider: 'gemini',
+          llmDefaultModel: 'gemini-3-flash-preview',
+          tavilyConfigured: false,
+          geminiConfigured: true,
+          kiloConfigured: false,
+          openaiConfigured: false,
+          healthLatencyMs: 80,
+          checkedAt: DateTime(2026, 12, 29),
+        ),
+        metrics: const AdminMetrics(clusterSynced: true),
+        config: const AdminRuntimeConfig(),
+        recentEvents: const <AdminAuditEvent>[],
+        firebaseStateSyncEnabled: true,
+        firebaseStateSyncNote: 'Cluster Firestore sync active',
+        nodeId: 'desktop-node',
+        corpusVersion: 'bbb444555666',
+      ),
+      corpusFetcher: () async => const <AdminCorpusDocument>[],
+      usersFetcher: ({String query = '', String status = 'all'}) async =>
+          const <AdminObservedUser>[],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminWorkspaceScreen(
+          userEmail: 'bhugol.gautam1@gmail.com',
+          onSignOut: () {},
+          backendService: fakeAdmin,
+          serverNodesProber: () => BackendDiscovery.probeAllNodes(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('admin_firebase_sync_pill')), findsOneWidget);
+    expect(find.text('Firebase Sync: ON'), findsOneWidget);
+    expect(find.byKey(const Key('admin_corpus_drift_badge')), findsOneWidget);
+    expect(find.text('CORPUS DRIFT'), findsOneWidget);
+    expect(find.textContaining('v:aaa111222333'), findsOneWidget);
+    expect(find.textContaining('v:bbb444555666'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 }

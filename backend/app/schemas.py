@@ -564,6 +564,8 @@ class HealthResponse(BaseModel):
     gemini_configured: bool = Field(default=False, description="True when GEMINI_API_KEY is configured.")
     kilo_configured: bool = Field(default=False, description="True when KILOCODE_API_KEY is configured.")
     openai_configured: bool = Field(default=False, description="True when OPENAI_API_KEY/BASE_URL is configured.")
+    node_id: str = Field(default="", description="Identifier of the server node answering this request.")
+    corpus_version: str = Field(default="", description="Compact fingerprint of the indexed legal corpus for multi-server parity checks.")
 
 
 class OpenAIChatMessage(BaseModel):

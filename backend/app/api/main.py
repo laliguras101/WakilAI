@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
@@ -34,8 +35,10 @@ from app.api.routes_templates import router as templates_router
 from app.config import Settings, get_settings
 from app.firebase_admin_sync import FirebaseAdminDirectory
 from app.firebase_auth import require_admin_if_required, verify_firebase_if_required
+from app.firebase_state_sync import FirebaseStateSync
 from app.pipeline import WakilRAGPipeline
 from app.schemas import HealthResponse
+from app.stt_pool import stt_pool
 
 OPENAPI_TAGS = [
     {"name": "Health", "description": "Service metadata, subsystem readiness, and OpenAPI entry points."},
@@ -66,20 +69,72 @@ def create_app(
             service_account_path=cfg.firebase_service_account_path,
             project_id=cfg.firebase_project_id,
         )
+        state_sync = FirebaseStateSync(
+            firestore_client=firebase_admin_dir.get_firestore_client(),
+            node_id=cfg.node_id,
+            public_url=cfg.public_url,
+            enabled=cfg.firebase_state_sync_enabled,
+        )
+        admin_store.attach_state_sync(state_sync)
+        if hasattr(active_pipeline, "attach_state_sync"):
+            active_pipeline.attach_state_sync(state_sync)
         await active_pipeline.startup()
         fastapi_app.state.pipeline = active_pipeline
         fastapi_app.state.settings = cfg
         fastapi_app.state.admin_store = admin_store
         fastapi_app.state.firebase_admin_dir = firebase_admin_dir
+        fastapi_app.state.state_sync = state_sync
         admin_store.record_audit_event(
             code="OK",
-            title=f"WakilAI API started (qdrant_mode={'remote' if cfg.qdrant_url else 'embedded'})",
+            title=(
+                f"WakilAI API started (node={state_sync.node_id}, "
+                f"qdrant_mode={'remote' if cfg.qdrant_url else 'embedded'}, "
+                f"cluster_sync={'ON' if state_sync.enabled else 'OFF'})"
+            ),
             actor_email="system",
             is_alert=False,
         )
+        stop_heartbeat = asyncio.Event()
+
+        async def _heartbeat_loop() -> None:
+            while not stop_heartbeat.is_set():
+                try:
+                    snap = await active_pipeline.health()
+                    state_sync.push_node_heartbeat(
+                        {
+                            "status": snap.status,
+                            "version": snap.version,
+                            "qdrant_connected": snap.qdrant_connected,
+                            "qdrant_points": snap.qdrant_points,
+                            "bm25_docs": snap.bm25_docs,
+                            "corpus_documents": snap.corpus_documents,
+                            "corpus_version": snap.corpus_version,
+                            "embedding_model": snap.embedding_model,
+                            "llm_pool": active_pipeline.llm_router.key_pool_status(),
+                            "stt_pool": stt_pool.status(cfg),
+                        }
+                    )
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(stop_heartbeat.wait(), timeout=60.0)
+                except asyncio.TimeoutError:
+                    continue
+
+        heartbeat_task: Optional[asyncio.Task[None]] = None
+        if state_sync.enabled:
+            heartbeat_task = asyncio.create_task(_heartbeat_loop())
         try:
             yield
         finally:
+            stop_heartbeat.set()
+            if heartbeat_task is not None:
+                heartbeat_task.cancel()
+                try:
+                    await heartbeat_task
+                except asyncio.CancelledError:
+                    pass
+            state_sync.close()
             admin_store.close()
             if owns_pipeline:
                 await active_pipeline.shutdown()

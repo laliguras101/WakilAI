@@ -17,6 +17,8 @@ class BackendNodeStatus {
   final int? qdrantPoints;
   final String embeddingModel;
   final String version;
+  final String nodeId;
+  final String corpusVersion;
   final DateTime checkedAt;
 
   const BackendNodeStatus({
@@ -27,6 +29,8 @@ class BackendNodeStatus {
     this.qdrantPoints,
     this.embeddingModel = '',
     this.version = '',
+    this.nodeId = '',
+    this.corpusVersion = '',
     required this.checkedAt,
   });
 }
@@ -539,6 +543,8 @@ class BackendDiscovery {
       int? pts;
       String emb = '';
       String ver = '';
+      String nodeId = '';
+      String corpusVer = '';
       var ok = true;
       if (body.trim().isNotEmpty) {
         try {
@@ -552,6 +558,8 @@ class BackendDiscovery {
             }
             emb = (decoded['embedding_model'] ?? '').toString();
             ver = (decoded['version'] ?? '').toString();
+            nodeId = (decoded['node_id'] ?? '').toString();
+            corpusVer = (decoded['corpus_version'] ?? '').toString();
           }
         } catch (_) {}
       }
@@ -563,6 +571,8 @@ class BackendDiscovery {
         qdrantPoints: pts,
         embeddingModel: emb,
         version: ver,
+        nodeId: nodeId,
+        corpusVersion: corpusVer,
         checkedAt: DateTime.now(),
       );
     } catch (_) {

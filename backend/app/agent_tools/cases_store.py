@@ -25,13 +25,18 @@ def _sanitize_uid(raw: Optional[str]) -> str:
 class CaseTrackerStore:
     """Thread-safe per-user case & hearing tracker with reschedule history."""
 
-    def __init__(self, db_path: Path | str = "data/user_cases.db") -> None:
+    def __init__(self, db_path: Path | str = "data/user_cases.db", *, state_sync: Any = None) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._state_sync = state_sync
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
+
+    def attach_state_sync(self, state_sync: Any) -> None:
+        """Attach an optional FirebaseStateSync mirror for cluster-wide court case sync."""
+        self._state_sync = state_sync
 
     def _init_schema(self) -> None:
         with self._lock, self._conn:
@@ -105,7 +110,10 @@ class CaseTrackerStore:
                     kind, notes.strip()[:1500], now, now,
                 ),
             )
-        return self.get_case(uid, cid) or {"id": cid, "title": title}
+        created = self.get_case(uid, cid) or {"id": cid, "title": title}
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            self._state_sync.upsert_case(uid, created)
+        return created
 
     def get_case(self, user_id: str, case_ref: str) -> Optional[dict[str, Any]]:
         uid = _sanitize_uid(user_id)
@@ -184,6 +192,8 @@ class CaseTrackerStore:
                     (now, existing["id"], uid),
                 )
         updated = self.get_case(uid, existing["id"])
+        if updated and self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            self._state_sync.upsert_case(uid, updated)
         return {"ok": True, "case": updated, "rescheduled": f"{prev_date} -> {next_d}" if (prev_date and next_d) else ""}
 
     def update_status(self, user_id: str, case_ref: str, status: str) -> dict[str, Any]:
@@ -199,7 +209,10 @@ class CaseTrackerStore:
                 "UPDATE user_cases SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?",
                 (st, _now_iso(), existing["id"], uid),
             )
-        return {"ok": True, "case": self.get_case(uid, existing["id"])}
+        updated = self.get_case(uid, existing["id"])
+        if updated and self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            self._state_sync.upsert_case(uid, updated)
+        return {"ok": True, "case": updated}
 
     def delete_case(self, user_id: str, case_ref: str) -> dict[str, Any]:
         uid = _sanitize_uid(user_id)
@@ -209,6 +222,8 @@ class CaseTrackerStore:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM case_events WHERE case_id = ? AND user_id = ?", (existing["id"], uid))
             self._conn.execute("DELETE FROM user_cases WHERE id = ? AND user_id = ?", (existing["id"], uid))
+        if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
+            self._state_sync.delete_case(uid, existing["id"])
         return {"ok": True, "deleted_case_id": existing["id"], "deleted_title": existing["title"]}
 
     def today_summary(self, user_id: str) -> dict[str, Any]:
