@@ -165,17 +165,7 @@ class PromptBackendService extends ChangeNotifier {
   /// when provided, then the URL discovered by [BackendDiscovery] (persisted
   /// across launches), and finally the platform fallback (`10.0.2.2:8000` on
   /// Android emulators, `127.0.0.1:8000` elsewhere).
-  static String defaultBackendBaseUrl() {
-    final active = BackendDiscovery.active;
-    if (active != null && active.isNotEmpty) {
-      return active;
-    }
-    final override = BackendDiscovery.configuredOverride;
-    if (override != null) {
-      return override;
-    }
-    return BackendDiscovery.defaultFailoverPool.first;
-  }
+  static String defaultBackendBaseUrl() => BackendDiscovery.bestImmediateUrl();
 
   /// Effective backend base URL: explicit constructor override, otherwise the
   /// URL discovered at runtime (falls back to the platform default).
@@ -881,6 +871,14 @@ class PromptBackendService extends ChangeNotifier {
     PromptInputModality modality,
     List<PromptMessageRecord> history,
   ) async {
+    if (_explicitBaseUrl == null &&
+        (BackendDiscovery.active == null ||
+            BackendDiscovery.isCoolingDown(BackendDiscovery.active!))) {
+      await BackendDiscovery.discover(
+        timeout: const Duration(milliseconds: 2500),
+        scanLocalNetwork: false,
+      );
+    }
     var currentBase = _baseUrl;
     final tried = <String>{};
     Object? lastError;
