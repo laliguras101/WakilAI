@@ -1,0 +1,44 @@
+{
+  "ts": "2026-12-29T04:54:03Z",
+  "routing": {
+    "total": 5,
+    "passed": 5,
+    "pass_rate": 1.0,
+    "cases": [
+      {
+        "difficulty": "minimal",
+        "prompt": "hi",
+        "expected_primary": "gemini-3.1-flash-lite",
+        "actual_primary": "gemini-3.1-flash-lite",
+        "passed": true
+      },
+      {
+        "difficulty": "low",
+        "prompt": "what does bail mean",
+        "expected_primary": "gemini-3.5-flash-lite",
+        "actual_primary": "gemini-3.5-flash-lite",
+        "passed": true
+      },
+      {
+        "difficulty": "medium",
+        "prompt": "Eviction notice period in Nepal",
+        "expected_primary": "gemini-4-helium",
+        "actual_primary": "gemini-4-helium",
+        "passed": true
+      },
+      {
+        "difficulty": "high",
+        "prompt": "Draft a 12-month commercial lease contract with dispute reso",
+        "expected_primary": "gemini-4-helium",
+        "actual_primary": "gemini-4-helium",
+        "passed": true
+      },
+      {
+        "difficulty": "high_after_503",
+        "expected_primary": "not gemini-4-helium",
+        "actual_primary": "gemini-4-hydrogen",
+        "passed": true
+      }
+    ]
+  }
+}

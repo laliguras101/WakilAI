@@ -8,9 +8,12 @@ import logging
 import math
 import re
 import threading
+import time
 from typing import Any, Sequence
 
+from app.cache import cache_manager, normalize_cache_text, stable_cache_key
 from app.config import Settings, get_settings
+from app.observability import observability
 from app.rag.tokenizer import tokenize_legal_text
 
 logger = logging.getLogger(__name__)
@@ -559,20 +562,33 @@ class EmbeddingProvider:
         return results
 
     async def embed_query(self, text: str) -> list[float]:
-        """Embed a single search query into an L2-normalized dense vector."""
+        """Embed a single search query into an L2-normalized dense vector (cached by model & text)."""
         sanitized = text if (text and text.strip()) else " "
+        cache_key = stable_cache_key(
+            self.provider_name,
+            self.model_name,
+            self.dimension,
+            normalize_cache_text(sanitized),
+        )
+        hit, cached = cache_manager.embeddings.get(cache_key)
+        if hit and cached is not None:
+            observability.record_cache("embeddings", "HIT")
+            observability.record_stage("embedding_ms", 0.0)
+            return list(cached)
+        observability.record_cache("embeddings", "MISS")
+        t0 = time.perf_counter()
         if self.provider_name == "gemini":
             vecs = await self._embed_gemini_with_retry([sanitized], "RETRIEVAL_QUERY")
-            return vecs[0]
-        if self.provider_name == "torch_local":
+            vec = vecs[0]
+        elif self.provider_name == "torch_local":
             vecs = await asyncio.to_thread(
                 self._embed_torch_sync, [sanitized], is_query=True, batch_size=1
             )
-            return vecs[0]
-        if self.provider_name == "fastembed":
+            vec = vecs[0]
+        elif self.provider_name == "fastembed":
             vecs = await asyncio.to_thread(self._embed_fastembed_sync, [sanitized], True, 1)
-            return vecs[0]
-        if self.provider_name == "openai_compatible":
+            vec = vecs[0]
+        elif self.provider_name == "openai_compatible":
             _, fmt = self._torch_pooling_and_format()
             query_input = (
                 "Instruct: Given a legal question about Nepal law, retrieve relevant "
@@ -581,8 +597,13 @@ class EmbeddingProvider:
                 else sanitized
             )
             vecs = await self._embed_openai_batch([query_input])
-            return vecs[0]
-        return self._embed_hashed_tfidf_sync([sanitized])[0]
+            vec = vecs[0]
+        else:
+            vec = self._embed_hashed_tfidf_sync([sanitized])[0]
+        observability.record_stage("embedding_ms", (time.perf_counter() - t0) * 1000.0)
+        if vec:
+            cache_manager.embeddings.set(cache_key, list(vec))
+        return vec
 
     def metadata(self) -> dict[str, Any]:
         """Return diagnostic metadata describing the active embedding provider."""
