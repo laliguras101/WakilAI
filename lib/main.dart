@@ -14,6 +14,7 @@ import 'view/authentication/registration_screen.dart';
 import 'view/dashboard/admin_workspace_screen.dart';
 import 'view/dashboard/main_workspace_screen.dart';
 import 'view/onboarding/splash_screen.dart';
+import 'view/widgets/app_update_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -62,6 +63,9 @@ class WakilApp extends StatefulWidget {
 }
 
 class _WakilAppState extends State<WakilApp> {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  final AppUpdateService _appUpdateService = AppUpdateService();
+  bool _updateCheckScheduled = false;
   late final AuthService _authService;
   late final ChatHistoryService _chatHistoryService;
   late final bool _ownsAuthService;
@@ -218,6 +222,28 @@ class _WakilAppState extends State<WakilApp> {
     if (!isAdmin) {
       _runBackground(() => _loadPreferredLanguageFor(_workspaceUserId));
     }
+    _scheduleAutoUpdateCheck();
+  }
+
+  void _scheduleAutoUpdateCheck() {
+    if (_updateCheckScheduled) return;
+    final isWidgetTestBinding = WidgetsBinding.instance.runtimeType
+        .toString()
+        .contains('TestWidgetsFlutterBinding');
+    if (isWidgetTestBinding) return;
+    _updateCheckScheduled = true;
+    unawaited(() async {
+      await Future<void>.delayed(const Duration(seconds: 2));
+      try {
+        final info = await _appUpdateService.checkForUpdate(
+          respectDismissed: true,
+        );
+        if (info == null || !mounted) return;
+        final navCtx = _navigatorKey.currentContext;
+        if (navCtx == null || !navCtx.mounted) return;
+        await showAppUpdateDialog(navCtx, info, service: _appUpdateService);
+      } catch (_) {}
+    }());
   }
 
   void _applyAuthSuccess(AuthResult result) {
@@ -238,6 +264,7 @@ class _WakilAppState extends State<WakilApp> {
     if (!isAdmin) {
       _runBackground(() => _loadPreferredLanguageFor(_workspaceUserId));
     }
+    _scheduleAutoUpdateCheck();
   }
 
   void _handleAuthenticatedNavigation(
@@ -283,6 +310,7 @@ class _WakilAppState extends State<WakilApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'Wakil - Legal Intelligence',
       theme: _buildTheme(),

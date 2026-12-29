@@ -22,6 +22,8 @@ from app.observability import (
 )
 from app.api.dependencies import get_pipeline
 from app.api.routes_admin import router as admin_router
+from app.api.routes_app_update import admin_router as app_update_admin_router
+from app.api.routes_app_update import public_router as app_update_public_router
 from app.api.routes_canvas import router as canvas_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_dictation import router as dictation_router, ws_router as dictation_ws_router
@@ -165,6 +167,7 @@ def create_app(
         is_exempt = (
             path in ("/", "/health", "/docs", "/openapi.json", "/redoc")
             or path.startswith("/api/v1/admin")
+            or path.startswith("/api/v1/app/")
             or path.startswith("/api/v1/ingest")
             or path.startswith("/api/v1/corpus")
         )
@@ -289,6 +292,8 @@ def create_app(
 
     auth_deps = [Depends(verify_firebase_if_required)]
     admin_deps = [Depends(require_admin_if_required)]
+    fastapi_app.include_router(app_update_public_router)
+    fastapi_app.include_router(app_update_admin_router, dependencies=admin_deps)
     fastapi_app.include_router(admin_router, dependencies=admin_deps)
     fastapi_app.include_router(ingest_router, dependencies=admin_deps)
     fastapi_app.include_router(rag_router, dependencies=auth_deps)

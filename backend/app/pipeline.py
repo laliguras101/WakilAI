@@ -1552,7 +1552,16 @@ class WakilRAGPipeline:
         memory_enabled = bool(uid) and not req.temporary_chat
         memory_block = ""
         if memory_enabled:
-            memory_block = self.memory_store.render_frozen_snapshot(uid, query=req.query)
+            try:
+                memory_block = self.memory_store.render_frozen_snapshot(uid, query=req.query)
+            except Exception as exc:
+                emit_event(
+                    "memory_store_error",
+                    level="WARNING",
+                    stage="chat_snapshot",
+                    error=type(exc).__name__,
+                    detail=str(exc)[:200],
+                )
         req_temp = req.llm.temperature if (req.llm and req.llm.temperature is not None) else None
         cache_eligible = (
             rag_enabled
@@ -1654,12 +1663,22 @@ class WakilRAGPipeline:
             )
             if fallback is not None:
                 answer_text, actual_provider, actual_model, usage_map = fallback
-        if memory_enabled and not self.memory_store.get_prefs(uid)["memory_paused"]:
-            chat_id = (req.chat_id or "default").strip()
-            self.memory_store.index_turn(uid, chat_id, "user", req.query)
-            self.memory_store.index_turn(uid, chat_id, "assistant", answer_text)
-            for ev in self.memory_store.compress_session_to_memory(uid, [{"role": "user", "text": req.query}]):
-                state.memory_events.append(ev)
+        if memory_enabled:
+            try:
+                if not self.memory_store.get_prefs(uid)["memory_paused"]:
+                    chat_id = (req.chat_id or "default").strip()
+                    self.memory_store.index_turn(uid, chat_id, "user", req.query)
+                    self.memory_store.index_turn(uid, chat_id, "assistant", answer_text)
+                    for ev in self.memory_store.compress_session_to_memory(uid, [{"role": "user", "text": req.query}]):
+                        state.memory_events.append(ev)
+            except Exception as exc:
+                emit_event(
+                    "memory_store_error",
+                    level="WARNING",
+                    stage="chat_index",
+                    error=type(exc).__name__,
+                    detail=str(exc)[:200],
+                )
         nkp_hits: list[dict[str, Any]] = []
         if state.rag_called and state.citations:
             try:
@@ -1738,7 +1757,16 @@ class WakilRAGPipeline:
         memory_enabled = bool(uid) and not req.temporary_chat
         memory_block = ""
         if memory_enabled:
-            memory_block = self.memory_store.render_frozen_snapshot(uid, query=req.query)
+            try:
+                memory_block = self.memory_store.render_frozen_snapshot(uid, query=req.query)
+            except Exception as exc:
+                emit_event(
+                    "memory_store_error",
+                    level="WARNING",
+                    stage="chat_stream_snapshot",
+                    error=type(exc).__name__,
+                    detail=str(exc)[:200],
+                )
         augmented_query, binary_parts = self._prepare_attachment_input(req.query, req.attachments)
         decision = await self.llm_router.decide_query_profile(
             req.query,
@@ -2007,12 +2035,22 @@ class WakilRAGPipeline:
         full_thinking = "".join(thought_parts).strip()
         has_rag = bool(state.rag_called and state.citations)
         has_nkp = bool(state.nkp_precedents)
-        if memory_enabled and not self.memory_store.get_prefs(uid)["memory_paused"]:
-            chat_id = (req.chat_id or "default").strip()
-            self.memory_store.index_turn(uid, chat_id, "user", req.query)
-            self.memory_store.index_turn(uid, chat_id, "assistant", full_answer)
-            for ev in self.memory_store.compress_session_to_memory(uid, [{"role": "user", "text": req.query}]):
-                state.memory_events.append(ev)
+        if memory_enabled:
+            try:
+                if not self.memory_store.get_prefs(uid)["memory_paused"]:
+                    chat_id = (req.chat_id or "default").strip()
+                    self.memory_store.index_turn(uid, chat_id, "user", req.query)
+                    self.memory_store.index_turn(uid, chat_id, "assistant", full_answer)
+                    for ev in self.memory_store.compress_session_to_memory(uid, [{"role": "user", "text": req.query}]):
+                        state.memory_events.append(ev)
+            except Exception as exc:
+                emit_event(
+                    "memory_store_error",
+                    level="WARNING",
+                    stage="chat_stream_index",
+                    error=type(exc).__name__,
+                    detail=str(exc)[:200],
+                )
         takeaways = extract_statutory_takeaways(full_answer, state.citations)
         embedder = getattr(self.retriever, "embedding_provider", None) if self.retriever is not None else None
         t_gr = time.perf_counter()

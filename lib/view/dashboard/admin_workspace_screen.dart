@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 
 import '../../constants/app_colors.dart';
 import '../../services/admin_backend_service.dart';
+import '../../services/app_update_service.dart';
 import '../../services/backend_discovery.dart';
 import '../../services/gemini_live_service.dart';
 import '../../widgets/modern_ui.dart';
 import '../../widgets/wakil_logo.dart';
+import '../widgets/app_update_dialog.dart';
 import 'admin_user_detail_screen.dart';
 
 class _AdminEventEntry {
@@ -74,6 +76,9 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   bool _isPruningLogs = false;
   bool _isScanningServers = false;
   List<BackendNodeStatus> _serverNodes = const <BackendNodeStatus>[];
+  final AppUpdateService _appUpdateService = AppUpdateService();
+  AdminAppReleaseSnapshot? _adminRelease;
+  bool _isLoadingRelease = false;
   List<AdminCorpusDocument> _corpusDocs = const <AdminCorpusDocument>[];
   String _corpusQuery = '';
   String _uploadCategory = 'CODES';
@@ -124,6 +129,9 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       unawaited(_refreshLiveData());
       if (widget.backendService == null || widget.serverNodesProber != null) {
         unawaited(_scanServers(autoSelectBest: BackendDiscovery.isAutoMode));
+      }
+      if (widget.backendService == null) {
+        unawaited(_loadAdminRelease());
       }
     }
   }
@@ -740,6 +748,8 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                               const SizedBox(height: 16),
                               _buildServerSelectorCard(),
                               const SizedBox(height: 16),
+                              _buildAppReleaseCard(),
+                              const SizedBox(height: 16),
                               _buildKpiGrid(),
                               const SizedBox(height: 16),
                               _buildQueryVolumeCard(),
@@ -1075,6 +1085,292 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     await _scanServers();
     if (!mounted) return;
     await _selectManualServer(saved);
+  }
+
+  Future<void> _loadAdminRelease() async {
+    if (_isLoadingRelease) return;
+    setState(() => _isLoadingRelease = true);
+    try {
+      final snap = await _appUpdateService.fetchAdminRelease();
+      if (!mounted) return;
+      setState(() => _adminRelease = snap);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoadingRelease = false);
+    }
+  }
+
+  Future<void> _checkDeviceUpdateFromAdmin() async {
+    try {
+      final info = await _appUpdateService.checkForUpdate();
+      if (!mounted) return;
+      if (info == null) {
+        _showToast('This device is already on the latest version.');
+        return;
+      }
+      await showAppUpdateDialog(context, info, service: _appUpdateService);
+    } catch (_) {
+      if (!mounted) return;
+      _showToast('Could not check for app updates right now.');
+    }
+  }
+
+  Future<void> _showPublishReleaseDialog() async {
+    final current = _adminRelease?.release;
+    final verNameCtrl = TextEditingController(
+      text: (current?['version_name'] ?? '').toString(),
+    );
+    final verCodeCtrl = TextEditingController(
+      text: (current?['version_code'] ?? '').toString(),
+    );
+    final urlCtrl = TextEditingController(
+      text: (current?['external_download_url'] ?? current?['download_url'] ?? '')
+          .toString(),
+    );
+    final shaCtrl = TextEditingController(
+      text: (current?['sha256'] ?? '').toString(),
+    );
+    final notesCtrl = TextEditingController(
+      text: (current?['release_notes'] ?? '').toString(),
+    );
+    bool mandatory = current?['mandatory'] == true;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          backgroundColor: AppColors.surfacePure,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: const BorderSide(color: AppColors.hairline),
+          ),
+          title: const Text(
+            'Publish App Release',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
+            ),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: verNameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Version name (e.g. 1.0.13)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: verCodeCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Version code (e.g. 14)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: urlCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'HTTPS APK URL or /api/v1/app/download/...',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: shaCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'SHA-256 hex (optional)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: notesCtrl,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Release notes',
+                  ),
+                ),
+                const SizedBox(height: 6),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Mandatory update',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                  value: mandatory,
+                  onChanged: (v) => setLocal(() => mandatory = v),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.primaryBlack,
+                foregroundColor: AppColors.surfacePure,
+              ),
+              child: const Text('Publish'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final vName = verNameCtrl.text.trim();
+    final vCode = int.tryParse(verCodeCtrl.text.trim()) ?? 0;
+    final dlUrl = urlCtrl.text.trim();
+    final sha = shaCtrl.text.trim();
+    final notes = notesCtrl.text.trim();
+    verNameCtrl.dispose();
+    verCodeCtrl.dispose();
+    urlCtrl.dispose();
+    shaCtrl.dispose();
+    notesCtrl.dispose();
+    if (saved != true) return;
+    if (vName.isEmpty || vCode < 1 || dlUrl.isEmpty) {
+      _showToast('Enter version name, version code, and APK URL.');
+      return;
+    }
+    try {
+      await _appUpdateService.publishAdminReleaseMetadata(
+        versionName: vName,
+        versionCode: vCode,
+        releaseNotes: notes,
+        mandatory: mandatory,
+        downloadUrl: dlUrl,
+        sha256: sha,
+      );
+      if (!mounted) return;
+      _showToast('Published Wakil v$vName ($vCode).');
+      await _loadAdminRelease();
+    } catch (e) {
+      if (!mounted) return;
+      _showToast(
+        e.toString().replaceFirst('Bad state: ', '').trim(),
+      );
+    }
+  }
+
+  Widget _buildAppReleaseCard() {
+    final snap = _adminRelease;
+    final rel = snap?.release;
+    final sha = (rel?['sha256'] ?? '').toString().trim();
+    final sizeBytes = (rel?['size_bytes'] as num?)?.toInt() ?? 0;
+    final sizeMb =
+        sizeBytes > 0 ? '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB' : '';
+    final hosted = snap?.localFileReady == true;
+    final hasRelease = rel != null;
+
+    return Container(
+      key: const Key('admin_app_release_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surfacePure,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.system_update_rounded,
+                size: 18,
+                color: AppColors.textPrimary,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'App Release (In-App Updates)',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Refresh release info',
+                visualDensity: VisualDensity.compact,
+                icon: _isLoadingRelease
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.primaryBlack,
+                        ),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 18),
+                onPressed: _isLoadingRelease
+                    ? null
+                    : () => unawaited(_loadAdminRelease()),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            hasRelease
+                ? 'Latest: ${snap!.versionLabel}'
+                    '${sizeMb.isNotEmpty ? ' • $sizeMb' : ''}'
+                    ' • ${hosted ? 'Hosted on backend' : 'External HTTPS'}'
+                : 'No APK release published yet. Run scripts/publish_app_update.ps1 or tap Set Release.',
+            style: const TextStyle(
+              fontSize: 12,
+              color: AppColors.textMuted,
+              height: 1.35,
+            ),
+          ),
+          if (sha.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'SHA-256: ${sha.length > 16 ? '${sha.substring(0, 16)}…' : sha}',
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textMuted,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => unawaited(_showPublishReleaseDialog()),
+                icon: const Icon(Icons.publish_rounded, size: 16),
+                label: const Text('Set Release'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.primaryBlack,
+                  side: const BorderSide(color: AppColors.hairline),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9999),
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => unawaited(_checkDeviceUpdateFromAdmin()),
+                icon: const Icon(Icons.download_rounded, size: 16),
+                label: const Text('Check Device'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.primaryBlack,
+                  side: const BorderSide(color: AppColors.hairline),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9999),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildServerSelectorCard() {
