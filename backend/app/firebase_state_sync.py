@@ -435,14 +435,20 @@ class FirebaseStateSync:
     # Live Node Heartbeat & Registry Sync
     # ------------------------------------------------------------------
 
-    def push_node_heartbeat(self, info: Mapping[str, Any]) -> None:
+    def push_node_heartbeat(self, info: Mapping[str, Any], *, sync_public: bool = True) -> None:
         if not self.enabled:
             return
+        now_iso = _utc_now_iso()
+        active = bool(info.get("active", True))
+        status_str = str(info.get("status") or ("ok" if active else "offline")).strip().lower()
         payload = {
             **dict(info),
             "node_id": self.node_id,
             "public_url": self.public_url,
-            "last_heartbeat_at": _utc_now_iso(),
+            "active": active,
+            "status": status_str,
+            "last_poll_at": now_iso,
+            "last_heartbeat_at": now_iso,
         }
         self._submit(
             lambda: self._client.collection("server_state")
@@ -450,6 +456,68 @@ class FirebaseStateSync:
             .collection("items")
             .document(self.node_id)
             .set(payload, merge=True)
+        )
+        if sync_public and self.public_url.startswith("https://"):
+            self._submit(self._publish_node_poll_to_registry, payload)
+
+    def mark_node_offline(self, *, reason: str = "shutdown") -> None:
+        """Synchronously emit an offline poll so clients disable this server immediately."""
+        if not self.enabled:
+            return
+        now_iso = _utc_now_iso()
+        payload = {
+            "node_id": self.node_id,
+            "public_url": self.public_url,
+            "active": False,
+            "status": "offline",
+            "offline_reason": str(reason)[:80],
+            "last_poll_at": now_iso,
+            "last_heartbeat_at": now_iso,
+        }
+        self._run_safe(
+            lambda: self._client.collection("server_state")
+            .document("nodes")
+            .collection("items")
+            .document(self.node_id)
+            .set(payload, merge=True)
+        )
+        if self.public_url.startswith("https://"):
+            self._run_safe(self._publish_node_poll_to_registry, payload)
+
+    def _publish_node_poll_to_registry(self, payload: Mapping[str, Any]) -> None:
+        url = str(payload.get("public_url") or self.public_url or "").strip().rstrip("/")
+        if not url.startswith("https://"):
+            return
+        node_key = _safe_map_key(self.node_id)
+        doc_ref = self._client.collection("app_config").document("backend_nodes")
+        poll_entry = {
+            "url": url,
+            "node_id": self.node_id,
+            "active": bool(payload.get("active", True)),
+            "status": str(payload.get("status") or "ok"),
+            "last_poll_at": str(payload.get("last_poll_at") or _utc_now_iso()),
+            "corpus_version": str(payload.get("corpus_version") or ""),
+        }
+        urls: list[str] = []
+        try:
+            snap = doc_ref.get()
+            if getattr(snap, "exists", False):
+                existing = snap.to_dict() or {}
+                for item in (existing.get("urls") or []):
+                    clean = str(item).strip().rstrip("/")
+                    if clean.startswith("https://") and clean not in urls:
+                        urls.append(clean)
+        except Exception:
+            pass
+        if url not in urls and len(urls) < 20:
+            urls.append(url)
+        doc_ref.set(
+            {
+                "urls": urls,
+                "nodes": {node_key: poll_entry},
+                "updatedAt": datetime.now(timezone.utc),
+            },
+            merge=True,
         )
 
     def list_nodes(self) -> list[dict[str, Any]]:
@@ -468,32 +536,44 @@ class FirebaseStateSync:
             return []
 
     def sync_public_registry(self, *, max_age_minutes: int = 10) -> dict[str, Any]:
-        """Publish recently active HTTPS node URLs into `/app_config/backend_nodes`."""
+        """Publish recently active HTTPS node URLs and live activeness polls into `/app_config/backend_nodes`."""
         if not self.enabled:
             return {"synced": False, "reason": "firebase_state_sync_disabled", "urls": []}
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(1, max_age_minutes))
         urls: list[str] = []
+        nodes_map: dict[str, dict[str, Any]] = {}
         for node in self.list_nodes():
             url = str(node.get("public_url") or "").strip().rstrip("/")
             if not url.startswith("https://"):
                 continue
-            hb = str(node.get("last_heartbeat_at") or "").strip()
+            hb = str(node.get("last_poll_at") or node.get("last_heartbeat_at") or "").strip()
+            active = bool(node.get("active", True)) and str(node.get("status") or "ok").lower() == "ok"
             try:
                 if hb and datetime.fromisoformat(hb.replace("Z", "+00:00")) < cutoff:
-                    continue
+                    active = False
             except Exception:
                 continue
-            if url not in urls:
+            node_id = str(node.get("node_id") or "")
+            if node_id:
+                nodes_map[_safe_map_key(node_id)] = {
+                    "url": url,
+                    "node_id": node_id,
+                    "active": active,
+                    "status": "ok" if active else "offline",
+                    "last_poll_at": hb or _utc_now_iso(),
+                    "corpus_version": str(node.get("corpus_version") or ""),
+                }
+            if active and url not in urls:
                 urls.append(url)
             if len(urls) >= 20:
                 break
-        if not urls:
+        if not urls and not nodes_map:
             return {"synced": False, "reason": "no_active_https_nodes", "urls": []}
         self._client.collection("app_config").document("backend_nodes").set(
-            {"urls": urls, "updatedAt": datetime.now(timezone.utc)},
+            {"urls": urls, "nodes": nodes_map, "updatedAt": datetime.now(timezone.utc)},
             merge=True,
         )
-        return {"synced": True, "urls": urls}
+        return {"synced": True, "urls": urls, "nodes": nodes_map}
 
     # ------------------------------------------------------------------
     # Court Case Sync (`/server_state/cases/{uid}/items/{case_id}`)
