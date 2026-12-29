@@ -203,3 +203,87 @@ def test_secret_redaction_in_structured_logs() -> None:
     reg.record_routing(difficulty="low", decision_model="fast_rule", route_model="gemini-3.5-flash-lite", fallback_used=True)
     snap = reg.snapshot(cache_stats=CacheManager().stats())
     assert snap["routing"]["fallbacks"]["gemini-3.5-flash-lite"] == 1
+
+
+def test_chat_and_stream_record_full_telemetry_including_web_flag(tmp_path: Path) -> None:
+    import json
+    from app.schemas import ChatResponse
+
+    class _FakePipeline:
+        async def startup(self) -> None:
+            pass
+
+        async def shutdown(self) -> None:
+            pass
+
+        async def health(self):
+            from app.schemas import HealthResponse
+
+            return HealthResponse(status="ok", app_name="WakilAI", version="0.1.0", qdrant_connected=True)
+
+        async def chat(self, req):
+            return ChatResponse(
+                answer="Sample grounded answer.",
+                language="NP",
+                provider="gemini",
+                model="gemini-3.5-flash-lite",
+                used_rag=True,
+                used_web_search=True,
+                used_nkp=True,
+                cache_hit=False,
+                usage={"prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200},
+                latency_ms=42.0,
+            )
+
+        async def chat_stream(self, req):
+            yield {
+                "event": "meta",
+                "data": json.dumps({"model": "gemini-4-helium", "used_rag": True, "used_web_search": True, "used_nkp": False}),
+            }
+            yield {"event": "token", "data": json.dumps({"delta": "Namaste"})}
+            yield {
+                "event": "done",
+                "data": json.dumps(
+                    {
+                        "model": "gemini-4-helium",
+                        "used_rag": True,
+                        "used_web_search": True,
+                        "used_nkp": True,
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+                    }
+                ),
+            }
+
+    cfg = Settings(
+        firebase_auth_required=False,
+        admin_db_path=tmp_path / "chat_tel.db",
+        qdrant_url=None,
+        qdrant_path=tmp_path / "qdrant",
+    )
+    app = create_app(settings=cfg, pipeline=_FakePipeline())  # type: ignore[arg-type]
+    with TestClient(app) as client:
+        r_chat = client.post(
+            "/api/v1/chat",
+            json={"query": "नेपालको संविधान धारा १६"},
+            headers={"X-Wakil-App-Version": "1.0.4+5", "X-Wakil-Platform": "android"},
+        )
+        assert r_chat.status_code == 200
+        assert r_chat.headers["X-Wakil-Cache"] == "MISS"
+
+        r_stream = client.post(
+            "/api/v1/chat/stream",
+            json={"query": "Latest Nepal gazette update"},
+            headers={"X-Wakil-App-Version": "1.0.4+5", "X-Wakil-Platform": "android"},
+        )
+        assert r_stream.status_code == 200
+        assert "Namaste" in r_stream.text
+
+        tel = client.get("/api/v1/admin/telemetry").json()
+        m = tel["metrics"]
+        assert m["total_chats"] == 2
+        assert m["total_tokens"] == 350
+        assert m["tool_hit_rates"] == {"rag_pct": 100.0, "nkp_pct": 100.0, "web_pct": 100.0}
+        assert m["language_breakdown"]["NP"] == 1
+        assert m["platform_breakdown"]["android"] == 2
+        assert m["app_version_breakdown"]["1.0.4+5"] == 2
+

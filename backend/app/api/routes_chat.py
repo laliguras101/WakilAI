@@ -86,14 +86,14 @@ async def legal_chat(
         response.headers["X-Wakil-Cache"] = "HIT" if resp.cache_hit else "MISS"
         usage = resp.usage or {}
         request.state.chat_telemetry = {
-            "language": _detect_query_lang(body.message, request.headers.get("x-wakil-language", "")),
+            "language": _detect_query_lang(body.query, request.headers.get("x-wakil-language", "")),
             "model_used": resp.model,
             "prompt_tokens": int(usage.get("prompt_tokens") or 0),
             "completion_tokens": int(usage.get("completion_tokens") or 0),
             "total_tokens": int(usage.get("total_tokens") or 0),
             "used_rag": bool(resp.used_rag),
             "used_nkp": bool(resp.used_nkp),
-            "used_web": bool(resp.used_web),
+            "used_web": bool(resp.used_web_search),
         }
         return resp
     except (LLMConfigurationError, LLMProviderError) as exc:
@@ -110,7 +110,7 @@ async def legal_chat_stream(
 ) -> EventSourceResponse:
     """Stream grounded legal answers as SSE events: `meta`, `token`, and `done`."""
     t0 = time.perf_counter()
-    lang = _detect_query_lang(body.message, request.headers.get("x-wakil-language", ""))
+    lang = _detect_query_lang(body.query, request.headers.get("x-wakil-language", ""))
     try:
         effective = _apply_admin_config(request, body)
         generator = pipeline.chat_stream(effective)
@@ -162,9 +162,13 @@ async def legal_chat_stream(
             return
         if payload.get("model"):
             meta_state["model_used"] = str(payload["model"])
-        for k in ("used_rag", "used_nkp", "used_web"):
+        for k in ("used_rag", "used_nkp"):
             if k in payload:
                 meta_state[k] = bool(payload[k])
+        if "used_web_search" in payload:
+            meta_state["used_web"] = bool(payload["used_web_search"])
+        elif "used_web" in payload:
+            meta_state["used_web"] = bool(payload["used_web"])
         usage = payload.get("usage")
         if isinstance(usage, dict):
             meta_state["prompt_tokens"] = int(usage.get("prompt_tokens") or 0)
