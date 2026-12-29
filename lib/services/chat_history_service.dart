@@ -498,7 +498,7 @@ class ChatHistoryService {
   final Duration _backendConnectTimeout;
 
   static const Duration defaultBackendRequestTimeout = Duration(seconds: 120);
-  static const Duration defaultBackendConnectTimeout = Duration(seconds: 8);
+  static const Duration defaultBackendConnectTimeout = Duration(seconds: 3);
 
   final Map<String, _UserChatCache> _memoryCache = <String, _UserChatCache>{};
   final Map<String, String> _languageCache = <String, String>{};
@@ -537,6 +537,15 @@ class ChatHistoryService {
     required List<ChatMessage> history,
     required String language,
   }) async* {
+    if (_explicitBackendBaseUrl?.trim().isNotEmpty != true &&
+        !_forceLocalFallback &&
+        (BackendDiscovery.active == null ||
+            BackendDiscovery.isCoolingDown(BackendDiscovery.active!))) {
+      await BackendDiscovery.discover(
+        timeout: const Duration(milliseconds: 2500),
+        scanLocalNetwork: false,
+      );
+    }
     final baseUrl = _backendBaseUrl?.trim();
     if (_forceLocalFallback || baseUrl == null || baseUrl.isEmpty) {
       throw LegalBackendUnavailableException(
