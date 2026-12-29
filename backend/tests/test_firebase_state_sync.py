@@ -248,6 +248,16 @@ def test_firebase_state_sync_mirrors_admin_metrics_users_feedback_audit_and_case
         assert reg["synced"] is True
         assert reg["urls"] == ["https://desktop.example.ts.net"]
         assert db.docs["app_config/backend_nodes"]["urls"] == ["https://desktop.example.ts.net"]
+        # Activeness poll published immediately and offline poll disables node synchronously
+        pub_node = db.docs["app_config/backend_nodes"]["nodes"]["desktop-node"]
+        assert pub_node["active"] is True
+        assert pub_node["status"] == "ok"
+        assert pub_node["last_poll_at"]
+        sync3.mark_node_offline(reason="test_shutdown")
+        off_node = db.docs["app_config/backend_nodes"]["nodes"]["desktop-node"]
+        assert off_node["active"] is False
+        assert off_node["status"] == "offline"
+        assert db.docs["server_state/nodes/items/desktop-node"]["active"] is False
     finally:
         store.close()
         cases.close()

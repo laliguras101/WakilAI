@@ -213,6 +213,7 @@ class _WakilAppState extends State<WakilApp> {
       identifier,
     );
     unawaited(BackendDiscovery.setRolePolicy(isAdmin: isAdmin, reprobe: true));
+    BackendDiscovery.startActivenessListener();
     setState(() {
       _userIdentifier = identifier;
       _currentRoute = isAdmin
@@ -254,6 +255,7 @@ class _WakilAppState extends State<WakilApp> {
         _authService.roleRoutingService.destinationForIdentifier(identifier);
     final isAdmin = destination == WorkspaceDestination.adminWorkspace;
     unawaited(BackendDiscovery.setRolePolicy(isAdmin: isAdmin, reprobe: true));
+    BackendDiscovery.startActivenessListener();
     setState(() {
       _userIdentifier = identifier;
       _rememberDevice = _authService.sessionService.rememberDeviceEnabled;
