@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+import json
+import re
+import time
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.dependencies import get_pipeline, raise_for_llm_error
@@ -11,6 +17,30 @@ from app.pipeline import WakilRAGPipeline
 from app.schemas import ChatMessageItem, ChatRequest, ChatResponse, LLMOverride
 
 router = APIRouter(prefix="/api/v1", tags=["Legal Chat"])
+
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+
+
+class ChatFeedbackRequest(BaseModel):
+    """Explicit user thumbs-up/down or safety/accuracy flag submitted from the client."""
+
+    rating: str = Field(..., pattern="^(up|down|flag)$")
+    chat_id: str = Field(default="", max_length=128)
+    message_id: str = Field(default="", max_length=128)
+    reason: str = Field(default="", max_length=400)
+    model_used: str = Field(default="", max_length=80)
+    query_excerpt: str = Field(default="", max_length=600)
+    response_excerpt: str = Field(default="", max_length=1200)
+    citations: list[str] = Field(default_factory=list, max_length=10)
+
+
+def _detect_query_lang(text: str, header_lang: str = "") -> str:
+    if _DEVANAGARI_RE.search(text or ""):
+        return "NP"
+    hdr = (header_lang or "").strip().upper()
+    if hdr in ("EN", "NP", "NEPGLISH"):
+        return hdr
+    return "EN"
 
 
 def _apply_admin_config(request: Request, body: ChatRequest) -> ChatRequest:
@@ -46,12 +76,26 @@ def _apply_admin_config(request: Request, body: ChatRequest) -> ChatRequest:
 async def legal_chat(
     body: ChatRequest,
     request: Request,
+    response: Response,
     pipeline: WakilRAGPipeline = Depends(get_pipeline),
 ) -> ChatResponse:
     """Answer a Nepalese legal query using Hybrid RAG, optional live web search, and any configured LLM."""
     try:
         effective = _apply_admin_config(request, body)
-        return await pipeline.chat(effective)
+        resp = await pipeline.chat(effective)
+        response.headers["X-Wakil-Cache"] = "HIT" if resp.cache_hit else "MISS"
+        usage = resp.usage or {}
+        request.state.chat_telemetry = {
+            "language": _detect_query_lang(body.message, request.headers.get("x-wakil-language", "")),
+            "model_used": resp.model,
+            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage.get("completion_tokens") or 0),
+            "total_tokens": int(usage.get("total_tokens") or 0),
+            "used_rag": bool(resp.used_rag),
+            "used_nkp": bool(resp.used_nkp),
+            "used_web": bool(resp.used_web),
+        }
+        return resp
     except (LLMConfigurationError, LLMProviderError) as exc:
         raise_for_llm_error(exc)
     except ValueError as exc:
@@ -65,6 +109,8 @@ async def legal_chat_stream(
     pipeline: WakilRAGPipeline = Depends(get_pipeline),
 ) -> EventSourceResponse:
     """Stream grounded legal answers as SSE events: `meta`, `token`, and `done`."""
+    t0 = time.perf_counter()
+    lang = _detect_query_lang(body.message, request.headers.get("x-wakil-language", ""))
     try:
         effective = _apply_admin_config(request, body)
         generator = pipeline.chat_stream(effective)
@@ -81,13 +127,115 @@ async def legal_chat_stream(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    request.state.skip_auto_telemetry = True
+    store = getattr(request.app.state, "admin_store", None)
+    claims = getattr(request.state, "firebase_claims", None) or {}
+    app_ver = request.headers.get("x-wakil-app-version", "")
+    plat = request.headers.get("x-wakil-platform", "")
+
+    meta_state: dict = {
+        "model_used": "",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "used_rag": False,
+        "used_nkp": False,
+        "used_web": False,
+        "status_code": 200,
+        "error_code": "",
+    }
+
+    def _capture_event(ev: object) -> None:
+        if not isinstance(ev, dict):
+            return
+        kind = ev.get("event")
+        raw = ev.get("data")
+        if kind not in ("meta", "done", "error") or not isinstance(raw, str):
+            return
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            return
+        if kind == "error":
+            meta_state["status_code"] = 502
+            meta_state["error_code"] = str(payload.get("code") or "STREAM_ERROR")[:40]
+            return
+        if payload.get("model"):
+            meta_state["model_used"] = str(payload["model"])
+        for k in ("used_rag", "used_nkp", "used_web"):
+            if k in payload:
+                meta_state[k] = bool(payload[k])
+        usage = payload.get("usage")
+        if isinstance(usage, dict):
+            meta_state["prompt_tokens"] = int(usage.get("prompt_tokens") or 0)
+            meta_state["completion_tokens"] = int(usage.get("completion_tokens") or 0)
+            meta_state["total_tokens"] = int(usage.get("total_tokens") or 0)
+
     async def _event_stream():
-        yield first_event
-        async for event in generator:
-            yield event
+        try:
+            _capture_event(first_event)
+            yield first_event
+            async for event in generator:
+                _capture_event(event)
+                yield event
+        except Exception:
+            meta_state["status_code"] = 500
+            meta_state["error_code"] = "STREAM_ABORTED"
+            raise
+        finally:
+            if store is not None:
+                try:
+                    store.record_api_event(
+                        method="POST",
+                        path="/api/v1/chat/stream",
+                        status_code=int(meta_state["status_code"]),
+                        latency_ms=max(0, int(round((time.perf_counter() - t0) * 1000))),
+                        user_uid=str(claims.get("sub") or ""),
+                        user_email=str(claims.get("email") or ""),
+                        app_version=app_ver,
+                        platform=plat,
+                        language=lang,
+                        model_used=str(meta_state["model_used"]),
+                        prompt_tokens=int(meta_state["prompt_tokens"]),
+                        completion_tokens=int(meta_state["completion_tokens"]),
+                        total_tokens=int(meta_state["total_tokens"]),
+                        used_rag=bool(meta_state["used_rag"]),
+                        used_nkp=bool(meta_state["used_nkp"]),
+                        used_web=bool(meta_state["used_web"]),
+                        error_code=str(meta_state["error_code"]),
+                    )
+                except Exception:
+                    pass
 
     return EventSourceResponse(
         _event_stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/chat/feedback")
+async def submit_chat_feedback(
+    body: ChatFeedbackRequest,
+    request: Request,
+) -> dict:
+    """Record explicit user feedback (thumbs up/down or flagged report) for quality review."""
+    store = getattr(request.app.state, "admin_store", None)
+    if store is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Telemetry store is not initialized.",
+        )
+    claims = getattr(request.state, "firebase_claims", None) or {}
+    return store.record_feedback(
+        rating=body.rating,
+        user_uid=str(claims.get("sub") or ""),
+        user_email=str(claims.get("email") or ""),
+        chat_id=body.chat_id,
+        message_id=body.message_id,
+        reason=body.reason,
+        model_used=body.model_used,
+        query_excerpt=body.query_excerpt,
+        response_excerpt=body.response_excerpt,
+        citations=body.citations,
     )

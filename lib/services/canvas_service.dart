@@ -24,7 +24,7 @@ class CanvasService {
 
   Future<String> _resolveBaseUrl() async {
     final existing =
-        BackendDiscovery.configuredOverride ?? BackendDiscovery.active;
+        BackendDiscovery.active ?? BackendDiscovery.configuredOverride;
     if (existing != null && existing.trim().isNotEmpty) {
       return existing.trim().replaceAll(RegExp(r'/+$'), '');
     }

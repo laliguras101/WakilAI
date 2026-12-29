@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'firebase_bootstrap.dart';
+import 'gemini_dictation_engine.dart';
 import 'session_service.dart';
 
 /// Supported speech-to-text dictation locales for Wakil (`US-18`).
@@ -594,7 +595,7 @@ class DictationService extends ChangeNotifier {
     FirebaseFirestore? firestore,
     FirebaseAuth? firebaseAuth,
     DictationLocale initialLocale = DictationLocale.enUS,
-  }) : _primaryEngine = speechEngine ?? MethodChannelSpeechEngine(),
+  }) : _primaryEngine = speechEngine ?? GeminiLiveDictationEngine(),
        _fallbackEngine = fallbackEngine ?? FallbackSpeechEngine(),
        _keyValueStore = keyValueStore ?? ResilientSecureStorage(),
        _firestoreOverride = firestore,

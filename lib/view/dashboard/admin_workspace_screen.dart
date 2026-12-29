@@ -58,7 +58,10 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
   AdminRuntimeConfig _config = const AdminRuntimeConfig();
   List<AdminAuditEvent> _auditEvents = const <AdminAuditEvent>[];
   List<AdminObservedUser> _users = const <AdminObservedUser>[];
+  List<AdminFeedbackItem> _feedbackItems = const <AdminFeedbackItem>[];
+  Map<String, dynamic> _sttPool = const <String, dynamic>{};
   bool _firebaseAdminSdkConfigured = false;
+  String _firebaseAdminStatusNote = '';
   String _userQuery = '';
   String _userStatusFilter = 'all';
   bool _isSavingConfig = false;
@@ -199,7 +202,9 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         _metrics = data.metrics;
         _config = data.config;
         _auditEvents = data.recentEvents;
+        _sttPool = data.sttPool;
         _firebaseAdminSdkConfigured = data.firebaseAdminSdkConfigured;
+        _firebaseAdminStatusNote = data.firebaseAdminStatusNote;
         _isQdrantSynced = snap.isIndexSynced;
         _telemetryError = null;
         if (data.metrics.weeklyVolume.isNotEmpty) {
@@ -223,6 +228,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       await Future.wait(<Future<void>>[
         _loadCorpusQuietly(service),
         _loadUsersQuietly(service),
+        _loadFeedbackQuietly(service),
       ]);
     } catch (err) {
       if (!mounted) return;
@@ -241,6 +247,50 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         });
       }
     }
+  }
+
+  Future<void> _loadFeedbackQuietly(AdminBackendService service) async {
+    try {
+      final items = await service.listFeedback(onlyOpen: false, limit: 30);
+      if (!mounted) return;
+      setState(() {
+        _feedbackItems = items;
+      });
+    } catch (_) {
+      // Optional queue; do not block telemetry overview.
+    }
+  }
+
+  Future<void> _resolveFeedbackItem(AdminFeedbackItem item) async {
+    final service = _backendService;
+    if (service == null) return;
+    try {
+      await service.resolveFeedback(
+        id: item.id,
+        resolved: !item.resolved,
+        note: !item.resolved ? 'Reviewed in Admin Console' : '',
+      );
+      await _loadFeedbackQuietly(service);
+      _showToast(!item.resolved ? 'Marked resolved' : 'Reopened item');
+    } catch (err) {
+      _showToast('Feedback update failed: $err');
+    }
+  }
+
+  Future<void> _revokeUserSessions(AdminObservedUser user) async {
+    final service = _backendService;
+    if (service == null) return;
+    try {
+      await service.revokeUserSessions(user.uid);
+      _showToast('Revoked sessions for ${user.email.isNotEmpty ? user.email : user.uid}');
+    } catch (err) {
+      _showToast('Revoke failed: $err');
+    }
+  }
+
+  String _formatBreakdown(Map<String, int> map) {
+    if (map.isEmpty) return '—';
+    return map.entries.take(4).map((e) => '${e.key}: ${e.value}').join(' • ');
   }
 
   Future<void> _loadCorpusQuietly(AdminBackendService service) async {
@@ -1757,10 +1807,95 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     );
   }
 
+  Widget _buildOperationalInsightsCard() {
+    final m = _metrics;
+    if (m == null) return const SizedBox.shrink();
+    final sttModelsRaw = _sttPool['models'];
+    final sttSummary = sttModelsRaw is Map
+        ? sttModelsRaw.entries
+            .map((e) {
+              final v = e.value is Map ? e.value as Map : const <dynamic, dynamic>{};
+              return '${e.key}: ${v['healthy_keys'] ?? 0} ok';
+            })
+            .join(' • ')
+        : '—';
+    Widget row(String label, String val) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 4,
+                child: Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ),
+              Expanded(
+                flex: 6,
+                child: Text(
+                  val,
+                  textAlign: TextAlign.end,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceLow,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Operational Telemetry & STT Pool',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          row('Tokens (Today / Total)', '${_formatInt(m.dailyTokens)} / ${_formatInt(m.totalTokens)}'),
+          row('Est. Cost (USD)', '\$${m.dailyEstCostUsd.toStringAsFixed(4)} / \$${m.totalEstCostUsd.toStringAsFixed(4)}'),
+          row('Latency P50 / P95 / P99', '${m.p50LatencyMs} / ${m.p95LatencyMs} / ${m.p99LatencyMs} ms'),
+          row('Tool Hit Rates', 'RAG ${m.ragHitPct}% • NKP ${m.nkpHitPct}% • Web ${m.webHitPct}%'),
+          row('Feedback', '👍 ${m.feedbackUp} • 👎 ${m.feedbackDown} • ⚑ ${m.feedbackOpenReview} open'),
+          row('Models', _formatBreakdown(m.modelBreakdown)),
+          row('Languages', _formatBreakdown(m.languageBreakdown)),
+          row('Platforms / Versions', '${_formatBreakdown(m.platformBreakdown)} | ${_formatBreakdown(m.appVersionBreakdown)}'),
+          row('Errors', _formatBreakdown(m.errorCodeBreakdown)),
+          row('STT Usage', '${m.sttGeminiHits} Gemini • ${m.sttFallbackHits} fallback'),
+          row('STT Key Pool', sttSummary),
+          row(
+            'Firebase Admin SDK',
+            _firebaseAdminSdkConfigured
+                ? 'Connected'
+                : (_firebaseAdminStatusNote.isNotEmpty ? _firebaseAdminStatusNote : 'Observed API users only'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildQuickActions() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (_useLiveBackend && _metrics != null) _buildOperationalInsightsCard(),
         ElevatedButton(
           onPressed: _isReindexing ? null : _triggerIndexSync,
           style: ElevatedButton.styleFrom(
@@ -2171,6 +2306,10 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                         const SizedBox(height: 4),
                         Text(
                           '${_users[i].accountStatus} • ${_users[i].requestCount} reqs • ${_users[i].chatCount} chats'
+                          '${_users[i].totalTokens > 0 ? ' • ${_formatInt(_users[i].totalTokens)} tok (\$${_users[i].estCostUsd.toStringAsFixed(4)})' : ''}'
+                          '${_users[i].lastPlatform.isNotEmpty ? ' • ${_users[i].lastPlatform}' : ''}'
+                          '${_users[i].lastAppVersion.isNotEmpty ? ' ${_users[i].lastAppVersion}' : ''}'
+                          '${_users[i].lastLanguage.isNotEmpty ? ' • ${_users[i].lastLanguage}' : ''}'
                           '${_users[i].lastSeenAt.isNotEmpty ? ' • ${_formatShortTimestamp(_users[i].lastSeenAt)}' : ''}',
                           style: const TextStyle(
                             fontSize: 11,
@@ -2181,18 +2320,32 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                     ),
                   ),
                   if (!_users[i].isAdmin && _useLiveBackend)
-                    TextButton(
-                      onPressed: () => _toggleUserSuspension(_users[i]),
-                      child: Text(
-                        _users[i].suspended ? 'Reactivate' : 'Suspend',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: _users[i].suspended
-                              ? AppColors.textPrimary
-                              : AppColors.crimsonError,
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: () => _toggleUserSuspension(_users[i]),
+                          child: Text(
+                            _users[i].suspended ? 'Reactivate' : 'Suspend',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: _users[i].suspended
+                                  ? AppColors.textPrimary
+                                  : AppColors.crimsonError,
+                            ),
+                          ),
                         ),
-                      ),
+                        if (_firebaseAdminSdkConfigured && !_users[i].uid.startsWith('allowlist:'))
+                          TextButton(
+                            onPressed: () => _revokeUserSessions(_users[i]),
+                            child: const Text(
+                              'Revoke Sessions',
+                              style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                            ),
+                          ),
+                      ],
                     ),
                 ],
               ),
@@ -2363,6 +2516,76 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
           ),
           const SizedBox(height: 14),
         ],
+        const Text(
+          'Flagged Feedback Queue',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        if (_feedbackItems.isNotEmpty) ...[
+          for (int i = 0; i < _feedbackItems.length; i++) ...[
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: _feedbackItems[i].resolved
+                    ? AppColors.surfaceLow
+                    : AppColors.errorContainer,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${_feedbackItems[i].rating.toUpperCase()} • ${_feedbackItems[i].reason.isNotEmpty ? _feedbackItems[i].reason : 'User report'}',
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => _resolveFeedbackItem(_feedbackItems[i]),
+                        child: Text(
+                          _feedbackItems[i].resolved ? 'Reopen' : 'Resolve',
+                          style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_feedbackItems[i].queryExcerpt.isNotEmpty)
+                    Text(
+                      'Q: ${_feedbackItems[i].queryExcerpt}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, color: AppColors.textOnVariant),
+                    ),
+                  if (_feedbackItems[i].responseExcerpt.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        'A: ${_feedbackItems[i].responseExcerpt}',
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (i < _feedbackItems.length - 1) const SizedBox(height: 8),
+          ],
+        ] else
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceLow,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: const Text(
+              'No user-flagged or disliked responses.',
+              style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+            ),
+          ),
+        const SizedBox(height: 14),
         const Text(
           'Recent Audit Events',
           style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
