@@ -606,3 +606,53 @@ class FirebaseStateSync:
         except Exception as exc:
             logger.debug("FirebaseStateSync get_memory_prefs failed: %s", exc)
         return None
+
+    # ------------------------------------------------------------------
+    # Canvas Documents Sync (`/server_state/canvas_docs/{uid}/{doc_id}`)
+    # ------------------------------------------------------------------
+
+    def upsert_canvas_doc(self, user_id: str, doc: Mapping[str, Any]) -> None:
+        if not self.enabled or not user_id:
+            return
+        doc_id = str(doc.get("doc_id") or doc.get("id") or "").strip()
+        if not doc_id:
+            return
+        content_md = str(doc.get("content_markdown") or doc.get("contentMarkdown") or "")
+        word_count = int(doc.get("wordCount") or len(content_md.split())) if content_md.strip() else 0
+        payload = {
+            "id": doc_id,
+            "user_id": user_id,
+            "title": str(doc.get("title") or "Untitled Document").strip()[:200],
+            "docType": str(doc.get("doc_type") or doc.get("docType") or "document").strip()[:60],
+            "language": str(doc.get("language") or "EN").strip()[:12],
+            "wordCount": word_count,
+            "summary": str(doc.get("summary") or doc.get("change_summary") or "").strip()[:1000],
+            "citations": [str(c) for c in (doc.get("citations") or [])[:20]],
+            "chatId": str(doc.get("chat_id") or doc.get("chatId") or "").strip()[:128],
+            "contentMarkdown": content_md[:60000],
+            "updatedAt": str(doc.get("updated_at") or doc.get("updatedAt") or _utc_now_iso()),
+            "updated_by_node": self.node_id,
+        }
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("canvas_docs")
+            .collection(user_id)
+            .document(doc_id)
+            .set(payload, merge=True)
+        )
+
+    def list_canvas_docs(self, user_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        if not self.enabled or not user_id:
+            return []
+        try:
+            docs = (
+                self._client.collection("server_state")
+                .document("canvas_docs")
+                .collection(user_id)
+                .limit(limit)
+                .stream()
+            )
+            return [d.to_dict() or {} for d in docs]
+        except Exception as exc:
+            logger.debug("FirebaseStateSync list_canvas_docs failed: %s", exc)
+            return []
