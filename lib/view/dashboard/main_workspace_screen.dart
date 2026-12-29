@@ -112,6 +112,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   late bool _ownsDictationService;
   late UserMemoryService _memoryService;
   late final CanvasService _canvasService;
+  final Map<String, CanvasDocument> _canvasDocsCache =
+      <String, CanvasDocument>{};
+  String? _pendingLiveCanvasDocId;
   bool _isExtractingDocument = false;
   bool _isGeneratingCanvas = false;
   late String _language;
@@ -1511,6 +1514,9 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   chatId: _activeThreadId,
                   temporaryChat: _isTemporaryChat,
                   onLiveTurnCompleted: _handleLiveTurnCompleted,
+                  onLiveTurnCompletedWithMeta: _handleLiveTurnCompletedWithMeta,
+                  onOpenLiveCanvasDoc: (data) =>
+                      unawaited(_handleToolCanvasDoc(data, fromLive: false)),
                   chatHistoryProvider: _buildLiveHistorySnapshot,
                   onCreateDocument: () =>
                       unawaited(_openCreateCanvasDialog()),
@@ -1530,7 +1536,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   onMemoryEvent: (ev) =>
                       _memoryService.recordExternalMemoryEvent(ev),
                   onCanvasDoc: (data) =>
-                      unawaited(_handleToolCanvasDoc(data)),
+                      unawaited(_handleToolCanvasDoc(data, fromLive: true)),
                   onSubmit: () {
                     _chatService.pendingAttachments =
                         const <Map<String, String>>[];
@@ -1679,6 +1685,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         usedRag: message.usedRag,
         usedNkp: message.usedNkp,
         nkpPrecedents: message.nkpPrecedents,
+        hasCanvasDoc: message.hasCanvasDoc,
+        canvasDocId: message.canvasDocId,
         hasLaterUserMessage: hasLaterUserMessage,
       );
     }
@@ -1714,6 +1722,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         usedRag: message.usedRag,
         usedNkp: message.usedNkp,
         nkpPrecedents: message.nkpPrecedents,
+        hasCanvasDoc: message.hasCanvasDoc,
+        canvasDocId: message.canvasDocId,
         startedAtOverride: startedAtOverride,
         hasLaterUserMessage: hasLaterUserMessage,
       );
@@ -1813,11 +1823,43 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
   Future<void> _handleLiveTurnCompleted(
     String userText,
     String assistantText,
+  ) =>
+      _handleLiveTurnCompletedWithMeta(
+        userText,
+        assistantText,
+        const LiveTurnMeta(),
+      );
+
+  Future<void> _handleLiveTurnCompletedWithMeta(
+    String userText,
+    String assistantText,
+    LiveTurnMeta meta,
   ) async {
     final u = userText.trim();
     final a = assistantText.trim();
-    if (u.isEmpty && a.isEmpty) return;
+    String? linkedDocId;
+    if (meta.canvasDocs.isNotEmpty) {
+      linkedDocId = (meta.canvasDocs.last['doc_id'] ?? '').toString().trim();
+      if (linkedDocId.isEmpty) linkedDocId = null;
+    }
+    linkedDocId ??= _pendingLiveCanvasDocId;
+    final hasCanvas = linkedDocId != null && linkedDocId.isNotEmpty;
+    if (hasCanvas) {
+      _pendingLiveCanvasDocId = null;
+    }
+    if (u.isEmpty && a.isEmpty && !hasCanvas && meta.citations.isEmpty) return;
     if (!mounted) return;
+    final parsedDetails = parseStatuteCitationDetails(meta.citationDetails);
+    final parsedNkp = parseNkpPrecedents(meta.nkpPrecedents);
+    final effectiveCitations = <String>[
+      ...meta.citations,
+      for (final w in meta.webResults)
+        if ((w['url'] ?? '').toString().trim().isNotEmpty &&
+            !meta.citations.contains((w['title'] ?? w['url']).toString()))
+          (w['title'] ?? w['url']).toString().trim(),
+    ];
+    final effectiveHasRag = meta.usedRag || parsedDetails.isNotEmpty;
+    final effectiveHasNkp = meta.usedNkp || parsedNkp.isNotEmpty;
     if (_isTemporaryChat) {
       final now = DateTime.now().toUtc();
       setState(() {
@@ -1836,16 +1878,21 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
               flagged: false,
               createdAt: now,
             ),
-          if (a.isNotEmpty)
+          if (a.isNotEmpty || hasCanvas)
             ChatMessage(
               id: 'live_a_${now.microsecondsSinceEpoch + 1}',
               userId: _effectiveUserId,
               chatId: 'temp',
               sender: 'ASSISTANT',
-              content: a,
-              citations: const <String>[],
-              hasCanvasDoc: false,
-              canvasDocId: '',
+              content: a.isNotEmpty ? a : 'Drafted a document in Canvas.',
+              citations: effectiveCitations,
+              citationDetails: parsedDetails,
+              toolSteps: meta.toolSteps,
+              usedRag: effectiveHasRag,
+              usedNkp: effectiveHasNkp,
+              nkpPrecedents: parsedNkp,
+              hasCanvasDoc: hasCanvas,
+              canvasDocId: linkedDocId ?? '',
               flagged: false,
               createdAt: now.add(const Duration(milliseconds: 1)),
             ),
@@ -1859,10 +1906,26 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         _effectiveUserId,
         _activeThreadId ?? '',
         userText: u,
-        assistantText: a,
+        assistantText: a.isNotEmpty ? a : (hasCanvas ? 'Drafted a document in Canvas.' : ''),
         sender: 'VOICE',
         language: _language,
+        citations: effectiveCitations,
+        citationDetails: parsedDetails,
+        toolSteps: meta.toolSteps,
+        usedRag: effectiveHasRag,
+        usedNkp: effectiveHasNkp,
+        nkpPrecedents: parsedNkp,
+        hasCanvasDoc: hasCanvas,
+        canvasDocId: linkedDocId ?? '',
       );
+      if (hasCanvas) {
+        final cachedDoc = _canvasDocsCache[linkedDocId];
+        if (cachedDoc != null && cachedDoc.chatId != result.thread.id) {
+          final updatedDoc = cachedDoc.copyWith(chatId: result.thread.id);
+          _canvasDocsCache[updatedDoc.id] = updatedDoc;
+          unawaited(_canvasService.saveDocument(_effectiveUserId, updatedDoc));
+        }
+      }
       final persisted = await _chatService.loadMessages(
         _effectiveUserId,
         result.thread.id,
@@ -1880,7 +1943,21 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     }
   }
 
-  Future<void> _handleToolCanvasDoc(Map<String, dynamic> data) async {
+  Future<void> _openSavedCanvasById(String docId) async {
+    final cleanId = docId.trim();
+    if (cleanId.isEmpty) return;
+    var doc = _canvasDocsCache[cleanId];
+    doc ??= await _canvasService.getDocument(_effectiveUserId, cleanId);
+    if (doc != null) {
+      _canvasDocsCache[doc.id] = doc;
+      await _openCanvasDocument(doc);
+    }
+  }
+
+  Future<void> _handleToolCanvasDoc(
+    Map<String, dynamic> data, {
+    bool fromLive = false,
+  }) async {
     if (!mounted) return;
     final content = (data['content_markdown'] ?? '').toString().trim();
     if (content.isEmpty) return;
@@ -1911,8 +1988,15 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
       chatId: _activeThreadId ?? '',
       updatedAt: now,
     );
+    _canvasDocsCache[doc.id] = doc;
     await _canvasService.saveDocument(_effectiveUserId, doc);
     if (!mounted) return;
+    if (fromLive) {
+      // Keep the Live call open; link the doc into the active turn so the card appears in chat & library.
+      _pendingLiveCanvasDocId = doc.id;
+      setState(() {});
+      return;
+    }
     await _openCanvasDocument(doc);
   }
 
@@ -3027,6 +3111,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     bool usedRag = false,
     bool usedNkp = false,
     List<NkpPrecedentItem> nkpPrecedents = const <NkpPrecedentItem>[],
+    bool hasCanvasDoc = false,
+    String canvasDocId = '',
     DateTime? startedAtOverride,
     bool hasLaterUserMessage = false,
   }) {
@@ -3153,6 +3239,17 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                     citations: citations,
                   ),
                 ),
+              ),
+            ] else if (hasCanvasDoc && canvasDocId.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              CanvasDocumentCard(
+                key: ValueKey<String>('saved_canvas_card_$canvasDocId'),
+                title: _canvasDocsCache[canvasDocId]?.title ??
+                    _tr('Drafted Document', 'तयार पारिएको कागजात'),
+                docType: _canvasDocsCache[canvasDocId]?.docType ?? 'document',
+                wordCount: _canvasDocsCache[canvasDocId]?.wordCount ?? 0,
+                isStreaming: false,
+                onOpen: () => unawaited(_openSavedCanvasById(canvasDocId)),
               ),
             ],
             if (takeaways.isNotEmpty) ...[

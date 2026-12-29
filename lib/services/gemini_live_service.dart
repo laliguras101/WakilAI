@@ -8,6 +8,70 @@ import 'package:flutter/services.dart';
 import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 
+/// Sources, NKP precedents, tool steps, and Canvas drafts collected for one Live voice turn.
+class LiveTurnMeta {
+  final List<String> citations;
+  final List<Map<String, dynamic>> citationDetails;
+  final List<Map<String, dynamic>> webResults;
+  final List<Map<String, dynamic>> nkpPrecedents;
+  final List<String> toolSteps;
+  final bool usedRag;
+  final bool usedNkp;
+  final bool usedWeb;
+  final List<Map<String, dynamic>> canvasDocs;
+
+  const LiveTurnMeta({
+    this.citations = const <String>[],
+    this.citationDetails = const <Map<String, dynamic>>[],
+    this.webResults = const <Map<String, dynamic>>[],
+    this.nkpPrecedents = const <Map<String, dynamic>>[],
+    this.toolSteps = const <String>[],
+    this.usedRag = false,
+    this.usedNkp = false,
+    this.usedWeb = false,
+    this.canvasDocs = const <Map<String, dynamic>>[],
+  });
+
+  bool get isEmpty =>
+      citations.isEmpty &&
+      webResults.isEmpty &&
+      nkpPrecedents.isEmpty &&
+      canvasDocs.isEmpty &&
+      toolSteps.isEmpty;
+
+  factory LiveTurnMeta.fromJson(Map<String, dynamic> json) {
+    List<String> strList(String key) {
+      final raw = json[key];
+      if (raw is! List) return const <String>[];
+      return raw
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+    }
+
+    List<Map<String, dynamic>> mapList(String key) {
+      final raw = json[key];
+      if (raw is! List) return const <Map<String, dynamic>>[];
+      return raw
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(growable: false);
+    }
+
+    return LiveTurnMeta(
+      citations: strList('citations'),
+      citationDetails: mapList('citation_details'),
+      webResults: mapList('web_results'),
+      nkpPrecedents: mapList('nkp_precedents'),
+      toolSteps: strList('tool_steps'),
+      usedRag: json['used_rag'] == true,
+      usedNkp: json['used_nkp'] == true,
+      usedWeb: json['used_web'] == true,
+      canvasDocs: mapList('canvas_docs'),
+    );
+  }
+}
+
 /// Lifecycle state of a realtime Gemini Live voice session.
 enum GeminiLiveStatus {
   /// No session is running.
@@ -162,6 +226,19 @@ class GeminiLiveService extends ChangeNotifier {
   void Function(Map<String, dynamic> event)? onMemoryEvent;
   void Function(Map<String, dynamic> doc)? onCanvasDoc;
   void Function(String userText, String assistantText)? onTurnCompleted;
+  void Function(String userText, String assistantText, LiveTurnMeta meta)?
+      onTurnCompletedWithMeta;
+
+  LiveTurnMeta _currentTurnMeta = const LiveTurnMeta();
+  final List<Map<String, dynamic>> _sessionDraftedDocs =
+      <Map<String, dynamic>>[];
+
+  /// Sources and tools gathered during the active Live turn.
+  LiveTurnMeta get currentTurnMeta => _currentTurnMeta;
+
+  /// All Canvas documents drafted during the current Live session.
+  List<Map<String, dynamic>> get sessionDraftedDocs =>
+      List<Map<String, dynamic>>.unmodifiable(_sessionDraftedDocs);
 
   static final RegExp _liveCanvasTagRe = RegExp(
     r'</?\s*(?:canvas-doc|canvas|doc|document|thinking|thought)\b[^>]*>',
@@ -176,9 +253,11 @@ class GeminiLiveService extends ChangeNotifier {
   void _emitTurnIfPresent({bool resetUser = true, bool resetAssistant = true}) {
     final u = _turnUserBuffer.trim();
     final a = _stripLiveMarkupTags(_turnAssistantBuffer).trim();
+    final meta = _currentTurnMeta;
     if (resetUser) _turnUserBuffer = '';
     if (resetAssistant) _turnAssistantBuffer = '';
-    if (u.isNotEmpty || a.isNotEmpty) {
+    _currentTurnMeta = const LiveTurnMeta();
+    if (u.isNotEmpty || a.isNotEmpty || !meta.isEmpty) {
       final key = _chatKey(_lastChatId, _lastTemporaryChat);
       final delta = (u.isNotEmpty ? 1 : 0) + (a.isNotEmpty ? 1 : 0);
       _lastHistoryCountByChatId[key] =
@@ -188,7 +267,11 @@ class GeminiLiveService extends ChangeNotifier {
         if (u.isNotEmpty) {'role': 'user', 'text': u},
         if (a.isNotEmpty) {'role': 'assistant', 'text': a},
       ];
-      onTurnCompleted?.call(u, a);
+      if (onTurnCompletedWithMeta != null) {
+        onTurnCompletedWithMeta!.call(u, a, meta);
+      } else {
+        onTurnCompleted?.call(u, a);
+      }
     }
   }
 
@@ -230,6 +313,8 @@ class GeminiLiveService extends ChangeNotifier {
     _assistantTranscript = '';
     _turnUserBuffer = '';
     _turnAssistantBuffer = '';
+    _currentTurnMeta = const LiveTurnMeta();
+    _sessionDraftedDocs.clear();
     _level = 0;
     _muted = false;
     _setStatus(GeminiLiveStatus.connecting);
@@ -618,6 +703,8 @@ class GeminiLiveService extends ChangeNotifier {
     _assistantTranscript = '';
     _turnUserBuffer = '';
     _turnAssistantBuffer = '';
+    _currentTurnMeta = const LiveTurnMeta();
+    _sessionDraftedDocs.clear();
     _userTurnFinished = false;
     _assistantTurnFinished = false;
     _attachments.clear();
@@ -848,10 +935,38 @@ class GeminiLiveService extends ChangeNotifier {
           onMemoryEvent?.call(Map<String, dynamic>.from(ev));
         }
         break;
+      case 'turnSources':
+      case 'turnMeta':
+        _currentTurnMeta = LiveTurnMeta.fromJson(frame);
+        notifyListeners();
+        break;
       case 'canvasDoc':
         final doc = frame['document'];
         if (doc is Map) {
-          onCanvasDoc?.call(Map<String, dynamic>.from(doc));
+          final mapDoc = Map<String, dynamic>.from(doc);
+          final id = (mapDoc['doc_id'] ?? '').toString();
+          if (id.isNotEmpty) {
+            _sessionDraftedDocs.removeWhere(
+              (d) => (d['doc_id'] ?? '').toString() == id,
+            );
+          }
+          _sessionDraftedDocs.add(mapDoc);
+          _currentTurnMeta = LiveTurnMeta(
+            citations: _currentTurnMeta.citations,
+            citationDetails: _currentTurnMeta.citationDetails,
+            webResults: _currentTurnMeta.webResults,
+            nkpPrecedents: _currentTurnMeta.nkpPrecedents,
+            toolSteps: _currentTurnMeta.toolSteps,
+            usedRag: _currentTurnMeta.usedRag,
+            usedNkp: _currentTurnMeta.usedNkp,
+            usedWeb: _currentTurnMeta.usedWeb,
+            canvasDocs: <Map<String, dynamic>>[
+              ..._currentTurnMeta.canvasDocs,
+              mapDoc,
+            ],
+          );
+          onCanvasDoc?.call(mapDoc);
+          notifyListeners();
         }
         break;
       default:

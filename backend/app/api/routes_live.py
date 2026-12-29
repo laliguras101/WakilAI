@@ -29,6 +29,7 @@ from app.config import Settings, get_settings
 from app.firebase_auth import verify_firebase_id_token
 from app.llm.prompts import build_wakil_system_prompt
 from app.llm.tools import ToolRunState, gemini_function_declarations
+from app.nepal_time import nepal_date_context
 
 logger = logging.getLogger(__name__)
 
@@ -249,7 +250,7 @@ def _system_instruction(language: str, memory_block: str = "", history_block: st
         web_mode="auto",
         allow_canvas_tags=False,
         extra_instruction="\n\n".join(extra_parts),
-        today=date.today().isoformat(),
+        today=nepal_date_context().prompt_line,
     )
 
 
@@ -439,6 +440,34 @@ def _translate_server_message(payload: dict[str, Any], model_name: str) -> list[
     return out
 
 
+def _serialize_live_sources(tool_state: ToolRunState) -> dict[str, Any]:
+    """Serialize gathered citations, NKP precedents, web results, and steps for Live WS clients."""
+    citation_labels: list[str] = []
+    citation_details: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+    for c in tool_state.citations:
+        label = (c.citation_label or c.act_name or c.title or "").strip()
+        if label and label not in seen_labels:
+            seen_labels.add(label)
+            citation_labels.append(label)
+        citation_details.append(c.model_dump(mode="json") if hasattr(c, "model_dump") else dict(c))
+    web_items = [
+        w.model_dump(mode="json") if hasattr(w, "model_dump") else dict(w)
+        for w in tool_state.web_results
+    ]
+    return {
+        "citations": citation_labels,
+        "citation_details": citation_details,
+        "web_results": web_items,
+        "nkp_precedents": list(tool_state.nkp_precedents),
+        "tool_steps": list(tool_state.tool_steps),
+        "used_rag": bool(tool_state.rag_called and tool_state.citations),
+        "used_nkp": bool(tool_state.nkp_precedents),
+        "used_web": bool(tool_state.web_called and tool_state.web_results),
+        "canvas_docs": list(tool_state.canvas_documents),
+    }
+
+
 async def _handle_live_tool_call(
     ws: WebSocket,
     upstream: Any,
@@ -455,6 +484,9 @@ async def _handle_live_tool_call(
         return
     prior_events = len(tool_state.memory_events)
     prior_canvas = len(tool_state.canvas_documents)
+    prior_citations = len(tool_state.citations)
+    prior_web = len(tool_state.web_results)
+    prior_nkp = len(tool_state.nkp_precedents)
     responses: list[dict[str, Any]] = []
     for fc in function_calls:
         if not isinstance(fc, dict):
@@ -493,10 +525,37 @@ async def _handle_live_tool_call(
             entry["id"] = call_id
         responses.append(entry)
 
+    # Enrich Live statutory queries with matching NKP precedents (parity with text chat).
+    if (
+        pipeline is not None
+        and len(tool_state.citations) > prior_citations
+        and hasattr(pipeline, "_search_nkp_background")
+    ):
+        q_hint = ""
+        for fc in function_calls:
+            if isinstance(fc, dict) and isinstance(fc.get("args"), dict) and fc["args"].get("query"):
+                q_hint = str(fc["args"]["query"])
+                break
+        if q_hint:
+            try:
+                nkp_hits = await pipeline._search_nkp_background(q_hint, max_results=4)
+                if nkp_hits:
+                    tool_state.nkp_called = True
+                    tool_state.add_nkp_precedents(nkp_hits)
+                    tool_state.add_step(f"Found {len(nkp_hits)} NKP precedent(s)")
+            except Exception:
+                pass
+
     for ev in tool_state.memory_events[prior_events:]:
         await _send_client(ws, {"type": "memoryUpdated", "event": ev})
     for doc in tool_state.canvas_documents[prior_canvas:]:
         await _send_client(ws, {"type": "canvasDoc", "document": doc})
+    if (
+        len(tool_state.citations) > prior_citations
+        or len(tool_state.web_results) > prior_web
+        or len(tool_state.nkp_precedents) > prior_nkp
+    ):
+        await _send_client(ws, {"type": "turnSources", **_serialize_live_sources(tool_state)})
 
     if responses:
         await upstream.send(
@@ -769,6 +828,15 @@ async def live_voice_ws(
                             tag_stripper.reset()
                             u_text = "".join(turn_user_parts).strip()
                             a_text = _strip_live_markup_tags("".join(turn_assistant_parts)).strip()
+                            # Forward accumulated turn sources & Canvas docs before turnComplete so client persists them.
+                            if (
+                                tool_state.citations
+                                or tool_state.web_results
+                                or tool_state.nkp_precedents
+                                or tool_state.canvas_documents
+                                or tool_state.tool_steps
+                            ):
+                                await _send_client(ws, {"type": "turnMeta", **_serialize_live_sources(tool_state)})
                             if memory_enabled and pipeline is not None:
                                 try:
                                     if not pipeline.memory_store.get_prefs(resolved_uid)["memory_paused"]:
@@ -776,8 +844,16 @@ async def live_voice_ws(
                                             pipeline.memory_store.index_turn(resolved_uid, resolved_chat_id, "user", u_text)
                                         if a_text:
                                             pipeline.memory_store.index_turn(resolved_uid, resolved_chat_id, "assistant", a_text)
+                                        if u_text:
+                                            promoted = pipeline.memory_store.compress_session_to_memory(
+                                                resolved_uid,
+                                                [{"role": "voice", "text": u_text}],
+                                            )
+                                            for ev in promoted:
+                                                await _send_client(ws, {"type": "memoryUpdated", "event": ev})
                                 except Exception:
                                     pass
+                            tool_state = ToolRunState()
                             turn_user_parts.clear()
                             turn_assistant_parts.clear()
                         elif f_type == "interrupted":
