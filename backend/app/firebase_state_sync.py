@@ -1,0 +1,524 @@
+"""Shared cluster-wide Firestore state sync powered by Firebase Admin SDK.
+
+Synchronizes the maximum practical operational state across all active WakilAI
+servers without fragile peer-to-peer SQLite replication:
+  - `/server_state/config`                       : shared runtime guardrails & maintenance mode
+  - `/server_state/users/items/{uid}`            : shared observed user directory & suspension
+  - `/server_state/feedback/items/{id}`          : shared user-flagged / disliked queue (no `up` excerpts)
+  - `/server_state/audit_events/items/{id}`      : shared audit, error, config & corpus events
+  - `/server_state/daily_metrics/items/{date}`   : cluster-wide atomic metric/token/cost/STT rollups
+  - `/server_state/nodes/items/{node_id}`        : live server heartbeat, corpus_version & key-pool health
+  - `/server_state/cases/{uid}/items/{case_id}`  : synced court case & peshi/tarekh/myad tracker
+
+Client access to `/server_state/**` stays denied by Firestore's default-deny rule;
+only backend servers holding the Admin SDK service account JSON read/write here.
+When `FIREBASE_SERVICE_ACCOUNT_PATH` is not configured, every call is a clean no-op
+and each server falls back seamlessly to local SQLite.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import socket
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from typing import Any, Mapping, Optional
+
+logger = logging.getLogger(__name__)
+
+_SAFE_KEY_RE = re.compile(r"[^a-zA-Z0-9_\-:.]")
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _safe_map_key(raw: str) -> str:
+    cleaned = _SAFE_KEY_RE.sub("_", (raw or "").strip())[:64]
+    return cleaned or "unknown"
+
+
+def _default_node_id(configured: Optional[str]) -> str:
+    raw = (configured or "").strip() or socket.gethostname() or "wakil-node"
+    return _SAFE_KEY_RE.sub("-", raw).strip("-")[:48] or "wakil-node"
+
+
+class _DefaultIncrement:
+    """Fallback increment sentinel used only when `google.cloud.firestore` isn't imported (tests)."""
+
+    def __init__(self, value: int | float) -> None:
+        self.value = value
+
+
+def _firestore_increment(value: int | float) -> Any:
+    try:
+        from google.cloud import firestore as gc_firestore  # type: ignore
+
+        return gc_firestore.Increment(value)
+    except Exception:
+        return _DefaultIncrement(value)
+
+
+class FirebaseStateSync:
+    """Thread-safe, non-blocking Firestore state mirror for multi-server WakilAI deployments."""
+
+    def __init__(
+        self,
+        *,
+        firestore_client: Any = None,
+        node_id: Optional[str] = None,
+        public_url: Optional[str] = None,
+        enabled: bool = True,
+        cache_ttl_seconds: float = 15.0,
+    ) -> None:
+        self._client = firestore_client if enabled else None
+        self.node_id = _default_node_id(node_id)
+        self.public_url = (public_url or "").strip().rstrip("/")
+        self._cache_ttl = max(1.0, float(cache_ttl_seconds))
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="wakil-fb-sync")
+        self._lock = threading.Lock()
+        self._config_cache: Optional[dict[str, Any]] = None
+        self._config_fetched_at = 0.0
+        self._closed = False
+
+    @property
+    def enabled(self) -> bool:
+        return self._client is not None and not self._closed
+
+    @property
+    def status_note(self) -> str:
+        if self.enabled:
+            return f"Cluster Firestore sync active (node={self.node_id})"
+        return "Local SQLite only (mount FIREBASE_SERVICE_ACCOUNT_PATH to sync across servers)"
+
+    def _submit(self, fn: Any, *args: Any, **kwargs: Any) -> None:
+        if not self.enabled:
+            return
+        try:
+            self._pool.submit(self._run_safe, fn, *args, **kwargs)
+        except Exception as exc:
+            logger.debug("FirebaseStateSync submit skipped: %s", exc)
+
+    @staticmethod
+    def _run_safe(fn: Any, *args: Any, **kwargs: Any) -> None:
+        try:
+            fn(*args, **kwargs)
+        except Exception as exc:
+            logger.warning("FirebaseStateSync background write failed: %s", exc)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+        try:
+            self._pool.shutdown(wait=False, cancel_futures=False)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # Shared Runtime Config (`/server_state/config`)
+    # ------------------------------------------------------------------
+
+    def get_config(self) -> Optional[dict[str, Any]]:
+        if not self.enabled:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            if self._config_cache is not None and (now - self._config_fetched_at) < self._cache_ttl:
+                return dict(self._config_cache)
+        try:
+            snap = self._client.collection("server_state").document("config").get()
+            if getattr(snap, "exists", False):
+                data = snap.to_dict() or {}
+                with self._lock:
+                    self._config_cache = dict(data)
+                    self._config_fetched_at = time.monotonic()
+                return dict(data)
+        except Exception as exc:
+            logger.debug("FirebaseStateSync get_config failed: %s", exc)
+        return None
+
+    def push_config(self, config: Mapping[str, Any], *, actor_email: str = "") -> None:
+        if not self.enabled:
+            return
+        payload = {
+            **dict(config),
+            "updated_at": _utc_now_iso(),
+            "updated_by": (actor_email or "")[:200],
+            "updated_by_node": self.node_id,
+        }
+        with self._lock:
+            self._config_cache = dict(payload)
+            self._config_fetched_at = time.monotonic()
+        self._submit(
+            lambda: self._client.collection("server_state").document("config").set(payload, merge=True)
+        )
+
+    # ------------------------------------------------------------------
+    # Shared Users Directory (`/server_state/users/items/{uid}`)
+    # ------------------------------------------------------------------
+
+    def record_user_seen(
+        self,
+        *,
+        uid: str,
+        email: str = "",
+        display_name: str = "",
+        email_verified: bool = False,
+        is_chat: bool = False,
+    ) -> None:
+        if not self.enabled or not uid:
+            return
+        payload: dict[str, Any] = {
+            "uid": uid,
+            "last_seen_at": _utc_now_iso(),
+            "last_node_id": self.node_id,
+            "request_count": _firestore_increment(1),
+        }
+        if is_chat:
+            payload["chat_count"] = _firestore_increment(1)
+        if email:
+            payload["email"] = email.strip().lower()
+        if display_name:
+            payload["display_name"] = display_name.strip()
+        if email_verified:
+            payload["email_verified"] = True
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("users")
+            .collection("items")
+            .document(uid)
+            .set(payload, merge=True)
+        )
+
+    def push_user_moderation(
+        self,
+        *,
+        uid: str,
+        suspended: Optional[bool] = None,
+        note: Optional[str] = None,
+    ) -> None:
+        if not self.enabled or not uid:
+            return
+        payload: dict[str, Any] = {"uid": uid, "updated_at": _utc_now_iso()}
+        if suspended is not None:
+            payload["suspended"] = bool(suspended)
+        if note is not None:
+            payload["note"] = note.strip()[:500]
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("users")
+            .collection("items")
+            .document(uid)
+            .set(payload, merge=True)
+        )
+
+    def list_users(self, *, limit: int = 500) -> Optional[list[dict[str, Any]]]:
+        if not self.enabled:
+            return None
+        try:
+            docs = (
+                self._client.collection("server_state")
+                .document("users")
+                .collection("items")
+                .limit(limit)
+                .stream()
+            )
+            return [d.to_dict() or {} for d in docs]
+        except Exception as exc:
+            logger.debug("FirebaseStateSync list_users failed: %s", exc)
+            return None
+
+    # ------------------------------------------------------------------
+    # Cluster-Wide Daily Metrics Rollup (`/server_state/daily_metrics/items/{date}`)
+    # ------------------------------------------------------------------
+
+    def record_api_event(
+        self,
+        *,
+        date_key: str,
+        is_chat: bool,
+        is_error: bool,
+        latency_ms: int,
+        user_uid: str = "",
+        app_version: str = "",
+        platform: str = "",
+        language: str = "",
+        model_used: str = "",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int = 0,
+        est_cost_usd: float = 0.0,
+        used_rag: bool = False,
+        used_nkp: bool = False,
+        used_web: bool = False,
+        error_code: str = "",
+    ) -> None:
+        if not self.enabled:
+            return
+        update: dict[str, Any] = {
+            "date_key": date_key,
+            "updated_at": _utc_now_iso(),
+            "total_requests": _firestore_increment(1),
+            "latency_sum_ms": _firestore_increment(max(0, int(latency_ms))),
+            f"nodes.{_safe_map_key(self.node_id)}": _firestore_increment(1),
+        }
+        if is_chat:
+            update["total_chats"] = _firestore_increment(1)
+            if used_rag:
+                update["rag_chats"] = _firestore_increment(1)
+            if used_nkp:
+                update["nkp_chats"] = _firestore_increment(1)
+            if used_web:
+                update["web_chats"] = _firestore_increment(1)
+        if is_error:
+            update["total_errors"] = _firestore_increment(1)
+        if prompt_tokens:
+            update["prompt_tokens"] = _firestore_increment(int(prompt_tokens))
+        if completion_tokens:
+            update["completion_tokens"] = _firestore_increment(int(completion_tokens))
+        if total_tokens:
+            update["total_tokens"] = _firestore_increment(int(total_tokens))
+        if est_cost_usd:
+            update["est_cost_usd"] = _firestore_increment(round(float(est_cost_usd), 6))
+        if model_used:
+            update[f"models.{_safe_map_key(model_used)}"] = _firestore_increment(1)
+        if language:
+            update[f"languages.{_safe_map_key(language)}"] = _firestore_increment(1)
+        if platform:
+            update[f"platforms.{_safe_map_key(platform)}"] = _firestore_increment(1)
+        if app_version:
+            update[f"app_versions.{_safe_map_key(app_version)}"] = _firestore_increment(1)
+        if error_code:
+            update[f"error_codes.{_safe_map_key(error_code)}"] = _firestore_increment(1)
+
+        def _write() -> None:
+            self._client.collection("server_state").document("daily_metrics").collection("items").document(
+                date_key
+            ).set(update, merge=True)
+            if user_uid and (total_tokens or est_cost_usd or platform or app_version or language):
+                u_patch: dict[str, Any] = {
+                    "uid": user_uid,
+                    "last_node_id": self.node_id,
+                    "last_seen_at": _utc_now_iso(),
+                }
+                if total_tokens:
+                    u_patch["total_tokens"] = _firestore_increment(int(total_tokens))
+                if est_cost_usd:
+                    u_patch["est_cost_usd"] = _firestore_increment(round(float(est_cost_usd), 6))
+                if platform:
+                    u_patch["last_platform"] = platform
+                if app_version:
+                    u_patch["last_app_version"] = app_version
+                if language:
+                    u_patch["last_language"] = language
+                self._client.collection("server_state").document("users").collection("items").document(
+                    user_uid
+                ).set(u_patch, merge=True)
+
+        self._submit(_write)
+
+    def record_stt_event(self, *, date_key: str, used_fallback: bool, ok: bool) -> None:
+        if not self.enabled:
+            return
+        patch: dict[str, Any] = {
+            "date_key": date_key,
+            "stt_total": _firestore_increment(1),
+        }
+        if not used_fallback and ok:
+            patch["stt_gemini_hits"] = _firestore_increment(1)
+        if used_fallback:
+            patch["stt_fallback_hits"] = _firestore_increment(1)
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("daily_metrics")
+            .collection("items")
+            .document(date_key)
+            .set(patch, merge=True)
+        )
+
+    def get_daily_metrics(self, date_keys: list[str]) -> Optional[list[dict[str, Any]]]:
+        if not self.enabled:
+            return None
+        out: list[dict[str, Any]] = []
+        try:
+            col = self._client.collection("server_state").document("daily_metrics").collection("items")
+            for dk in date_keys:
+                snap = col.document(dk).get()
+                if getattr(snap, "exists", False):
+                    out.append(snap.to_dict() or {})
+            return out
+        except Exception as exc:
+            logger.debug("FirebaseStateSync get_daily_metrics failed: %s", exc)
+            return None
+
+    # ------------------------------------------------------------------
+    # Shared Feedback Queue & Audit Log
+    # ------------------------------------------------------------------
+
+    def record_feedback(self, item: Mapping[str, Any]) -> None:
+        if not self.enabled:
+            return
+        rating = str(item.get("rating") or "").lower()
+        doc_id = f"{self.node_id}_{item.get('id') or uuid.uuid4().hex[:8]}"
+        keep_excerpt = rating in ("down", "flag")
+        payload = {
+            "doc_id": doc_id,
+            "node_id": self.node_id,
+            "local_id": int(item.get("id") or 0),
+            "ts_iso": str(item.get("ts_iso") or _utc_now_iso()),
+            "user_uid": str(item.get("user_uid") or ""),
+            "user_email": str(item.get("user_email") or ""),
+            "chat_id": str(item.get("chat_id") or ""),
+            "message_id": str(item.get("message_id") or ""),
+            "rating": rating,
+            "reason": str(item.get("reason") or "")[:400],
+            "model_used": str(item.get("model_used") or "")[:80],
+            "query_excerpt": str(item.get("query_excerpt") or "")[:600] if keep_excerpt else "",
+            "response_excerpt": str(item.get("response_excerpt") or "")[:1200] if keep_excerpt else "",
+            "citations": list(item.get("citations") or [])[:10] if keep_excerpt else [],
+            "resolved": bool(item.get("resolved", rating == "up")),
+            "resolution_note": str(item.get("resolution_note") or "")[:400],
+            "resolved_at": str(item.get("resolved_at") or ""),
+            "resolved_by": str(item.get("resolved_by") or ""),
+        }
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("feedback")
+            .collection("items")
+            .document(doc_id)
+            .set(payload, merge=True)
+        )
+        uid = payload["user_uid"]
+        if uid and rating in ("up", "down", "flag"):
+            field = "feedback_up" if rating == "up" else ("feedback_flags" if rating == "flag" else "feedback_down")
+            self._submit(
+                lambda: self._client.collection("server_state")
+                .document("users")
+                .collection("items")
+                .document(uid)
+                .set({"uid": uid, field: _firestore_increment(1)}, merge=True)
+            )
+
+    def record_audit_event(
+        self,
+        *,
+        code: str,
+        title: str,
+        actor_email: str = "",
+        is_alert: bool = False,
+    ) -> None:
+        if not self.enabled:
+            return
+        doc_id = f"{int(time.time() * 1000)}_{self.node_id}_{uuid.uuid4().hex[:6]}"
+        payload = {
+            "id": doc_id,
+            "node_id": self.node_id,
+            "ts_iso": _utc_now_iso(),
+            "code": code.upper()[:16],
+            "title": title[:300],
+            "actor_email": actor_email[:200],
+            "is_alert": bool(is_alert),
+        }
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("audit_events")
+            .collection("items")
+            .document(doc_id)
+            .set(payload)
+        )
+
+    # ------------------------------------------------------------------
+    # Live Node Heartbeat & Registry Sync
+    # ------------------------------------------------------------------
+
+    def push_node_heartbeat(self, info: Mapping[str, Any]) -> None:
+        if not self.enabled:
+            return
+        payload = {
+            **dict(info),
+            "node_id": self.node_id,
+            "public_url": self.public_url,
+            "last_heartbeat_at": _utc_now_iso(),
+        }
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("nodes")
+            .collection("items")
+            .document(self.node_id)
+            .set(payload, merge=True)
+        )
+
+    def list_nodes(self) -> list[dict[str, Any]]:
+        if not self.enabled:
+            return []
+        try:
+            docs = (
+                self._client.collection("server_state")
+                .document("nodes")
+                .collection("items")
+                .stream()
+            )
+            return [d.to_dict() or {} for d in docs]
+        except Exception as exc:
+            logger.debug("FirebaseStateSync list_nodes failed: %s", exc)
+            return []
+
+    def sync_public_registry(self, *, max_age_minutes: int = 10) -> dict[str, Any]:
+        """Publish recently active HTTPS node URLs into `/app_config/backend_nodes`."""
+        if not self.enabled:
+            return {"synced": False, "reason": "firebase_state_sync_disabled", "urls": []}
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(1, max_age_minutes))
+        urls: list[str] = []
+        for node in self.list_nodes():
+            url = str(node.get("public_url") or "").strip().rstrip("/")
+            if not url.startswith("https://"):
+                continue
+            hb = str(node.get("last_heartbeat_at") or "").strip()
+            try:
+                if hb and datetime.fromisoformat(hb.replace("Z", "+00:00")) < cutoff:
+                    continue
+            except Exception:
+                continue
+            if url not in urls:
+                urls.append(url)
+            if len(urls) >= 20:
+                break
+        if not urls:
+            return {"synced": False, "reason": "no_active_https_nodes", "urls": []}
+        self._client.collection("app_config").document("backend_nodes").set(
+            {"urls": urls, "updatedAt": datetime.now(timezone.utc)},
+            merge=True,
+        )
+        return {"synced": True, "urls": urls}
+
+    # ------------------------------------------------------------------
+    # Court Case Sync (`/server_state/cases/{uid}/items/{case_id}`)
+    # ------------------------------------------------------------------
+
+    def upsert_case(self, user_id: str, case: Mapping[str, Any]) -> None:
+        if not self.enabled or not user_id or not case.get("id"):
+            return
+        cid = str(case["id"])
+        payload = {**dict(case), "updated_by_node": self.node_id}
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("cases")
+            .collection(user_id)
+            .document(cid)
+            .set(payload, merge=True)
+        )
+
+    def delete_case(self, user_id: str, case_id: str) -> None:
+        if not self.enabled or not user_id or not case_id:
+            return
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("cases")
+            .collection(user_id)
+            .document(case_id)
+            .delete()
+        )

@@ -19,6 +19,8 @@ class AdminTelemetrySnapshot {
   final int qdrantPoints;
   final int bm25Docs;
   final int corpusDocuments;
+  final String nodeId;
+  final String corpusVersion;
   final String embeddingProvider;
   final String embeddingModel;
   final int embeddingDim;
@@ -41,6 +43,8 @@ class AdminTelemetrySnapshot {
     required this.qdrantPoints,
     required this.bm25Docs,
     required this.corpusDocuments,
+    this.nodeId = '',
+    this.corpusVersion = '',
     required this.embeddingProvider,
     required this.embeddingModel,
     required this.embeddingDim,
@@ -100,6 +104,8 @@ class AdminTelemetrySnapshot {
       qdrantPoints: readInt('qdrant_points'),
       bm25Docs: readInt('bm25_docs'),
       corpusDocuments: readInt('corpus_documents'),
+      nodeId: readStr('node_id'),
+      corpusVersion: readStr('corpus_version'),
       embeddingProvider: readStr('embedding_provider', 'unknown'),
       embeddingModel: readStr('embedding_model', 'unknown'),
       embeddingDim: readInt('embedding_dim'),
@@ -177,6 +183,8 @@ class AdminMetrics {
   final Map<String, int> platformBreakdown;
   final Map<String, int> appVersionBreakdown;
   final Map<String, int> errorCodeBreakdown;
+  final Map<String, int> nodeBreakdown;
+  final bool clusterSynced;
   final int feedbackUp;
   final int feedbackDown;
   final int feedbackFlagged;
@@ -216,6 +224,8 @@ class AdminMetrics {
     this.platformBreakdown = const <String, int>{},
     this.appVersionBreakdown = const <String, int>{},
     this.errorCodeBreakdown = const <String, int>{},
+    this.nodeBreakdown = const <String, int>{},
+    this.clusterSynced = false,
     this.feedbackUp = 0,
     this.feedbackDown = 0,
     this.feedbackFlagged = 0,
@@ -280,6 +290,8 @@ class AdminMetrics {
       platformBreakdown: readMap('platform_breakdown'),
       appVersionBreakdown: readMap('app_version_breakdown'),
       errorCodeBreakdown: readMap('error_code_breakdown'),
+      nodeBreakdown: readMap('node_breakdown'),
+      clusterSynced: json['cluster_synced'] == true,
       feedbackUp: (fbMap['up'] as num?)?.toInt() ?? 0,
       feedbackDown: (fbMap['down'] as num?)?.toInt() ?? 0,
       feedbackFlagged: (fbMap['flagged'] as num?)?.toInt() ?? 0,
@@ -513,6 +525,10 @@ class AdminDashboardData {
   final List<AdminAuditEvent> recentEvents;
   final bool firebaseAdminSdkConfigured;
   final String firebaseAdminStatusNote;
+  final bool firebaseStateSyncEnabled;
+  final String firebaseStateSyncNote;
+  final String nodeId;
+  final String corpusVersion;
   final Map<String, dynamic> sttPool;
 
   const AdminDashboardData({
@@ -522,6 +538,10 @@ class AdminDashboardData {
     required this.recentEvents,
     this.firebaseAdminSdkConfigured = false,
     this.firebaseAdminStatusNote = '',
+    this.firebaseStateSyncEnabled = false,
+    this.firebaseStateSyncNote = '',
+    this.nodeId = '',
+    this.corpusVersion = '',
     this.sttPool = const <String, dynamic>{},
   });
 
@@ -561,6 +581,12 @@ class AdminDashboardData {
           json['firebase_admin_sdk_configured'] == true,
       firebaseAdminStatusNote:
           (json['firebase_admin_status_note'] ?? '').toString(),
+      firebaseStateSyncEnabled:
+          json['firebase_state_sync_enabled'] == true,
+      firebaseStateSyncNote:
+          (json['firebase_state_sync_note'] ?? '').toString(),
+      nodeId: (json['node_id'] ?? '').toString(),
+      corpusVersion: (json['corpus_version'] ?? '').toString(),
       sttPool: sttMap,
     );
   }
