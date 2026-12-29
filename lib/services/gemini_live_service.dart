@@ -160,6 +160,7 @@ class GeminiLiveService extends ChangeNotifier {
   bool get isReconnecting => _reconnecting;
 
   void Function(Map<String, dynamic> event)? onMemoryEvent;
+  void Function(Map<String, dynamic> doc)? onCanvasDoc;
   void Function(String userText, String assistantText)? onTurnCompleted;
 
   static final RegExp _liveCanvasTagRe = RegExp(
@@ -845,6 +846,12 @@ class GeminiLiveService extends ChangeNotifier {
         final ev = frame['event'];
         if (ev is Map) {
           onMemoryEvent?.call(Map<String, dynamic>.from(ev));
+        }
+        break;
+      case 'canvasDoc':
+        final doc = frame['document'];
+        if (doc is Map) {
+          onCanvasDoc?.call(Map<String, dynamic>.from(doc));
         }
         break;
       default:

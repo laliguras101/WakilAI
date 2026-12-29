@@ -170,6 +170,7 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
         _memoryService.recordExternalMemoryEvent(events.last);
       }
     };
+    _chatService.onCanvasDoc = (data) => unawaited(_handleToolCanvasDoc(data));
     _initBackendService();
     unawaited(_memoryService.hydrate(language: _language));
     if (_usesExternalPromptBackend) {
@@ -1528,6 +1529,8 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
                   },
                   onMemoryEvent: (ev) =>
                       _memoryService.recordExternalMemoryEvent(ev),
+                  onCanvasDoc: (data) =>
+                      unawaited(_handleToolCanvasDoc(data)),
                   onSubmit: () {
                     _chatService.pendingAttachments =
                         const <Map<String, String>>[];
@@ -1875,6 +1878,42 @@ class _MainWorkspaceScreenState extends State<MainWorkspaceScreen> {
     } catch (e) {
       debugPrint('Wakil live turn persist warning: $e');
     }
+  }
+
+  Future<void> _handleToolCanvasDoc(Map<String, dynamic> data) async {
+    if (!mounted) return;
+    final content = (data['content_markdown'] ?? '').toString().trim();
+    if (content.isEmpty) return;
+    final now = DateTime.now().toUtc();
+    final title =
+        (data['title'] ?? 'Untitled Document').toString().trim().isEmpty
+        ? 'Untitled Document'
+        : (data['title']).toString().trim();
+    final doc = CanvasDocument(
+      id: (data['doc_id'] ?? 'doc_${now.microsecondsSinceEpoch}').toString(),
+      title: title,
+      docType: (data['doc_type'] ?? 'document').toString(),
+      language: (data['language'] ?? _language).toString(),
+      contentMarkdown: content,
+      summary: (data['summary'] ?? '').toString(),
+      citations: data['citations'] is List
+          ? (data['citations'] as List).map((e) => e.toString()).toList()
+          : const <String>[],
+      versions: <CanvasVersion>[
+        CanvasVersion(
+          version: 1,
+          title: title,
+          contentMarkdown: content,
+          note: 'Drafted by Wakil',
+          createdAt: now,
+        ),
+      ],
+      chatId: _activeThreadId ?? '',
+      updatedAt: now,
+    );
+    await _canvasService.saveDocument(_effectiveUserId, doc);
+    if (!mounted) return;
+    await _openCanvasDocument(doc);
   }
 
   Future<void> _openCanvasDocument(CanvasDocument doc) async {

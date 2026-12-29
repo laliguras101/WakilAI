@@ -13,7 +13,7 @@ class BackendAuthHeaders {
   BackendAuthHeaders._();
 
   /// Release version reported for operational telemetry breakdown.
-  static const String appVersion = '1.0.4+5';
+  static const String appVersion = '1.0.5+6';
 
   /// Returns the current client platform string (`android`, `ios`, `web`, ...).
   static String get platformLabel {

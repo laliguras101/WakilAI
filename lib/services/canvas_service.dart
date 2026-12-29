@@ -54,16 +54,30 @@ class CanvasService {
       req.add(utf8.encode(jsonEncode(body)));
       final resp = await req.close().timeout(timeout);
       final raw = await resp.transform(utf8.decoder).join();
-      final decoded = raw.isNotEmpty ? jsonDecode(raw) : <String, dynamic>{};
+      dynamic decoded;
+      if (raw.trim().isNotEmpty) {
+        try {
+          decoded = jsonDecode(raw);
+        } catch (_) {
+          decoded = null;
+        }
+      } else {
+        decoded = <String, dynamic>{};
+      }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         final detail = decoded is Map
             ? (decoded['detail'] ?? 'Request failed (${resp.statusCode})')
-            : 'Request failed (${resp.statusCode})';
+            : (raw.trim().isNotEmpty
+                  ? raw.trim().split('\n').first
+                  : 'Request failed (${resp.statusCode})');
         throw Exception(detail.toString());
+      }
+      if (decoded is! Map) {
+        throw Exception('Unexpected server response (${resp.statusCode}).');
       }
       return decoded is Map<String, dynamic>
           ? decoded
-          : Map<String, dynamic>.from(decoded as Map);
+          : Map<String, dynamic>.from(decoded);
     } finally {
       client.close(force: true);
     }

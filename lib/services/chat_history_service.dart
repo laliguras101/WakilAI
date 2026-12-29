@@ -464,6 +464,9 @@ class ChatHistoryService {
   /// Optional hook notified when `/api/v1/chat` emits Hermes memory audit events.
   void Function(List<Map<String, dynamic>> events)? onMemoryEvents;
 
+  /// Optional hook notified when the `draft_canvas_document` tool produces a Canvas doc.
+  void Function(Map<String, dynamic> doc)? onCanvasDoc;
+
   /// Optional per-turn user/chat metadata passed to `/api/v1/chat`.
   String? activeMemoryUserId;
   String? activeMemoryChatId;
@@ -575,6 +578,7 @@ class ChatHistoryService {
           connectTimeout: _backendConnectTimeout,
           requestTimeout: _backendRequestTimeout,
           onMemoryEvents: onMemoryEvents,
+          onCanvasDoc: onCanvasDoc,
         )) {
           emittedAny = true;
           yield event;
