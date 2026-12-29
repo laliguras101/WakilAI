@@ -96,6 +96,44 @@ class GeminiLiveService extends ChangeNotifier {
   StreamSubscription<dynamic>? _socketSubscription;
   bool _chunksWired = false;
   bool _sessionWanted = false;
+  String? _resumeHandle;
+  final Map<String, String> _resumeHandlesByChatId = <String, String>{};
+  final Map<String, int> _lastHistoryCountByChatId = <String, int>{};
+  List<Map<String, String>> _lastChatHistory = const <Map<String, String>>[];
+  String _lastLanguage = 'EN';
+  String? _lastUserId;
+  String? _lastChatId;
+  bool _lastTemporaryChat = false;
+  int _reconnectAttempts = 0;
+  bool _reconnecting = false;
+  Timer? _reconnectTimer;
+  static const int _maxReconnectAttempts = 5;
+
+  String _chatKey(String? chatId, bool temporaryChat) {
+    final trimmed = (chatId ?? '').trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    return temporaryChat ? '__temp__' : '__new__';
+  }
+
+  /// Transfers any saved resumption handle when a new chat receives its real thread ID.
+  void updateActiveChatId(String? chatId) {
+    final nextKey = _chatKey(chatId, _lastTemporaryChat);
+    final prevKey = _chatKey(_lastChatId, _lastTemporaryChat);
+    if (nextKey != prevKey) {
+      if (prevKey == '__new__' || prevKey == '__temp__') {
+        final handle = _resumeHandlesByChatId.remove(prevKey) ?? _resumeHandle;
+        if (handle != null && handle.isNotEmpty) {
+          _resumeHandlesByChatId[nextKey] = handle;
+        }
+        final count = _lastHistoryCountByChatId.remove(prevKey);
+        if (count != null) {
+          _lastHistoryCountByChatId[nextKey] = count;
+        }
+      }
+      _lastChatId = chatId;
+      _resumeHandle = _resumeHandlesByChatId[nextKey];
+    }
+  }
 
   GeminiLiveStatus get status => _status;
   String get userTranscript => _userTranscript;
@@ -118,16 +156,36 @@ class GeminiLiveService extends ChangeNotifier {
       _status == GeminiLiveStatus.listening ||
       _status == GeminiLiveStatus.speaking;
   bool get isSpeaking => _status == GeminiLiveStatus.speaking;
+  bool get isReconnecting => _reconnecting;
 
   void Function(Map<String, dynamic> event)? onMemoryEvent;
   void Function(String userText, String assistantText)? onTurnCompleted;
 
+  static final RegExp _liveCanvasTagRe = RegExp(
+    r'</?\s*(?:canvas-doc|canvas|doc|document|thinking|thought)\b[^>]*>',
+    caseSensitive: false,
+  );
+
+  static String _stripLiveMarkupTags(String raw) {
+    if (raw.isEmpty) return raw;
+    return raw.replaceAll(_liveCanvasTagRe, '');
+  }
+
   void _emitTurnIfPresent({bool resetUser = true, bool resetAssistant = true}) {
     final u = _turnUserBuffer.trim();
-    final a = _turnAssistantBuffer.trim();
+    final a = _stripLiveMarkupTags(_turnAssistantBuffer).trim();
     if (resetUser) _turnUserBuffer = '';
     if (resetAssistant) _turnAssistantBuffer = '';
     if (u.isNotEmpty || a.isNotEmpty) {
+      final key = _chatKey(_lastChatId, _lastTemporaryChat);
+      final delta = (u.isNotEmpty ? 1 : 0) + (a.isNotEmpty ? 1 : 0);
+      _lastHistoryCountByChatId[key] =
+          (_lastHistoryCountByChatId[key] ?? 0) + delta;
+      _lastChatHistory = <Map<String, String>>[
+        ..._lastChatHistory,
+        if (u.isNotEmpty) {'role': 'user', 'text': u},
+        if (a.isNotEmpty) {'role': 'assistant', 'text': a},
+      ];
       onTurnCompleted?.call(u, a);
     }
   }
@@ -138,11 +196,33 @@ class GeminiLiveService extends ChangeNotifier {
     String? userId,
     String? chatId,
     bool temporaryChat = false,
+    List<Map<String, String>> chatHistory = const <Map<String, String>>[],
   }) async {
     if (isActive) {
       return true;
     }
     _sessionWanted = true;
+    final key = _chatKey(chatId, temporaryChat);
+    final savedHandle = _resumeHandlesByChatId[key];
+    final prevCount = _lastHistoryCountByChatId[key];
+    final historyChangedSinceLive =
+        prevCount != null && chatHistory.length != prevCount;
+    // Reuse the Gemini 4 Live resumption handle when reopening the same chat
+    // with no new typed turns in between; otherwise start fresh seeded with
+    // full chat history (text + prior voice turns).
+    _resumeHandle = historyChangedSinceLive ? null : savedHandle;
+    if (historyChangedSinceLive) {
+      _resumeHandlesByChatId.remove(key);
+    }
+    _lastChatHistory = chatHistory;
+    _lastHistoryCountByChatId[key] = chatHistory.length;
+    _reconnectAttempts = 0;
+    _reconnecting = false;
+    _reconnectTimer?.cancel();
+    _lastLanguage = language;
+    _lastUserId = userId;
+    _lastChatId = chatId;
+    _lastTemporaryChat = temporaryChat;
     _errorMessage = null;
     _userTranscript = '';
     _assistantTranscript = '';
@@ -183,6 +263,7 @@ class GeminiLiveService extends ChangeNotifier {
     }
 
     try {
+      final hasHistory = chatHistory.isNotEmpty;
       WebSocket socket;
       try {
         socket = await WebSocket.connect(
@@ -192,6 +273,8 @@ class GeminiLiveService extends ChangeNotifier {
             userId: userId,
             chatId: chatId,
             temporaryChat: temporaryChat,
+            resumeHandle: _resumeHandle,
+            hasHistory: hasHistory,
           ).toString(),
         ).timeout(_connectTimeout);
       } catch (_) {
@@ -210,12 +293,21 @@ class GeminiLiveService extends ChangeNotifier {
             userId: userId,
             chatId: chatId,
             temporaryChat: temporaryChat,
+            resumeHandle: _resumeHandle,
+            hasHistory: hasHistory,
           ).toString(),
         ).timeout(_connectTimeout);
       }
       if (!_sessionWanted) {
         unawaited(socket.close());
         return false;
+      }
+      if (hasHistory) {
+        try {
+          socket.add(jsonEncode({'type': 'history', 'messages': chatHistory}));
+        } catch (_) {
+          // Best-effort initial context; backend also checks SQLite fallback.
+        }
       }
       _socket = socket;
       _wireAudioChannel();
@@ -484,6 +576,17 @@ class GeminiLiveService extends ChangeNotifier {
   /// Ends the live session and releases microphone, speaker, and socket.
   Future<void> stop() async {
     _sessionWanted = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    // Preserve the resumption handle per chat so reopening Wakil Live inside
+    // the same conversation continues seamlessly from where it left off.
+    final activeHandle = _resumeHandle;
+    if (activeHandle != null && activeHandle.isNotEmpty) {
+      _resumeHandlesByChatId[_chatKey(_lastChatId, _lastTemporaryChat)] =
+          activeHandle;
+    }
+    _reconnectAttempts = 0;
+    _reconnecting = false;
     final socket = _socket;
     _socket = null;
     await _socketSubscription?.cancel();
@@ -590,8 +693,28 @@ class GeminiLiveService extends ChangeNotifier {
     switch (frame['type']) {
       case 'ready':
         _modelName = frame['model'] as String?;
+        _reconnectAttempts = 0;
+        _reconnecting = false;
         _setStatus(GeminiLiveStatus.listening);
         unawaited(_beginCapture());
+        break;
+      case 'resumed':
+        _modelName = (frame['model'] as String?) ?? _modelName;
+        _reconnectAttempts = 0;
+        _reconnecting = false;
+        _setStatus(GeminiLiveStatus.listening);
+        unawaited(_beginCapture());
+        break;
+      case 'reconnecting':
+        _reconnecting = true;
+        break;
+      case 'resumptionHandle':
+        final handle = frame['handle'];
+        if (handle is String && handle.isNotEmpty) {
+          _resumeHandle = handle;
+          _resumeHandlesByChatId[_chatKey(_lastChatId, _lastTemporaryChat)] =
+              handle;
+        }
         break;
       case 'audio':
         // Audio is forwarded straight to the native AudioTrack.
@@ -628,8 +751,10 @@ class GeminiLiveService extends ChangeNotifier {
         }
         break;
       case 'assistantTranscript':
-        final text = frame['text'];
-        if (text is String && text.isNotEmpty) {
+        final rawText = frame['text'];
+        if (rawText is String && rawText.isNotEmpty) {
+          final text = _stripLiveMarkupTags(rawText);
+          if (text.isEmpty) break;
           _captionClearTimer?.cancel();
           _userTurnFinished = true;
           if (_assistantTurnFinished) {
@@ -653,8 +778,10 @@ class GeminiLiveService extends ChangeNotifier {
         }
         break;
       case 'assistantText':
-        final text = frame['text'];
-        if (text is String && text.isNotEmpty) {
+        final rawText = frame['text'];
+        if (rawText is String && rawText.isNotEmpty) {
+          final text = _stripLiveMarkupTags(rawText);
+          if (text.isEmpty) break;
           _captionClearTimer?.cancel();
           _userTurnFinished = true;
           if (_assistantTurnFinished) {
@@ -724,7 +851,7 @@ class GeminiLiveService extends ChangeNotifier {
   String _appendTranscript(String existing, String delta) {
     // Gemini Live sends incremental text fragments; join without adding spaces
     // because fragments already include their own whitespace/punctuation.
-    final combined = existing + delta;
+    final combined = _stripLiveMarkupTags(existing + delta);
     return combined.length > 1600
         ? combined.substring(combined.length - 1600)
         : combined;
@@ -753,15 +880,68 @@ class GeminiLiveService extends ChangeNotifier {
     if (!_sessionWanted) {
       return;
     }
-    _sessionWanted = false;
     _socket = null;
     unawaited(_socketSubscription?.cancel());
     _socketSubscription = null;
+    if (_reconnectAttempts < _maxReconnectAttempts) {
+      _reconnectAttempts += 1;
+      _reconnecting = true;
+      final delayMs = 400 * _reconnectAttempts;
+      _reconnectTimer?.cancel();
+      _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
+        if (!_sessionWanted) return;
+        unawaited(_reconnectSocket());
+      });
+      return;
+    }
+    _sessionWanted = false;
+    _reconnecting = false;
     unawaited(_releaseAudio());
     if (_status != GeminiLiveStatus.error) {
       _status = GeminiLiveStatus.idle;
       _errorMessage = 'Live voice session ended.';
       notifyListeners();
+    }
+  }
+
+  Future<void> _reconnectSocket() async {
+    if (!_sessionWanted) return;
+    try {
+      final base = await _resolveBase();
+      if (base == null || !_sessionWanted) return;
+      final hasHistory = _lastChatHistory.isNotEmpty;
+      final uri = _liveUriFor(
+        base,
+        _lastLanguage,
+        userId: _lastUserId,
+        chatId: _lastChatId,
+        temporaryChat: _lastTemporaryChat,
+        resumeHandle: _resumeHandle,
+        hasHistory: hasHistory,
+      );
+      final socket = await WebSocket.connect(uri.toString()).timeout(_connectTimeout);
+      if (!_sessionWanted) {
+        await socket.close();
+        return;
+      }
+      if (hasHistory) {
+        try {
+          socket.add(
+            jsonEncode({'type': 'history', 'messages': _lastChatHistory}),
+          );
+        } catch (_) {
+          // Best-effort backup context for expired-handle recovery.
+        }
+      }
+      _socket = socket;
+      _socketSubscription = socket.listen(
+        _handleServerFrame,
+        onDone: _handleSocketClosed,
+        onError: (_) => _handleSocketClosed(),
+        cancelOnError: false,
+      );
+    } catch (_) {
+      _handleSocketClosed();
     }
   }
 
@@ -809,6 +989,8 @@ class GeminiLiveService extends ChangeNotifier {
     String? userId,
     String? chatId,
     bool temporaryChat = false,
+    String? resumeHandle,
+    bool hasHistory = false,
   }) {
     final lang = language.trim().toUpperCase() == 'NP' ? 'NP' : 'EN';
     var raw = baseUrl.trim();
@@ -822,6 +1004,9 @@ class GeminiLiveService extends ChangeNotifier {
       if (userId != null && userId.trim().isNotEmpty) 'userId': userId.trim(),
       if (chatId != null && chatId.trim().isNotEmpty) 'chatId': chatId.trim(),
       if (temporaryChat) 'temporaryChat': 'true',
+      if (resumeHandle != null && resumeHandle.trim().isNotEmpty)
+        'resumeHandle': resumeHandle.trim(),
+      if (hasHistory) 'hasHistory': '1',
     };
     return parsed.replace(
       scheme: scheme,
@@ -846,6 +1031,7 @@ class GeminiLiveService extends ChangeNotifier {
   @override
   void dispose() {
     _captionClearTimer?.cancel();
+    _reconnectTimer?.cancel();
     _sessionWanted = false;
     unawaited(stop());
     audioChannel.setMethodCallHandler(null);
