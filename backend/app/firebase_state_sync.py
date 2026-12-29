@@ -738,6 +738,160 @@ class FirebaseStateSync:
             return []
 
     # ------------------------------------------------------------------
+    # FCM Push Notification Tokens & Offline Chat Reply Delivery
+    # ------------------------------------------------------------------
+
+    def register_push_token(self, user_id: str, token: str, *, platform: str = "android") -> None:
+        import hashlib
+
+        uid = (user_id or "").strip()
+        tok = (token or "").strip()
+        if not self.enabled or not uid or not tok:
+            return
+        tok_id = hashlib.sha256(tok.encode("utf-8")).hexdigest()[:24]
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("push_tokens")
+            .collection(uid)
+            .document(tok_id)
+            .set(
+                {
+                    "token": tok,
+                    "platform": (platform or "android").strip().lower()[:24],
+                    "node_id": self.node_id,
+                    "updated_at": _utc_now_iso(),
+                },
+                merge=True,
+            )
+        )
+
+    def remove_push_token(self, user_id: str, token: str) -> None:
+        import hashlib
+
+        uid = (user_id or "").strip()
+        tok = (token or "").strip()
+        if not self.enabled or not uid or not tok:
+            return
+        tok_id = hashlib.sha256(tok.encode("utf-8")).hexdigest()[:24]
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("push_tokens")
+            .collection(uid)
+            .document(tok_id)
+            .delete()
+        )
+
+    def send_chat_reply_push(
+        self,
+        user_id: str,
+        *,
+        chat_id: str,
+        reply_text: str,
+        title: str = "Wakil replied",
+    ) -> None:
+        """Send background FCM push notification when a chat reply finishes while app is off/backgrounded."""
+        uid = (user_id or "").strip()
+        if not self.enabled or not uid:
+            return
+        clean = re.sub(r"<wakil-choices\b[^>]*>[\s\S]*?(?:</wakil-choices>|$)", "", reply_text or "", flags=re.I)
+        clean = re.sub(r"<canvas-doc\b[^>]*>[\s\S]*?(?:</canvas-doc>|$)", "[Draft ready in Canvas]", clean, flags=re.I)
+        clean = re.sub(r"[*_`#]+", "", clean)
+        clean = re.sub(r"\s+", " ", clean).strip()
+        preview = (clean[:157] + "…") if len(clean) > 160 else (clean or "Your legal answer is ready.")
+
+        def _send() -> None:
+            from firebase_admin import messaging  # type: ignore
+
+            col = self._client.collection("server_state").document("push_tokens").collection(uid)
+            snaps = list(col.limit(10).stream())
+            if not snaps:
+                return
+            tok_refs = []
+            tokens = []
+            for snap in snaps:
+                data = snap.to_dict() or {}
+                tok = str(data.get("token") or "").strip()
+                if tok:
+                    tokens.append(tok)
+                    tok_refs.append(snap.reference)
+            if not tokens:
+                return
+            msg = messaging.MulticastMessage(
+                tokens=tokens,
+                notification=messaging.Notification(title=title[:80], body=preview),
+                data={
+                    "type": "chat_reply",
+                    "chat_id": str(chat_id or "default")[:128],
+                },
+                android=messaging.AndroidConfig(
+                    priority="high",
+                    notification=messaging.AndroidNotification(
+                        channel_id="wakil_replies",
+                        priority="high",
+                    ),
+                ),
+            )
+            resp = messaging.send_each_for_multicast(msg)
+            for ref, item in zip(tok_refs, resp.responses):
+                if not item.success and item.exception is not None:
+                    code = type(item.exception).__name__
+                    if code in ("UnregisteredError", "SenderIdMismatchError", "InvalidArgumentError"):
+                        try:
+                            ref.delete()
+                        except Exception:
+                            pass
+
+        self._submit(_send)
+
+    def save_detached_chat_reply(
+        self,
+        user_id: str,
+        *,
+        chat_id: str,
+        reply_text: str,
+        citations: Optional[list[str]] = None,
+        has_canvas_doc: bool = False,
+        canvas_doc_id: str = "",
+    ) -> None:
+        """Persist a reply completed after client disconnect into Firestore so it awaits the user."""
+        uid = (user_id or "").strip()
+        cid = (chat_id or "").strip()[:128]
+        content = (reply_text or "").strip()[:10000]
+        if not self.enabled or not uid or not cid or cid == "default" or not content:
+            return
+        safe_cits = [str(c)[:200] for c in (citations or [])[:10] if str(c).strip()]
+        msg_id = f"bg_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        now_dt = datetime.now(timezone.utc)
+
+        def _save() -> None:
+            chat_ref = self._client.collection("users").document(uid).collection("chats").document(cid)
+            snap = chat_ref.get()
+            if not getattr(snap, "exists", False):
+                return
+            chat_ref.collection("messages").document(msg_id).set(
+                {
+                    "userId": uid,
+                    "chatId": cid,
+                    "sender": "ASSISTANT",
+                    "content": content,
+                    "citations": safe_cits,
+                    "hasCanvasDoc": bool(has_canvas_doc),
+                    "canvasDocId": str(canvas_doc_id or "")[:128],
+                    "flagged": False,
+                    "createdAt": now_dt,
+                }
+            )
+            chat_ref.set(
+                {
+                    "lastMessage": content[:5000],
+                    "updatedAt": now_dt,
+                },
+                merge=True,
+            )
+
+        self._submit(_save)
+
+    # ------------------------------------------------------------------
     # App Release Sync (`/server_state/app_release`)
     # ------------------------------------------------------------------
 

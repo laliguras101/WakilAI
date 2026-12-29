@@ -3,6 +3,8 @@ package np.gov.wakil.wakil_ai
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -135,6 +137,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        ensureNotificationChannel()
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SPEECH_CHANNEL)
         speechChannel = channel
 
@@ -187,6 +190,21 @@ class MainActivity : FlutterActivity() {
 
         configureLiveAudioChannel(flutterEngine)
         configureAppUpdateChannel(flutterEngine)
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            val channel = NotificationChannel(
+                "wakil_replies",
+                "Wakil Replies",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts when Wakil finishes replying while the app is in the background."
+            }
+            manager.createNotificationChannel(channel)
+        }
     }
 
     private fun configureAppUpdateChannel(flutterEngine: FlutterEngine) {

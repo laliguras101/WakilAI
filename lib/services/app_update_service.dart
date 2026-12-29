@@ -56,8 +56,8 @@ class AppUpdateInfo {
     this.source = 'backend',
     this.serverBaseUrl = '',
     this.currentVersion = const AppVersionInfo(
-      versionName: '1.0.14',
-      versionCode: 15,
+      versionName: '1.0.15',
+      versionCode: 16,
     ),
   });
 
@@ -184,8 +184,8 @@ class AppUpdateService {
   );
   static const String dismissedVersionKey = 'wakil_dismissed_update_code_v1';
   static const AppVersionInfo fallbackVersion = AppVersionInfo(
-    versionName: '1.0.14',
-    versionCode: 15,
+    versionName: '1.0.15',
+    versionCode: 16,
   );
 
   final SecureKeyValueStore _storage;

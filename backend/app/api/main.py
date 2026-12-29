@@ -31,6 +31,7 @@ from app.api.routes_ingest import router as ingest_router
 from app.api.routes_live import router as live_router
 from app.api.routes_memory import router as memory_router
 from app.api.routes_models import router as models_router
+from app.api.routes_notifications import router as notifications_router
 from app.api.routes_openai import router as openai_router
 from app.api.routes_rag import router as rag_router
 from app.api.routes_templates import router as templates_router
@@ -309,6 +310,7 @@ def create_app(
     fastapi_app.include_router(dictation_router, dependencies=auth_deps)
     fastapi_app.include_router(memory_router, dependencies=auth_deps)
     fastapi_app.include_router(models_router, dependencies=auth_deps)
+    fastapi_app.include_router(notifications_router, dependencies=auth_deps)
     fastapi_app.include_router(openai_router, dependencies=auth_deps)
     # WebSocket routes perform their own optional Firebase check inside the handler.
     fastapi_app.include_router(live_router)
