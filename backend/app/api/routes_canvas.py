@@ -177,115 +177,16 @@ async def canvas_generate(
 ) -> CanvasGenerateResponse:
     """Draft a grounded, standalone Nepalese legal document for the Canvas editor."""
     try:
-        from app.llm.tools import ToolRunState, openai_tool_specs
-        from app.schemas import SearchFilter
+        from app.canvas_engine import generate_canvas_document
 
-        state = ToolRunState()
-        executor = pipeline._make_tool_executor(
-            state=state,
-            top_k=6,
-            filters=None,
-            web_max_results=4,
-            nepal_legal_web_only=True,
-            rag_enabled=True,
-            web_enabled=False,
-            user_query=body.prompt,
-        )
-        lang_hint = (
-            "Write in Nepali (Devanagari)."
-            if body.language == "NP"
-            else ("Write in English." if body.language == "EN" else "Match the user's language.")
-        )
-        # Automatically resolve & cache best matching official Nepal legal template (no prompt approval needed).
-        from app.templates.fetcher import search_official_templates
-
-        template_meta: Optional[TemplateUsedMeta] = None
-        template_context = ""
-        try:
-            tpl_search = await search_official_templates(
-                pipeline.template_store,
-                body.prompt,
-                doc_type=body.doc_type,
-                language=body.language,
-                web_search=pipeline.web_search,
-                max_local=2,
-                max_web=3,
-                auto_download_top=True,
-            )
-            chosen = (
-                tpl_search["auto_downloaded"][0]
-                if tpl_search.get("auto_downloaded")
-                else (tpl_search["local_templates"][0] if tpl_search.get("local_templates") else None)
-            )
-            if chosen:
-                template_meta = TemplateUsedMeta(
-                    id=str(chosen.get("id") or ""),
-                    title=str(chosen.get("title") or ""),
-                    authority=str(chosen.get("authority") or ""),
-                    source_url=str(chosen.get("source_url") or ""),
-                    is_official_download=bool(chosen.get("is_official_download")),
-                )
-                template_context = (
-                    f"\n\nOfficial reference template selected automatically:\n"
-                    f"Title: {template_meta.title}\n"
-                    f"Authority: {template_meta.authority}\n"
-                    f"Source: {template_meta.source_url}\n"
-                    f"Structure:\n{str(chosen.get('content_markdown') or '')[:6000]}\n"
-                    "Follow this official Nepal structure/clauses closely while customizing all details to the user's request."
-                )
-        except Exception:
-            pass
-
-        messages = [
-            {
-                "role": "system",
-                "content": (
-                    "You are Wakil Canvas, a Nepalese legal document drafting engine. "
-                    "Use `search_nepal_law` to ground applicable governing law, notice periods, "
-                    "and statutory requirements before drafting. Never invent section numbers. "
-                    "Return ONLY a JSON object with keys: "
-                    "`title` (string), `doc_type` (agreement|notice|letter|petition|contract|policy|document), "
-                    "`language` (EN|NP), `summary` (1 short sentence), and `content_markdown` "
-                    "(complete, publication-ready Markdown document with `[PLACEHOLDER]` markers for "
-                    "unknown party/date/ID details and signature blocks where appropriate). "
-                    f"{lang_hint}{template_context}"
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Draft a {body.doc_type}: {body.prompt.strip()}",
-            },
-        ]
-        res = await pipeline.llm_router.complete_with_tools(
-            messages,
-            tool_executor=executor,
-            tools=openai_tool_specs(include_rag=True, include_web=False, include_memory=False),
+        payload = await generate_canvas_document(
+            pipeline,
+            prompt=body.prompt,
+            doc_type=body.doc_type,
+            language=body.language,
             llm=body.llm,
-            max_tokens=4096,
         )
-        parsed = _extract_json_object(res.content)
-        content_md = str(parsed.get("content_markdown") or res.content or "").strip()
-        if not content_md:
-            raise ValueError("Document generator returned empty content.")
-        title = str(parsed.get("title") or body.prompt[:60]).strip() or "Untitled Document"
-        doc_type = str(parsed.get("doc_type") or body.doc_type or "document").strip().lower()
-        language = "NP" if str(parsed.get("language") or "").upper() == "NP" else "EN"
-        summary = str(parsed.get("summary") or f"Drafted {title}.").strip()
-        citations = [
-            c.citation_label or c.act_name
-            for c in state.citations
-            if (c.citation_label or c.act_name)
-        ]
-        return CanvasGenerateResponse(
-            doc_id=f"doc_{uuid.uuid4().hex[:12]}",
-            title=title[:160],
-            doc_type=doc_type[:48],
-            language=language,
-            content_markdown=content_md,
-            summary=summary[:300],
-            citations=list(dict.fromkeys(citations))[:10],
-            template_used=template_meta,
-        )
+        return CanvasGenerateResponse.model_validate(payload)
     except (LLMConfigurationError, LLMProviderError) as exc:
         raise_for_llm_error(exc)
     except ValueError as exc:
@@ -358,7 +259,7 @@ async def canvas_edit(
         res = await pipeline.llm_router.complete_with_tools(
             messages,
             tool_executor=executor,
-            tools=openai_tool_specs(include_rag=use_rag, include_web=False, include_memory=False)
+            tools=openai_tool_specs(include_rag=use_rag, include_web=False, include_memory=False, include_canvas=False)
             if use_rag
             else None,
             llm=body.llm,
@@ -380,7 +281,6 @@ async def canvas_edit(
             content_markdown=updated_md,
             change_summary=change_summary[:300],
             citations=list(dict.fromkeys(citations))[:10],
-            template_used=template_meta,
         )
     except (LLMConfigurationError, LLMProviderError) as exc:
         raise_for_llm_error(exc)
