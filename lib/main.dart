@@ -200,6 +200,7 @@ class _WakilAppState extends State<WakilApp> {
       _preferredLanguage = 'EN';
       _currentRoute = AppRouteState.login;
     });
+    unawaited(BackendDiscovery.setRolePolicy(isAdmin: false));
     _runBackground(() => _authService.signOut());
   }
 
@@ -207,6 +208,7 @@ class _WakilAppState extends State<WakilApp> {
     final isAdmin = _authService.roleRoutingService.isAdminIdentifier(
       identifier,
     );
+    unawaited(BackendDiscovery.setRolePolicy(isAdmin: isAdmin, reprobe: true));
     setState(() {
       _userIdentifier = identifier;
       _currentRoute = isAdmin
@@ -224,14 +226,16 @@ class _WakilAppState extends State<WakilApp> {
     final destination =
         result.destination ??
         _authService.roleRoutingService.destinationForIdentifier(identifier);
+    final isAdmin = destination == WorkspaceDestination.adminWorkspace;
+    unawaited(BackendDiscovery.setRolePolicy(isAdmin: isAdmin, reprobe: true));
     setState(() {
       _userIdentifier = identifier;
       _rememberDevice = _authService.sessionService.rememberDeviceEnabled;
-      _currentRoute = destination == WorkspaceDestination.adminWorkspace
+      _currentRoute = isAdmin
           ? AppRouteState.adminWorkspace
           : AppRouteState.mainWorkspace;
     });
-    if (destination != WorkspaceDestination.adminWorkspace) {
+    if (!isAdmin) {
       _runBackground(() => _loadPreferredLanguageFor(_workspaceUserId));
     }
   }

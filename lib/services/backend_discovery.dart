@@ -87,6 +87,7 @@ class BackendDiscovery {
   );
 
   static String? _active;
+  static bool _adminCanSwitch = false;
   static String _selectionMode = 'auto';
   static String? _manualUrl;
   static List<String> _customUrls = const <String>[];
@@ -111,8 +112,57 @@ class BackendDiscovery {
   /// Last confirmed reachable backend URL (normalized, no trailing slash).
   static String? get active => _active;
 
+  /// Whether the signed-in account is allowed to manually pin a backend server.
+  static bool get adminCanSwitch => _adminCanSwitch;
+
   /// Whether auto best-latency server selection is active (`false` = manual).
-  static bool get isAutoMode => _selectionMode != 'manual';
+  /// Non-admin accounts are ALWAYS forced into auto mode.
+  static bool get isAutoMode => !_adminCanSwitch || _selectionMode != 'manual';
+
+  /// Applies the signed-in user's role policy: non-admins are ALWAYS auto,
+  /// while admins may manually switch/pin servers in the Admin Console.
+  static Future<String?> setRolePolicy({
+    required bool isAdmin,
+    bool reprobe = false,
+  }) async {
+    _adminCanSwitch = isAdmin;
+    if (reprobe || _active == null || isCoolingDown(_active!)) {
+      return discover(
+        timeout: const Duration(milliseconds: 2500),
+        scanLocalNetwork: false,
+      );
+    }
+    return _active;
+  }
+
+  /// Synchronous best server URL that skips any server currently in cooldown.
+  static String bestImmediateUrl() {
+    final activeUrl = _active;
+    if (activeUrl != null && activeUrl.isNotEmpty && !isCoolingDown(activeUrl)) {
+      return activeUrl;
+    }
+    final override = configuredOverride;
+    if (override != null && override.isNotEmpty && !isCoolingDown(override)) {
+      return override;
+    }
+    for (final node in _lastProbeResults) {
+      if (node.healthy && !isCoolingDown(node.url)) {
+        return node.url;
+      }
+    }
+    final pool = <String>[
+      ...defaultFailoverPool,
+      ..._registryUrls,
+      ..._customUrls,
+    ];
+    for (final raw in pool) {
+      final norm = _normalize(raw);
+      if (norm.isNotEmpty && !isCoolingDown(norm)) {
+        return norm;
+      }
+    }
+    return defaultFailoverPool.first;
+  }
 
   /// Current server selection mode (`auto` or `manual`).
   static String get selectionMode => _selectionMode;
@@ -235,6 +285,12 @@ class BackendDiscovery {
     return low.contains('http 502') ||
         low.contains('http 503') ||
         low.contains('http 504') ||
+        low.contains('http 520') ||
+        low.contains('http 521') ||
+        low.contains('http 522') ||
+        low.contains('http 523') ||
+        low.contains('http 524') ||
+        low.contains('http 530') ||
         low.contains('http 429') ||
         low.contains('status 502') ||
         low.contains('status 503') ||
@@ -242,9 +298,16 @@ class BackendDiscovery {
         low.contains('status 429') ||
         low.contains('socketexception') ||
         low.contains('timeoutexception') ||
+        low.contains('timed out') ||
+        low.contains('oserror') ||
+        low.contains('clientexception') ||
+        low.contains('network is unreachable') ||
+        low.contains('no route to host') ||
         low.contains('connection closed') ||
         low.contains('connection refused') ||
         low.contains('connection reset') ||
+        low.contains('connection terminated') ||
+        low.contains('broken pipe') ||
         low.contains('handshake') ||
         low.contains('failed host lookup');
   }
@@ -490,8 +553,13 @@ class BackendDiscovery {
     return _discoverInternal(timeout: timeout, scanLocalNetwork: false);
   }
 
-  /// Pins [url] as the preferred server (manual mode) and switches immediately.
+  /// Pins [url] as the preferred server (manual mode — admin only) and switches immediately.
+  /// Non-admin accounts are always kept in auto best-latency mode.
   static Future<String> setManualServer(String url) async {
+    if (!_adminCanSwitch) {
+      final best = await setAutoMode();
+      return best ?? bestImmediateUrl();
+    }
     final norm = _normalize(url);
     _selectionMode = 'manual';
     _manualUrl = norm;
@@ -685,9 +753,10 @@ class BackendDiscovery {
         ? const Duration(seconds: 3)
         : timeout;
 
-    // Respect manual pin first unless it is cooling down or explicitly excluded.
+    // Respect manual pin ONLY for admin accounts and only if not cooling down/excluded.
     final pinned = _manualUrl;
-    if (_selectionMode == 'manual' &&
+    if (_adminCanSwitch &&
+        _selectionMode == 'manual' &&
         pinned != null &&
         pinned.isNotEmpty &&
         !exclude.contains(pinned) &&
@@ -877,8 +946,9 @@ class BackendDiscovery {
 
   /// Resets in-memory discovery state (used in unit tests).
   @visibleForTesting
-  static void resetForTest({List<String>? registryUrls}) {
+  static void resetForTest({List<String>? registryUrls, bool adminCanSwitch = false}) {
     _active = null;
+    _adminCanSwitch = adminCanSwitch;
     _selectionMode = 'auto';
     _manualUrl = null;
     _customUrls = const <String>[];
