@@ -73,6 +73,7 @@ void main() {
 
   test('auto mode selects fastest healthy server by latency and manual mode pins chosen server', () async {
     BackendDiscovery.resetForTest(
+      adminCanSwitch: true,
       registryUrls: const <String>['https://teammate-fast.tailnet.ts.net'],
     );
     BackendDiscovery.nodeProbeOverride = (url, _) async {
@@ -118,6 +119,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     BackendDiscovery.resetForTest(
+      adminCanSwitch: true,
       registryUrls: const <String>['https://teammate-a.tailnet.ts.net'],
     );
     BackendDiscovery.nodeProbeOverride = (url, _) async {
@@ -280,7 +282,7 @@ void main() {
   });
 
   test('offline server is immediately rejected and placed in cooldown by probeNode and isHealthy', () async {
-    BackendDiscovery.resetForTest();
+    BackendDiscovery.resetForTest(adminCanSwitch: true);
     BackendDiscovery.nodeProbeOverride = (url, _) async => BackendNodeStatus(
       url: url,
       label: BackendDiscovery.nodeLabel(url),
@@ -319,5 +321,39 @@ void main() {
     final fallback = await BackendDiscovery.discover(scanLocalNetwork: false);
     expect(fallback, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
     expect(BackendDiscovery.isCoolingDown('https://homelab.taild48847.ts.net'), isTrue);
+  });
+
+  test('non-admin accounts are ALWAYS forced into auto mode and bestImmediateUrl skips dead default', () async {
+    // Admin pins homelab manually.
+    BackendDiscovery.resetForTest(adminCanSwitch: true);
+    BackendDiscovery.nodeProbeOverride = (url, _) async {
+      final isDesktop = url.contains('desktop-3ep8fpk');
+      return BackendNodeStatus(
+        url: url,
+        label: BackendDiscovery.nodeLabel(url),
+        healthy: isDesktop,
+        latencyMs: isDesktop ? 120 : null,
+        checkedAt: DateTime(2026, 12, 29),
+      );
+    };
+    await BackendDiscovery.setManualServer('https://homelab.taild48847.ts.net');
+    expect(BackendDiscovery.isAutoMode, isFalse);
+
+    // Normal user logs in -> ALWAYS auto, ignores dead manual pin, picks live desktop immediately.
+    final resolved = await BackendDiscovery.setRolePolicy(isAdmin: false, reprobe: true);
+    expect(BackendDiscovery.isAutoMode, isTrue);
+    expect(resolved, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
+    expect(BackendDiscovery.bestImmediateUrl(), 'https://desktop-3ep8fpk.taila38ac5.ts.net');
+
+    // Manual switch attempts by non-admin are ignored and stay auto on live server.
+    final blocked = await BackendDiscovery.setManualServer('https://homelab.taild48847.ts.net');
+    expect(BackendDiscovery.isAutoMode, isTrue);
+    expect(blocked, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
+
+    // Even before discover() runs, once homelab is marked failed, bestImmediateUrl skips it.
+    BackendDiscovery.markFailed('https://homelab.taild48847.ts.net');
+    BackendDiscovery.markFailed('https://desktop-3ep8fpk.taila38ac5.ts.net');
+    BackendDiscovery.markHealthy('https://desktop-3ep8fpk.taila38ac5.ts.net');
+    expect(BackendDiscovery.bestImmediateUrl(), 'https://desktop-3ep8fpk.taila38ac5.ts.net');
   });
 }
