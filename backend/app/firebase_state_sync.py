@@ -522,3 +522,87 @@ class FirebaseStateSync:
             .document(case_id)
             .delete()
         )
+
+    # ------------------------------------------------------------------
+    # Dated Memory & Prefs Sync (`/server_state/memory/{uid}/items/{entry_id}`)
+    # ------------------------------------------------------------------
+
+    def upsert_memory_entry(self, user_id: str, entry: Mapping[str, Any]) -> None:
+        if not self.enabled or not user_id or not entry.get("id"):
+            return
+        eid = str(entry["id"])
+        payload = {**dict(entry), "updated_by_node": self.node_id}
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("memory")
+            .collection(user_id)
+            .document(eid)
+            .set(payload, merge=True)
+        )
+
+    def delete_memory_entry(self, user_id: str, entry_id: str) -> None:
+        if not self.enabled or not user_id or not entry_id:
+            return
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("memory")
+            .collection(user_id)
+            .document(entry_id)
+            .delete()
+        )
+
+    def list_memory_entries(self, user_id: str, *, limit: int = 200) -> Optional[list[dict[str, Any]]]:
+        if not self.enabled or not user_id:
+            return None
+        try:
+            docs = (
+                self._client.collection("server_state")
+                .document("memory")
+                .collection(user_id)
+                .limit(limit)
+                .stream()
+            )
+            return [d.to_dict() or {} for d in docs]
+        except Exception as exc:
+            logger.debug("FirebaseStateSync list_memory_entries failed: %s", exc)
+            return None
+
+    def clear_memory_entries(self, user_id: str) -> None:
+        if not self.enabled or not user_id:
+            return
+
+        def _wipe() -> None:
+            col = self._client.collection("server_state").document("memory").collection(user_id)
+            for snap in col.stream():
+                snap.reference.delete() if hasattr(snap, "reference") else col.document(snap.id).delete()
+
+        self._submit(_wipe)
+
+    def push_memory_prefs(self, user_id: str, prefs: Mapping[str, Any]) -> None:
+        if not self.enabled or not user_id:
+            return
+        payload = {**dict(prefs), "updated_by_node": self.node_id}
+        self._submit(
+            lambda: self._client.collection("server_state")
+            .document("memory_prefs")
+            .collection("items")
+            .document(user_id)
+            .set(payload, merge=True)
+        )
+
+    def get_memory_prefs(self, user_id: str) -> Optional[dict[str, Any]]:
+        if not self.enabled or not user_id:
+            return None
+        try:
+            snap = (
+                self._client.collection("server_state")
+                .document("memory_prefs")
+                .collection("items")
+                .document(user_id)
+                .get()
+            )
+            if getattr(snap, "exists", False):
+                return snap.to_dict() or {}
+        except Exception as exc:
+            logger.debug("FirebaseStateSync get_memory_prefs failed: %s", exc)
+        return None
