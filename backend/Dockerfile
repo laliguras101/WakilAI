@@ -59,6 +59,7 @@ RUN grep -viE '^(win32-|pywin32|colorama==)' requirements.txt > /tmp/reqs-linux.
     && rm -f /tmp/reqs-linux.txt
 
 COPY pyproject.toml ./
+RUN pip install --no-cache-dir "firebase-admin>=6.6.0"
 COPY app ./app
 COPY scripts ./scripts
 
