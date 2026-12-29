@@ -40,6 +40,14 @@ class CanvasGenerateRequest(BaseModel):
     llm: Optional[LLMOverride] = None
 
 
+class TemplateUsedMeta(BaseModel):
+    id: str
+    title: str
+    authority: str = ""
+    source_url: str = ""
+    is_official_download: bool = False
+
+
 class CanvasGenerateResponse(BaseModel):
     doc_id: str
     title: str
@@ -48,6 +56,7 @@ class CanvasGenerateResponse(BaseModel):
     content_markdown: str
     summary: str
     citations: list[str] = Field(default_factory=list)
+    template_used: Optional[TemplateUsedMeta] = None
 
 
 class CanvasEditRequest(BaseModel):
@@ -187,6 +196,46 @@ async def canvas_generate(
             if body.language == "NP"
             else ("Write in English." if body.language == "EN" else "Match the user's language.")
         )
+        # Automatically resolve & cache best matching official Nepal legal template (no prompt approval needed).
+        from app.templates.fetcher import search_official_templates
+
+        template_meta: Optional[TemplateUsedMeta] = None
+        template_context = ""
+        try:
+            tpl_search = await search_official_templates(
+                pipeline.template_store,
+                body.prompt,
+                doc_type=body.doc_type,
+                language=body.language,
+                web_search=pipeline.web_search,
+                max_local=2,
+                max_web=3,
+                auto_download_top=True,
+            )
+            chosen = (
+                tpl_search["auto_downloaded"][0]
+                if tpl_search.get("auto_downloaded")
+                else (tpl_search["local_templates"][0] if tpl_search.get("local_templates") else None)
+            )
+            if chosen:
+                template_meta = TemplateUsedMeta(
+                    id=str(chosen.get("id") or ""),
+                    title=str(chosen.get("title") or ""),
+                    authority=str(chosen.get("authority") or ""),
+                    source_url=str(chosen.get("source_url") or ""),
+                    is_official_download=bool(chosen.get("is_official_download")),
+                )
+                template_context = (
+                    f"\n\nOfficial reference template selected automatically:\n"
+                    f"Title: {template_meta.title}\n"
+                    f"Authority: {template_meta.authority}\n"
+                    f"Source: {template_meta.source_url}\n"
+                    f"Structure:\n{str(chosen.get('content_markdown') or '')[:6000]}\n"
+                    "Follow this official Nepal structure/clauses closely while customizing all details to the user's request."
+                )
+        except Exception:
+            pass
+
         messages = [
             {
                 "role": "system",
@@ -199,7 +248,7 @@ async def canvas_generate(
                     "`language` (EN|NP), `summary` (1 short sentence), and `content_markdown` "
                     "(complete, publication-ready Markdown document with `[PLACEHOLDER]` markers for "
                     "unknown party/date/ID details and signature blocks where appropriate). "
-                    f"{lang_hint}"
+                    f"{lang_hint}{template_context}"
                 ),
             },
             {
@@ -235,6 +284,7 @@ async def canvas_generate(
             content_markdown=content_md,
             summary=summary[:300],
             citations=list(dict.fromkeys(citations))[:10],
+            template_used=template_meta,
         )
     except (LLMConfigurationError, LLMProviderError) as exc:
         raise_for_llm_error(exc)
@@ -330,6 +380,7 @@ async def canvas_edit(
             content_markdown=updated_md,
             change_summary=change_summary[:300],
             citations=list(dict.fromkeys(citations))[:10],
+            template_used=template_meta,
         )
     except (LLMConfigurationError, LLMProviderError) as exc:
         raise_for_llm_error(exc)

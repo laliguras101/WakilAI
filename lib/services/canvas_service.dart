@@ -224,4 +224,92 @@ class CanvasService {
     });
     return DocumentExtractionResult.fromJson(data);
   }
+
+  Future<List<Map<String, dynamic>>> listTemplates({
+    String? docType,
+    String? language,
+  }) async {
+    final base = await _resolveBaseUrl();
+    final params = <String, String>{
+      if (docType != null && docType.trim().isNotEmpty && docType != 'all')
+        'doc_type': docType.trim(),
+      if (language != null && (language == 'EN' || language == 'NP'))
+        'language': language,
+    };
+    final uri = Uri.parse('$base/api/v1/templates').replace(
+      queryParameters: params.isEmpty ? null : params,
+    );
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final req = await client.getUrl(uri);
+      final resp = await req.close().timeout(const Duration(seconds: 15));
+      final raw = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        return const <Map<String, dynamic>>[];
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is Map && decoded['templates'] is List) {
+        return (decoded['templates'] as List)
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList(growable: false);
+      }
+      return const <Map<String, dynamic>>[];
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<({
+    List<Map<String, dynamic>> localTemplates,
+    List<Map<String, dynamic>> webResults,
+  })> searchTemplates({
+    required String query,
+    String? docType,
+    String language = 'auto',
+    bool autoDownloadTop = false,
+  }) async {
+    final data = await _postJson('/api/v1/templates/search', <String, dynamic>{
+      'query': query,
+      if (docType != null && docType.trim().isNotEmpty) 'doc_type': docType,
+      'language': language,
+      'include_web': true,
+      'auto_download_top': autoDownloadTop,
+    }, timeout: const Duration(seconds: 30));
+    final local = data['local_templates'] is List
+        ? (data['local_templates'] as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final web = data['official_web_results'] is List
+        ? (data['official_web_results'] as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    return (localTemplates: local, webResults: web);
+  }
+
+  Future<Map<String, dynamic>> downloadOfficialTemplate({
+    required String url,
+    String title = '',
+    String docType = 'document',
+    String language = 'auto',
+    String authority = '',
+  }) async {
+    final data = await _postJson('/api/v1/templates/download', <String, dynamic>{
+      'url': url,
+      'title': title,
+      'doc_type': docType,
+      'language': language,
+      'authority': authority,
+    }, timeout: const Duration(seconds: 35));
+    return data['template'] is Map
+        ? Map<String, dynamic>.from(data['template'] as Map)
+        : <String, dynamic>{};
+  }
 }
