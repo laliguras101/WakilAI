@@ -399,7 +399,10 @@ def build_wakil_system_prompt(
     Nothing here classifies the user's message in code.
     """
     mode = (web_mode or "auto").strip().lower()
-    date_line = f"Today's date: {today}." if today else ""
+    if today:
+        date_line = today if "current nepal date" in today.lower() else f"Today's date: {today}."
+    else:
+        date_line = ""
 
     parts: list[str] = [
         (

@@ -59,6 +59,7 @@ from app.llm.tools import (
     openai_tool_specs,
 )
 from app.memory.store import HermesMemoryStore
+from app.nepal_time import nepal_date_context
 from app.nkp.store import NKPStore
 from app.templates.store import TemplateStore
 from app.rag.grounding_verifier import (
@@ -247,6 +248,8 @@ class WakilRAGPipeline:
             self._node_id = str(state_sync.node_id)
         if hasattr(self.case_store, "attach_state_sync"):
             self.case_store.attach_state_sync(state_sync)
+        if hasattr(self.memory_store, "attach_state_sync"):
+            self.memory_store.attach_state_sync(state_sync)
 
     def _invalidate_corpus_state(self) -> None:
         self._corpus_version_cache = None
@@ -868,7 +871,7 @@ class WakilRAGPipeline:
             web_mode=web_mode,
             nepglish_detected=nepglish,
             extra_instruction=extra_system_instruction,
-            today=date.today().isoformat(),
+            today=nepal_date_context().prompt_line,
         )
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         messages.extend(trim_history(history, max_history_tokens=max_history_tokens))
@@ -1547,7 +1550,7 @@ class WakilRAGPipeline:
         memory_enabled = bool(uid) and not req.temporary_chat
         memory_block = ""
         if memory_enabled:
-            memory_block = self.memory_store.render_frozen_snapshot(uid)
+            memory_block = self.memory_store.render_frozen_snapshot(uid, query=req.query)
         req_temp = req.llm.temperature if (req.llm and req.llm.temperature is not None) else None
         cache_eligible = (
             rag_enabled
@@ -1653,6 +1656,8 @@ class WakilRAGPipeline:
             chat_id = (req.chat_id or "default").strip()
             self.memory_store.index_turn(uid, chat_id, "user", req.query)
             self.memory_store.index_turn(uid, chat_id, "assistant", answer_text)
+            for ev in self.memory_store.compress_session_to_memory(uid, [{"role": "user", "text": req.query}]):
+                state.memory_events.append(ev)
         nkp_hits: list[dict[str, Any]] = []
         if state.rag_called and state.citations:
             try:
@@ -1731,7 +1736,7 @@ class WakilRAGPipeline:
         memory_enabled = bool(uid) and not req.temporary_chat
         memory_block = ""
         if memory_enabled:
-            memory_block = self.memory_store.render_frozen_snapshot(uid)
+            memory_block = self.memory_store.render_frozen_snapshot(uid, query=req.query)
         augmented_query, binary_parts = self._prepare_attachment_input(req.query, req.attachments)
         decision = await self.llm_router.decide_query_profile(
             req.query,
@@ -2004,6 +2009,8 @@ class WakilRAGPipeline:
             chat_id = (req.chat_id or "default").strip()
             self.memory_store.index_turn(uid, chat_id, "user", req.query)
             self.memory_store.index_turn(uid, chat_id, "assistant", full_answer)
+            for ev in self.memory_store.compress_session_to_memory(uid, [{"role": "user", "text": req.query}]):
+                state.memory_events.append(ev)
         takeaways = extract_statutory_takeaways(full_answer, state.citations)
         embedder = getattr(self.retriever, "embedding_provider", None) if self.retriever is not None else None
         t_gr = time.perf_counter()

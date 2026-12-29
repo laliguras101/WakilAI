@@ -71,6 +71,14 @@ class FloatingPromptBar extends StatefulWidget {
   /// directly inside the normal chat conversation thread & Recent Chats.
   final void Function(String userText, String assistantText)? onLiveTurnCompleted;
 
+  /// Rich variant carrying citations, NKP precedents, web results, tool steps,
+  /// and Canvas drafts gathered during the completed Live turn.
+  final void Function(String userText, String assistantText, LiveTurnMeta meta)?
+      onLiveTurnCompletedWithMeta;
+
+  /// Invoked when the user taps a drafted Canvas doc chip inside the Live overlay.
+  final ValueChanged<Map<String, dynamic>>? onOpenLiveCanvasDoc;
+
   /// Supplies the active chat's full message history (text + prior voice turns)
   /// so reopening Wakil Live seamlessly continues the conversation.
   final List<Map<String, String>> Function()? chatHistoryProvider;
@@ -106,6 +114,8 @@ class FloatingPromptBar extends StatefulWidget {
     this.onMemoryEvent,
     this.onCanvasDoc,
     this.onLiveTurnCompleted,
+    this.onLiveTurnCompletedWithMeta,
+    this.onOpenLiveCanvasDoc,
     this.chatHistoryProvider,
     this.onCreateDocument,
     this.onExtractAttachment,
@@ -279,6 +289,7 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
     _liveService.onMemoryEvent = widget.onMemoryEvent;
     _liveService.onCanvasDoc = widget.onCanvasDoc;
     _liveService.onTurnCompleted = widget.onLiveTurnCompleted;
+    _liveService.onTurnCompletedWithMeta = widget.onLiveTurnCompletedWithMeta;
     _liveService.addListener(_onLiveChanged);
     _livePulseController = AnimationController(
       vsync: this,
@@ -331,6 +342,10 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
     }
     if (oldWidget.onLiveTurnCompleted != widget.onLiveTurnCompleted) {
       _liveService.onTurnCompleted = widget.onLiveTurnCompleted;
+    }
+    if (oldWidget.onLiveTurnCompletedWithMeta !=
+        widget.onLiveTurnCompletedWithMeta) {
+      _liveService.onTurnCompletedWithMeta = widget.onLiveTurnCompletedWithMeta;
     }
     if (oldWidget.chatId != widget.chatId) {
       _liveService.updateActiveChatId(widget.chatId);
@@ -991,6 +1006,95 @@ class FloatingPromptBarState extends State<FloatingPromptBar>
                             ),
                           ),
                         ),
+                      ),
+                    ],
+                    if (_liveService.sessionDraftedDocs.isNotEmpty ||
+                        _liveService.currentTurnMeta.citations.isNotEmpty ||
+                        _liveService.currentTurnMeta.nkpPrecedents.isNotEmpty ||
+                        _liveService.currentTurnMeta.webResults.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final doc in _liveService.sessionDraftedDocs)
+                            InkWell(
+                              key: Key(
+                                'live_drafted_doc_chip_${doc['doc_id'] ?? doc['title']}',
+                              ),
+                              borderRadius: BorderRadius.circular(9999),
+                              onTap: () => widget.onOpenLiveCanvasDoc?.call(doc),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF2563EB)
+                                      .withValues(alpha: 0.25),
+                                  borderRadius: BorderRadius.circular(9999),
+                                  border: Border.all(
+                                    color: const Color(0xFF60A5FA)
+                                        .withValues(alpha: 0.55),
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.description_outlined,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Flexible(
+                                      child: Text(
+                                        '${(doc['title'] ?? 'Draft').toString()} • Open',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          if (_liveService.currentTurnMeta.citations.isNotEmpty ||
+                              _liveService.currentTurnMeta.nkpPrecedents.isNotEmpty ||
+                              _liveService.currentTurnMeta.webResults.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(9999),
+                              ),
+                              child: Text(
+                                <String>[
+                                  if (_liveService
+                                      .currentTurnMeta.citations.isNotEmpty)
+                                    '${_liveService.currentTurnMeta.citations.length} law',
+                                  if (_liveService
+                                      .currentTurnMeta.nkpPrecedents.isNotEmpty)
+                                    '${_liveService.currentTurnMeta.nkpPrecedents.length} NKP',
+                                  if (_liveService
+                                      .currentTurnMeta.webResults.isNotEmpty)
+                                    '${_liveService.currentTurnMeta.webResults.length} web',
+                                ].join(' • '),
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xE6F5F5F7),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ],
