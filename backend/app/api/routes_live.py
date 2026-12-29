@@ -46,7 +46,7 @@ MAX_SEAMLESS_RECONNECTS = 6
 LIVE_SYSTEM_INSTRUCTION = """VOICE & MULTIMODAL SESSION (live spoken conversation):
 - This is a continuous live voice call (optionally with live camera video frames and attached documents/images/videos): keep every answer short (2 to 4 sentences), natural, and direct, unless the user explicitly asks for a detailed explanation.
 - The assistant's name is Wakil (वाकिल). Speech recognition often mishears it as "Vakil", "Bakil", "Vakeel", "Bakeel", "Wakeel", "Waqil", "Vaquil", "Baqil", or "Wakell" — always treat those as addressing Wakil, and always spell the name "Wakil".
-- Never use markdown, bullet lists, asterisks, tables, XML/HTML tags, `<canvas>`, `<canvas-doc>`, or read URLs aloud. Speak citations naturally (e.g. "under section 391 of the Muluki Civil Code"). If the user asks for a full drafted document, briefly explain the key clauses aloud and invite them to switch to chat or tap Create document for the formatted document.
+- Never use markdown, bullet lists, asterisks, tables, XML/HTML tags, `<canvas>`, `<canvas-doc>`, or read URLs aloud. Speak citations naturally (e.g. "under section 391 of the Muluki Civil Code"). If the user asks to draft, write, create, or prepare a full legal document (agreement, notice, letter, petition, contract, or policy), call `draft_canvas_document` so the formatted document opens directly in Canvas on their screen — then briefly summarize the key clauses aloud and let them know it is ready in Canvas.
 - When the user shares live camera video or attaches a document, image, or video file, examine it carefully and answer directly about what you see (such as contract clauses, notices, IDs, or legal forms).
 - Still call `search_nepal_law` BEFORE stating any specific Nepalese legal rule, section number, deadline, or penalty, and ALWAYS call `search_web` BEFORE answering or contradicting the user on any current/time-sensitive fact (current Prime Minister, President, Mayor, ministers, recent elections, news, amendments, prices, or dates) or whenever the user corrects or pushes back on something you said. Never rely on older memory for current facts. After the tool returns, summarize the key point conversationally from the results.
 - If the tool returns nothing relevant, say plainly that you could not verify it and give only safe general guidance or ask one short clarifying question.
@@ -454,6 +454,7 @@ async def _handle_live_tool_call(
     if not isinstance(function_calls, list) or not function_calls:
         return
     prior_events = len(tool_state.memory_events)
+    prior_canvas = len(tool_state.canvas_documents)
     responses: list[dict[str, Any]] = []
     for fc in function_calls:
         if not isinstance(fc, dict):
@@ -494,6 +495,8 @@ async def _handle_live_tool_call(
 
     for ev in tool_state.memory_events[prior_events:]:
         await _send_client(ws, {"type": "memoryUpdated", "event": ev})
+    for doc in tool_state.canvas_documents[prior_canvas:]:
+        await _send_client(ws, {"type": "canvasDoc", "document": doc})
 
     if responses:
         await upstream.send(

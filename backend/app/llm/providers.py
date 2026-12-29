@@ -923,15 +923,15 @@ class LLMRouter:
                     break
                 tried_keys.add(current_key)
                 try:
-                    client = self._get_gemini_client(current_key, 6000)
+                    client = self._get_gemini_client(current_key, 12000)
                     res = await asyncio.wait_for(
                         client.aio.decisions.create(
                             model=model_id,
                             input=trimmed_q,
                             questions=_DECISION_ROUTING_QUESTIONS,
-                            timeout=3.0,
+                            timeout=10.0,
                         ),
-                        timeout=3.5,
+                        timeout=4.5,
                     )
                     if not usable_key:
                         self._sticky_decision_key = current_key
@@ -1327,9 +1327,6 @@ class LLMRouter:
                 routes.append(route)
 
         req_key = override.api_key.strip() if override and override.api_key else None
-        # Save 20-RPD flagship quota on trivial/low turns by trying 500-RPD Lite first.
-        if difficulty == "high":
-            _push(primary)
         if self.settings.kilocode_api_key:
             _push(
                 ResolvedLLMRoute(
@@ -1346,51 +1343,47 @@ class LLMRouter:
                 order = (
                     "gemini-3.1-flash-lite",
                     "gemini-3.5-flash-lite",
-                    "gemma-4-26b-a4b-it",
-                    "gemini-2.5-flash-lite",
                     "gemini-3-flash-preview",
+                    "gemini-2.5-flash-lite",
+                    "gemma-4-26b-a4b-it",
                     self.settings.default_gemini_model,
                 )
             elif difficulty == "low":
                 order = (
-                    "gemini-3.5-flash-lite",
                     "gemini-3.1-flash-lite",
+                    "gemini-3.5-flash-lite",
                     "gemini-3-flash-preview",
+                    "gemini-2.5-flash-lite",
                     self.settings.default_gemini_model,
                     "gemini-4-hydrogen",
                     "gemini-3.8-flash",
-                    "gemini-3.6-flash",
-                    "gemma-4-31b-it",
-                    "gemma-4-26b-a4b-it",
-                    "gemini-2.5-flash-lite",
                 )
             elif difficulty == "high":
+                # Live 62-key health probe: 3-flash-preview (1.36s), 3.1-flash-lite (1.07s),
+                # and 3.5-flash-lite (1.89s) have 32/62 healthy keys; flagship 4.x stays fallback
+                # behind them so users never stall 70s on "Starting..." during 503/timeout waves.
                 order = (
+                    "gemini-3-flash-preview",
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite",
                     self.settings.default_gemini_model,
                     "gemini-4-hydrogen",
                     "gemini-3.8-flash",
-                    "gemini-3-flash-preview",
                     "gemini-3.6-flash",
-                    "gemini-3.5-flash-lite",
-                    "gemini-3.1-flash-lite",
-                    "gemma-4-31b-it",
-                    "gemma-4-26b-a4b-it",
                     "gemini-2.5-flash-lite",
+                    "gemma-4-26b-a4b-it",
                 )
             else:
-                # Everyday legal Q&A: fast high-RPD Gemini 3.5/3.1 Flash-Lite + 3 Flash first,
-                # flagship models remain automatic fallbacks when healthy.
                 order = (
-                    "gemini-3.5-flash-lite",
-                    "gemini-3.1-flash-lite",
                     "gemini-3-flash-preview",
+                    "gemini-3.1-flash-lite",
+                    "gemini-3.5-flash-lite",
                     self.settings.default_gemini_model,
                     "gemini-4-hydrogen",
                     "gemini-3.8-flash",
                     "gemini-3.6-flash",
-                    "gemma-4-31b-it",
-                    "gemma-4-26b-a4b-it",
                     "gemini-2.5-flash-lite",
+                    "gemma-4-26b-a4b-it",
                 )
             for gm in order:
                 _push(

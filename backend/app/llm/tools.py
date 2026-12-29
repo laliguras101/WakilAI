@@ -24,6 +24,7 @@ TOOL_NKP_RESEARCH = "search_nkp_precedents"
 TOOL_GLOSSARY = "lookup_legal_glossary"
 TOOL_COMPANY_CHECK = "validate_company_registration"
 TOOL_CASE_TRACKER = "manage_cases"
+TOOL_CANVAS_DRAFT = "draft_canvas_document"
 
 _CATEGORY_VALUES = [c.value for c in CategoryEnum]
 
@@ -154,11 +155,34 @@ _CASE_TRACKER_PARAMETERS: dict[str, Any] = {
 }
 
 
+_CANVAS_DRAFT_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "prompt": {
+            "type": "string",
+            "description": "What to draft, including party details, dates, amounts, and key terms mentioned.",
+        },
+        "doc_type": {
+            "type": "string",
+            "enum": ["agreement", "notice", "letter", "petition", "contract", "policy", "document"],
+            "description": "Legal document type.",
+        },
+        "language": {
+            "type": "string",
+            "enum": ["auto", "EN", "NP"],
+            "description": "Draft language (auto matches the user's language).",
+        },
+    },
+    "required": ["prompt"],
+}
+
+
 def gemini_function_declarations(
     *,
     include_rag: bool = True,
     include_web: bool = True,
     include_memory: bool = False,
+    include_canvas: bool = True,
 ) -> list[dict[str, Any]]:
     """Return Gemini-style function declarations (`name`, `description`, `parameters`)."""
     declarations: list[dict[str, Any]] = []
@@ -230,6 +254,14 @@ def gemini_function_declarations(
                 "parameters": copy.deepcopy(_SESSION_SEARCH_PARAMETERS),
             }
         )
+    if include_canvas:
+        declarations.append(
+            {
+                "name": TOOL_CANVAS_DRAFT,
+                "description": "Draft a formatted Nepal legal document (agreement, notice, letter, petition, contract, policy) directly into Wakil Canvas on the user's screen. Use when the user asks to draft, write, create, or prepare a full document.",
+                "parameters": copy.deepcopy(_CANVAS_DRAFT_PARAMETERS),
+            }
+        )
     return declarations
 
 
@@ -238,6 +270,7 @@ def openai_tool_specs(
     include_rag: bool = True,
     include_web: bool = True,
     include_memory: bool = False,
+    include_canvas: bool = True,
 ) -> list[dict[str, Any]]:
     """Return OpenAI-compatible `tools` entries built from the same declarations."""
     specs: list[dict[str, Any]] = []
@@ -245,6 +278,7 @@ def openai_tool_specs(
         include_rag=include_rag,
         include_web=include_web,
         include_memory=include_memory,
+        include_canvas=include_canvas,
     ):
         specs.append(
             {
@@ -281,6 +315,7 @@ class ToolRunState:
     calls: list[dict[str, Any]] = field(default_factory=list)
     tool_steps: list[str] = field(default_factory=list)
     memory_events: list[dict[str, Any]] = field(default_factory=list)
+    canvas_documents: list[dict[str, Any]] = field(default_factory=list)
     tool_evidence: list[str] = field(default_factory=list)
 
     def add_step(self, label: str) -> None:
