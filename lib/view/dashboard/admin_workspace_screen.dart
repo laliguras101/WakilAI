@@ -10,6 +10,7 @@ import '../../services/backend_discovery.dart';
 import '../../services/gemini_live_service.dart';
 import '../../widgets/modern_ui.dart';
 import '../../widgets/wakil_logo.dart';
+import 'admin_user_detail_screen.dart';
 
 class _AdminEventEntry {
   final String code;
@@ -347,6 +348,28 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     final hh = local.hour.toString().padLeft(2, '0');
     final mm = local.minute.toString().padLeft(2, '0');
     return '${local.month}/${local.day} $hh:$mm';
+  }
+
+  Future<void> _openUserDetail(AdminObservedUser user) async {
+    final service = _backendService;
+    if (service == null || !mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => AdminUserDetailScreen(
+          initialUser: user,
+          backendService: service,
+          adminEmail: widget.userEmail,
+          onToggleSuspend: _toggleUserSuspension,
+          onRevokeSessions: _revokeUserSessions,
+          onUpdateNote: (target, note) async {
+            await service.updateUser(target.uid, note: note);
+            await _loadUsersQuietly(service);
+          },
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _refreshLiveData();
   }
 
   Future<void> _toggleUserSuspension(AdminObservedUser user) async {
@@ -727,6 +750,19 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                             ] else ...[
                               _buildSecondaryTabView(_selectedNavIndex),
                             ],
+                            const SizedBox(height: 20),
+                            const Text(
+                              'Made by theWrongBrothers',
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                                color: AppColors.textMuted,
+                                letterSpacing: 0.2,
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -2753,84 +2789,113 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
         ],
         if (_users.isNotEmpty) ...[
           for (int i = 0; i < _users.length; i++) ...[
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: _users[i].suspended
-                    ? AppColors.errorContainer
-                    : AppColors.surfaceLow,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _users[i].displayName,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textPrimary,
-                          ),
+            Material(
+              color: _users[i].suspended
+                  ? AppColors.errorContainer
+                  : AppColors.surfaceLow,
+              borderRadius: BorderRadius.circular(20),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: Key('admin_user_row_${_users[i].uid}'),
+                onTap: (_useLiveBackend && service != null)
+                    ? () => unawaited(_openUserDetail(_users[i]))
+                    : null,
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _users[i].displayName,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _users[i].email.isNotEmpty
+                                  ? _users[i].email
+                                  : _users[i].uid,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${_users[i].accountStatus} • ${_users[i].requestCount} reqs • ${_users[i].chatCount} chats'
+                              '${_users[i].totalTokens > 0 ? ' • ${_formatInt(_users[i].totalTokens)} tok (\$${_users[i].estCostUsd.toStringAsFixed(4)})' : ''}'
+                              '${_users[i].lastPlatform.isNotEmpty ? ' • ${_users[i].lastPlatform}' : ''}'
+                              '${_users[i].lastAppVersion.isNotEmpty ? ' ${_users[i].lastAppVersion}' : ''}'
+                              '${_users[i].lastLanguage.isNotEmpty ? ' • ${_users[i].lastLanguage}' : ''}'
+                              '${_users[i].lastSeenAt.isNotEmpty ? ' • ${_formatShortTimestamp(_users[i].lastSeenAt)}' : ''}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: AppColors.textOnVariant,
+                              ),
+                            ),
+                            if (_useLiveBackend && service != null) ...[
+                              const SizedBox(height: 6),
+                              const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Inspect',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.accentDeep,
+                                    ),
+                                  ),
+                                  SizedBox(width: 2),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 14,
+                                    color: AppColors.accentDeep,
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _users[i].email.isNotEmpty
-                              ? _users[i].email
-                              : _users[i].uid,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: AppColors.textSecondary,
-                          ),
+                      ),
+                      if (!_users[i].isAdmin && _useLiveBackend)
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            TextButton(
+                              onPressed: () => _toggleUserSuspension(_users[i]),
+                              child: Text(
+                                _users[i].suspended ? 'Reactivate' : 'Suspend',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: _users[i].suspended
+                                      ? AppColors.textPrimary
+                                      : AppColors.crimsonError,
+                                ),
+                              ),
+                            ),
+                            if (_firebaseAdminSdkConfigured && !_users[i].uid.startsWith('allowlist:'))
+                              TextButton(
+                                onPressed: () => _revokeUserSessions(_users[i]),
+                                child: const Text(
+                                  'Revoke Sessions',
+                                  style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                                ),
+                              ),
+                          ],
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${_users[i].accountStatus} • ${_users[i].requestCount} reqs • ${_users[i].chatCount} chats'
-                          '${_users[i].totalTokens > 0 ? ' • ${_formatInt(_users[i].totalTokens)} tok (\$${_users[i].estCostUsd.toStringAsFixed(4)})' : ''}'
-                          '${_users[i].lastPlatform.isNotEmpty ? ' • ${_users[i].lastPlatform}' : ''}'
-                          '${_users[i].lastAppVersion.isNotEmpty ? ' ${_users[i].lastAppVersion}' : ''}'
-                          '${_users[i].lastLanguage.isNotEmpty ? ' • ${_users[i].lastLanguage}' : ''}'
-                          '${_users[i].lastSeenAt.isNotEmpty ? ' • ${_formatShortTimestamp(_users[i].lastSeenAt)}' : ''}',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: AppColors.textOnVariant,
-                          ),
-                        ),
-                      ],
-                    ),
+                    ],
                   ),
-                  if (!_users[i].isAdmin && _useLiveBackend)
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        TextButton(
-                          onPressed: () => _toggleUserSuspension(_users[i]),
-                          child: Text(
-                            _users[i].suspended ? 'Reactivate' : 'Suspend',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: _users[i].suspended
-                                  ? AppColors.textPrimary
-                                  : AppColors.crimsonError,
-                            ),
-                          ),
-                        ),
-                        if (_firebaseAdminSdkConfigured && !_users[i].uid.startsWith('allowlist:'))
-                          TextButton(
-                            onPressed: () => _revokeUserSessions(_users[i]),
-                            child: const Text(
-                              'Revoke Sessions',
-                              style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
-                            ),
-                          ),
-                      ],
-                    ),
-                ],
+                ),
               ),
             ),
             if (i < _users.length - 1) const SizedBox(height: 8),

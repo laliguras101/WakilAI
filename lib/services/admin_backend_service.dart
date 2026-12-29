@@ -8,6 +8,118 @@ import 'package:flutter/foundation.dart';
 import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 
+int _readInt(Map<String, dynamic> json, String key, {int fallback = 0}) {
+  final raw = json[key];
+  if (raw is int) return raw;
+  if (raw is num) return raw.toInt();
+  return int.tryParse(raw?.toString() ?? '') ?? fallback;
+}
+
+int? _readNullableInt(Map<String, dynamic> json, String key) {
+  final raw = json[key];
+  if (raw == null) return null;
+  if (raw is int) return raw;
+  if (raw is num) return raw.toInt();
+  return int.tryParse(raw.toString());
+}
+
+double _readDouble(
+  Map<String, dynamic> json,
+  String key, {
+  double fallback = 0.0,
+}) {
+  final raw = json[key];
+  if (raw is double) return raw;
+  if (raw is num) return raw.toDouble();
+  return double.tryParse(raw?.toString() ?? '') ?? fallback;
+}
+
+bool _readBool(Map<String, dynamic> json, String key) {
+  final raw = json[key];
+  if (raw is bool) return raw;
+  if (raw is num) return raw != 0;
+  final str = raw?.toString().trim().toLowerCase() ?? '';
+  return str == 'true' || str == '1';
+}
+
+String _readString(
+  Map<String, dynamic> json,
+  String key, {
+  String fallback = '',
+}) {
+  final raw = json[key];
+  if (raw == null) return fallback;
+  final str = raw.toString();
+  return str.isEmpty ? fallback : str;
+}
+
+List<String> _readStringList(dynamic raw) {
+  if (raw is! List) return const <String>[];
+  return List<String>.unmodifiable(
+    raw.map((e) {
+      if (e is Map || e is List) {
+        try {
+          return jsonEncode(e);
+        } catch (_) {
+          return e.toString();
+        }
+      }
+      return e?.toString() ?? '';
+    }),
+  );
+}
+
+Map<String, int> _readIntMap(dynamic raw) {
+  if (raw is! Map) return const <String, int>{};
+  final out = <String, int>{};
+  raw.forEach((k, v) {
+    final val = v is int
+        ? v
+        : v is num
+            ? v.toInt()
+            : int.tryParse(v?.toString() ?? '') ?? 0;
+    out[k.toString()] = val;
+  });
+  return Map<String, int>.unmodifiable(out);
+}
+
+Map<String, dynamic> _readDynamicMap(dynamic raw) {
+  if (raw is! Map) return const <String, dynamic>{};
+  final out = <String, dynamic>{};
+  raw.forEach((k, v) {
+    out[k.toString()] = v;
+  });
+  return Map<String, dynamic>.unmodifiable(out);
+}
+
+List<Map<String, dynamic>> _readMapList(dynamic raw) {
+  if (raw is! List) return const <Map<String, dynamic>>[];
+  final out = <Map<String, dynamic>>[];
+  for (final item in raw) {
+    if (item is Map) {
+      out.add(_readDynamicMap(item));
+    }
+  }
+  return List<Map<String, dynamic>>.unmodifiable(out);
+}
+
+List<Map<String, dynamic>> _readTakeawayList(dynamic raw) {
+  if (raw is! List) return const <Map<String, dynamic>>[];
+  final out = <Map<String, dynamic>>[];
+  for (final item in raw) {
+    if (item is Map) {
+      out.add(_readDynamicMap(item));
+    } else if (item != null && item.toString().trim().isNotEmpty) {
+      out.add(
+        Map<String, dynamic>.unmodifiable(
+          <String, dynamic>{'summary': item.toString().trim()},
+        ),
+      );
+    }
+  }
+  return List<Map<String, dynamic>>.unmodifiable(out);
+}
+
 /// Live subsystem telemetry snapshot fetched from FastAPI `/health` or
 /// `/api/v1/admin/telemetry` (`US-53`).
 @immutable
@@ -478,24 +590,32 @@ class AdminObservedUser {
 class AdminFeedbackItem {
   final int id;
   final String tsIso;
+  final String userUid;
   final String userEmail;
+  final String chatId;
+  final String messageId;
   final String rating;
   final String reason;
   final String modelUsed;
   final String queryExcerpt;
   final String responseExcerpt;
+  final List<String> citations;
   final bool resolved;
   final String resolutionNote;
 
   const AdminFeedbackItem({
     required this.id,
     required this.tsIso,
+    this.userUid = '',
     required this.userEmail,
+    this.chatId = '',
+    this.messageId = '',
     required this.rating,
     required this.reason,
     required this.modelUsed,
     required this.queryExcerpt,
     required this.responseExcerpt,
+    this.citations = const <String>[],
     required this.resolved,
     this.resolutionNote = '',
   });
@@ -504,14 +624,618 @@ class AdminFeedbackItem {
     return AdminFeedbackItem(
       id: (json['id'] as num?)?.toInt() ?? 0,
       tsIso: (json['ts_iso'] ?? '').toString(),
+      userUid: (json['user_uid'] ?? '').toString(),
       userEmail: (json['user_email'] ?? '').toString(),
+      chatId: (json['chat_id'] ?? '').toString(),
+      messageId: (json['message_id'] ?? '').toString(),
       rating: (json['rating'] ?? 'flag').toString(),
       reason: (json['reason'] ?? '').toString(),
       modelUsed: (json['model_used'] ?? '').toString(),
       queryExcerpt: (json['query_excerpt'] ?? '').toString(),
       responseExcerpt: (json['response_excerpt'] ?? '').toString(),
+      citations: _readStringList(json['citations']),
       resolved: json['resolved'] == true,
       resolutionNote: (json['resolution_note'] ?? '').toString(),
+    );
+  }
+}
+
+/// Firebase Auth record snapshot for a user returned by `/api/v1/admin/users/{uid}/detail`.
+@immutable
+class AdminUserAuthRecord {
+  final String uid;
+  final String email;
+  final String displayName;
+  final bool emailVerified;
+  final bool disabled;
+  final String phoneNumber;
+  final String photoUrl;
+  final List<String> providers;
+  final Map<String, dynamic> customClaims;
+  final int? creationMs;
+  final int? lastSignInMs;
+  final int? lastRefreshMs;
+  final int? tokensValidAfterMs;
+
+  const AdminUserAuthRecord({
+    required this.uid,
+    this.email = '',
+    this.displayName = '',
+    this.emailVerified = false,
+    this.disabled = false,
+    this.phoneNumber = '',
+    this.photoUrl = '',
+    this.providers = const <String>[],
+    this.customClaims = const <String, dynamic>{},
+    this.creationMs,
+    this.lastSignInMs,
+    this.lastRefreshMs,
+    this.tokensValidAfterMs,
+  });
+
+  factory AdminUserAuthRecord.fromJson(Map<String, dynamic> json) {
+    return AdminUserAuthRecord(
+      uid: _readString(json, 'uid'),
+      email: _readString(json, 'email'),
+      displayName: _readString(json, 'display_name'),
+      emailVerified: _readBool(json, 'email_verified'),
+      disabled: _readBool(json, 'disabled'),
+      phoneNumber: _readString(json, 'phone_number'),
+      photoUrl: _readString(json, 'photo_url'),
+      providers: _readStringList(json['providers']),
+      customClaims: _readDynamicMap(json['custom_claims']),
+      creationMs: _readNullableInt(json, 'creation_ms'),
+      lastSignInMs: _readNullableInt(json, 'last_sign_in_ms'),
+      lastRefreshMs: _readNullableInt(json, 'last_refresh_ms'),
+      tokensValidAfterMs: _readNullableInt(json, 'tokens_valid_after_ms'),
+    );
+  }
+}
+
+/// Per-user aggregated usage, latency, STT, and breakdown metrics.
+@immutable
+class AdminUserUsageSummary {
+  final int totalRequests;
+  final int totalChats;
+  final int totalTokens;
+  final double totalEstCostUsd;
+  final int errorCount;
+  final int avgLatencyMs;
+  final int p95LatencyMs;
+  final int sttTotal;
+  final int sttGeminiHits;
+  final int sttFallbackHits;
+  final Map<String, int> modelBreakdown;
+  final Map<String, int> languageBreakdown;
+  final Map<String, int> platformBreakdown;
+  final Map<String, int> appVersionBreakdown;
+  final Map<String, int> errorCodeBreakdown;
+
+  const AdminUserUsageSummary({
+    this.totalRequests = 0,
+    this.totalChats = 0,
+    this.totalTokens = 0,
+    this.totalEstCostUsd = 0.0,
+    this.errorCount = 0,
+    this.avgLatencyMs = 0,
+    this.p95LatencyMs = 0,
+    this.sttTotal = 0,
+    this.sttGeminiHits = 0,
+    this.sttFallbackHits = 0,
+    this.modelBreakdown = const <String, int>{},
+    this.languageBreakdown = const <String, int>{},
+    this.platformBreakdown = const <String, int>{},
+    this.appVersionBreakdown = const <String, int>{},
+    this.errorCodeBreakdown = const <String, int>{},
+  });
+
+  factory AdminUserUsageSummary.fromJson(Map<String, dynamic> json) {
+    final sttMap = _readDynamicMap(json['stt_usage']);
+    return AdminUserUsageSummary(
+      totalRequests: _readInt(json, 'total_requests'),
+      totalChats: _readInt(json, 'total_chats'),
+      totalTokens: _readInt(json, 'total_tokens'),
+      totalEstCostUsd: _readDouble(json, 'total_est_cost_usd'),
+      errorCount: _readInt(json, 'error_count'),
+      avgLatencyMs: _readInt(json, 'avg_latency_ms'),
+      p95LatencyMs: _readInt(json, 'p95_latency_ms'),
+      sttTotal: json['stt_total'] != null
+          ? _readInt(json, 'stt_total')
+          : _readInt(sttMap, 'total'),
+      sttGeminiHits: json['stt_gemini_hits'] != null
+          ? _readInt(json, 'stt_gemini_hits')
+          : json['gemini_hits'] != null
+              ? _readInt(json, 'gemini_hits')
+              : _readInt(sttMap, 'gemini_hits'),
+      sttFallbackHits: json['stt_fallback_hits'] != null
+          ? _readInt(json, 'stt_fallback_hits')
+          : json['fallback_hits'] != null
+              ? _readInt(json, 'fallback_hits')
+              : _readInt(sttMap, 'fallback_hits'),
+      modelBreakdown: _readIntMap(json['model_breakdown']),
+      languageBreakdown: _readIntMap(json['language_breakdown']),
+      platformBreakdown: _readIntMap(json['platform_breakdown']),
+      appVersionBreakdown: _readIntMap(json['app_version_breakdown']),
+      errorCodeBreakdown: _readIntMap(json['error_code_breakdown']),
+    );
+  }
+}
+
+/// Single API telemetry event recorded for a user.
+@immutable
+class AdminUserApiEvent {
+  final int id;
+  final String tsIso;
+  final String method;
+  final String path;
+  final int statusCode;
+  final int latencyMs;
+  final String appVersion;
+  final String platform;
+  final String language;
+  final String modelUsed;
+  final int promptTokens;
+  final int completionTokens;
+  final int totalTokens;
+  final double estCostUsd;
+  final bool usedRag;
+  final bool usedNkp;
+  final bool usedWeb;
+  final String errorCode;
+  final String detail;
+
+  const AdminUserApiEvent({
+    required this.id,
+    this.tsIso = '',
+    this.method = '',
+    this.path = '',
+    this.statusCode = 0,
+    this.latencyMs = 0,
+    this.appVersion = '',
+    this.platform = '',
+    this.language = '',
+    this.modelUsed = '',
+    this.promptTokens = 0,
+    this.completionTokens = 0,
+    this.totalTokens = 0,
+    this.estCostUsd = 0.0,
+    this.usedRag = false,
+    this.usedNkp = false,
+    this.usedWeb = false,
+    this.errorCode = '',
+    this.detail = '',
+  });
+
+  factory AdminUserApiEvent.fromJson(Map<String, dynamic> json) {
+    return AdminUserApiEvent(
+      id: _readInt(json, 'id'),
+      tsIso: _readString(json, 'ts_iso'),
+      method: _readString(json, 'method'),
+      path: _readString(json, 'path'),
+      statusCode: _readInt(json, 'status_code'),
+      latencyMs: _readInt(json, 'latency_ms'),
+      appVersion: _readString(json, 'app_version'),
+      platform: _readString(json, 'platform'),
+      language: _readString(json, 'language'),
+      modelUsed: _readString(json, 'model_used'),
+      promptTokens: _readInt(json, 'prompt_tokens'),
+      completionTokens: _readInt(json, 'completion_tokens'),
+      totalTokens: _readInt(json, 'total_tokens'),
+      estCostUsd: _readDouble(json, 'est_cost_usd'),
+      usedRag: _readBool(json, 'used_rag'),
+      usedNkp: _readBool(json, 'used_nkp'),
+      usedWeb: _readBool(json, 'used_web'),
+      errorCode: _readString(json, 'error_code'),
+      detail: _readString(json, 'detail'),
+    );
+  }
+}
+
+/// Single speech-to-text event recorded for a user.
+@immutable
+class AdminUserSttEvent {
+  final int id;
+  final String tsIso;
+  final String modelUsed;
+  final String mode;
+  final String locale;
+  final int latencyMs;
+  final bool usedFallback;
+  final bool ok;
+
+  const AdminUserSttEvent({
+    required this.id,
+    this.tsIso = '',
+    this.modelUsed = '',
+    this.mode = '',
+    this.locale = '',
+    this.latencyMs = 0,
+    this.usedFallback = false,
+    this.ok = true,
+  });
+
+  factory AdminUserSttEvent.fromJson(Map<String, dynamic> json) {
+    return AdminUserSttEvent(
+      id: _readInt(json, 'id'),
+      tsIso: _readString(json, 'ts_iso'),
+      modelUsed: _readString(json, 'model_used'),
+      mode: _readString(json, 'mode'),
+      locale: _readString(json, 'locale'),
+      latencyMs: _readInt(json, 'latency_ms'),
+      usedFallback: _readBool(json, 'used_fallback'),
+      ok: json['ok'] == null ? true : _readBool(json, 'ok'),
+    );
+  }
+}
+
+/// Full message and metadata record inspected for an admin user chat.
+@immutable
+class AdminUserMessageItem {
+  final String id;
+  final String sender;
+  final String content;
+  final String createdAt;
+  final List<String> citations;
+  final List<Map<String, dynamic>> citationDetails;
+  final List<Map<String, dynamic>> nkpPrecedents;
+  final List<String> toolSteps;
+  final List<Map<String, dynamic>> takeaways;
+  final String thinking;
+  final bool usedRag;
+  final bool usedNkp;
+  final bool hasCanvasDoc;
+  final String canvasDocId;
+  final String feedback;
+  final bool flagged;
+  final Map<String, dynamic> rawMeta;
+
+  const AdminUserMessageItem({
+    required this.id,
+    this.sender = '',
+    this.content = '',
+    this.createdAt = '',
+    this.citations = const <String>[],
+    this.citationDetails = const <Map<String, dynamic>>[],
+    this.nkpPrecedents = const <Map<String, dynamic>>[],
+    this.toolSteps = const <String>[],
+    this.takeaways = const <Map<String, dynamic>>[],
+    this.thinking = '',
+    this.usedRag = false,
+    this.usedNkp = false,
+    this.hasCanvasDoc = false,
+    this.canvasDocId = '',
+    this.feedback = '',
+    this.flagged = false,
+    this.rawMeta = const <String, dynamic>{},
+  });
+
+  factory AdminUserMessageItem.fromJson(Map<String, dynamic> json) {
+    return AdminUserMessageItem(
+      id: _readString(json, 'id'),
+      sender: _readString(json, 'sender'),
+      content: _readString(json, 'content'),
+      createdAt: _readString(json, 'createdAt'),
+      citations: _readStringList(json['citations']),
+      citationDetails: _readMapList(json['citationDetails']),
+      nkpPrecedents: _readMapList(json['nkpPrecedents']),
+      toolSteps: _readStringList(json['toolSteps']),
+      takeaways: _readTakeawayList(json['takeaways']),
+      thinking: _readString(json, 'thinking'),
+      usedRag: _readBool(json, 'usedRag'),
+      usedNkp: _readBool(json, 'usedNkp'),
+      hasCanvasDoc: _readBool(json, 'hasCanvasDoc'),
+      canvasDocId: _readString(json, 'canvasDocId'),
+      feedback: _readString(json, 'feedback'),
+      flagged: _readBool(json, 'flagged'),
+      rawMeta: _readDynamicMap(json['raw_meta']),
+    );
+  }
+}
+
+/// Firestore chat thread summary and optional loaded messages for a user.
+@immutable
+class AdminUserChatThread {
+  final String id;
+  final String title;
+  final String lastMessage;
+  final bool pinned;
+  final String language;
+  final String createdAt;
+  final String updatedAt;
+  final int messageCount;
+  final List<AdminUserMessageItem> messages;
+
+  const AdminUserChatThread({
+    required this.id,
+    this.title = '',
+    this.lastMessage = '',
+    this.pinned = false,
+    this.language = '',
+    this.createdAt = '',
+    this.updatedAt = '',
+    this.messageCount = 0,
+    this.messages = const <AdminUserMessageItem>[],
+  });
+
+  factory AdminUserChatThread.fromJson(Map<String, dynamic> json) {
+    final messages = List<AdminUserMessageItem>.unmodifiable(
+      _readMapList(json['messages']).map(AdminUserMessageItem.fromJson),
+    );
+    return AdminUserChatThread(
+      id: _readString(json, 'id'),
+      title: _readString(json, 'title'),
+      lastMessage: _readString(json, 'lastMessage'),
+      pinned: _readBool(json, 'pinned'),
+      language: _readString(json, 'language'),
+      createdAt: _readString(json, 'createdAt'),
+      updatedAt: _readString(json, 'updatedAt'),
+      messageCount: json['message_count'] != null
+          ? _readInt(json, 'message_count')
+          : messages.length,
+      messages: messages,
+    );
+  }
+}
+
+/// Drafted legal canvas document metadata and markdown content for a user.
+@immutable
+class AdminUserCanvasDoc {
+  final String id;
+  final String title;
+  final String docType;
+  final String language;
+  final int wordCount;
+  final String summary;
+  final List<String> citations;
+  final String chatId;
+  final String updatedAt;
+  final String contentMarkdown;
+
+  const AdminUserCanvasDoc({
+    required this.id,
+    this.title = '',
+    this.docType = '',
+    this.language = '',
+    this.wordCount = 0,
+    this.summary = '',
+    this.citations = const <String>[],
+    this.chatId = '',
+    this.updatedAt = '',
+    this.contentMarkdown = '',
+  });
+
+  factory AdminUserCanvasDoc.fromJson(Map<String, dynamic> json) {
+    return AdminUserCanvasDoc(
+      id: _readString(json, 'id'),
+      title: _readString(json, 'title'),
+      docType: _readString(json, 'docType'),
+      language: _readString(json, 'language'),
+      wordCount: _readInt(json, 'wordCount'),
+      summary: _readString(json, 'summary'),
+      citations: _readStringList(json['citations']),
+      chatId: _readString(json, 'chatId'),
+      updatedAt: _readString(json, 'updatedAt'),
+      contentMarkdown: _readString(json, 'contentMarkdown'),
+    );
+  }
+}
+
+/// Curated user profile or saved memory entry from `HermesMemoryStore`.
+@immutable
+class AdminUserMemoryItem {
+  final String id;
+  final String bucket;
+  final String content;
+  final bool pinned;
+  final String source;
+  final String kind;
+  final int priorityPct;
+  final String eventDate;
+  final bool isPast;
+  final int accessCount;
+  final String displayDate;
+  final String createdAt;
+  final String updatedAt;
+
+  const AdminUserMemoryItem({
+    required this.id,
+    this.bucket = '',
+    this.content = '',
+    this.pinned = false,
+    this.source = '',
+    this.kind = '',
+    this.priorityPct = 0,
+    this.eventDate = '',
+    this.isPast = false,
+    this.accessCount = 0,
+    this.displayDate = '',
+    this.createdAt = '',
+    this.updatedAt = '',
+  });
+
+  factory AdminUserMemoryItem.fromJson(Map<String, dynamic> json) {
+    return AdminUserMemoryItem(
+      id: _readString(json, 'id'),
+      bucket: _readString(json, 'bucket'),
+      content: _readString(json, 'content'),
+      pinned: _readBool(json, 'pinned'),
+      source: _readString(json, 'source'),
+      kind: _readString(json, 'kind'),
+      priorityPct: _readInt(json, 'priority_pct'),
+      eventDate: _readString(json, 'event_date'),
+      isPast: _readBool(json, 'is_past'),
+      accessCount: _readInt(json, 'access_count'),
+      displayDate: _readString(json, 'display_date'),
+      createdAt: _readString(json, 'created_at'),
+      updatedAt: _readString(json, 'updated_at'),
+    );
+  }
+}
+
+/// Episodic FTS5 memory turn row joined with its priority score and event date.
+@immutable
+class AdminUserMemoryTurn {
+  final String chatId;
+  final String role;
+  final String content;
+  final String createdAt;
+  final int priorityPct;
+  final String eventDate;
+
+  const AdminUserMemoryTurn({
+    this.chatId = '',
+    this.role = '',
+    this.content = '',
+    this.createdAt = '',
+    this.priorityPct = 0,
+    this.eventDate = '',
+  });
+
+  factory AdminUserMemoryTurn.fromJson(Map<String, dynamic> json) {
+    return AdminUserMemoryTurn(
+      chatId: _readString(json, 'chat_id'),
+      role: _readString(json, 'role'),
+      content: _readString(json, 'content'),
+      createdAt: _readString(json, 'created_at'),
+      priorityPct: _readInt(json, 'priority_pct'),
+      eventDate: _readString(json, 'event_date'),
+    );
+  }
+}
+
+/// Court case record and hearing/outcome events for a user.
+@immutable
+class AdminUserCaseItem {
+  final String id;
+  final String caseNo;
+  final String title;
+  final String court;
+  final String parties;
+  final String caseType;
+  final String nextDate;
+  final String dateKind;
+  final String status;
+  final String notes;
+  final List<Map<String, dynamic>> events;
+
+  const AdminUserCaseItem({
+    required this.id,
+    this.caseNo = '',
+    this.title = '',
+    this.court = '',
+    this.parties = '',
+    this.caseType = '',
+    this.nextDate = '',
+    this.dateKind = '',
+    this.status = '',
+    this.notes = '',
+    this.events = const <Map<String, dynamic>>[],
+  });
+
+  factory AdminUserCaseItem.fromJson(Map<String, dynamic> json) {
+    return AdminUserCaseItem(
+      id: _readString(json, 'id'),
+      caseNo: _readString(json, 'case_no'),
+      title: _readString(json, 'title'),
+      court: _readString(json, 'court'),
+      parties: _readString(json, 'parties'),
+      caseType: _readString(json, 'case_type'),
+      nextDate: _readString(json, 'next_date'),
+      dateKind: _readString(json, 'date_kind'),
+      status: _readString(json, 'status'),
+      notes: _readString(json, 'notes'),
+      events: _readMapList(json['events']),
+    );
+  }
+}
+
+/// Complete 360-degree user inspection payload from `GET /api/v1/admin/users/{uid}/detail`.
+@immutable
+class AdminUserDetail {
+  final String uid;
+  final AdminObservedUser profile;
+  final AdminUserAuthRecord? authRecord;
+  final AdminUserUsageSummary usage;
+  final List<AdminUserApiEvent> apiEvents;
+  final List<AdminUserSttEvent> sttEvents;
+  final List<AdminFeedbackItem> feedback;
+  final List<AdminUserMemoryItem> userMemory;
+  final List<AdminUserMemoryItem> savedMemory;
+  final Map<String, dynamic> memoryPrefs;
+  final List<AdminUserMemoryTurn> memoryRecentTurns;
+  final List<AdminUserCaseItem> cases;
+  final List<AdminUserChatThread> chats;
+  final List<AdminUserCanvasDoc> canvasDocs;
+  final bool firestoreConnected;
+
+  const AdminUserDetail({
+    required this.uid,
+    required this.profile,
+    this.authRecord,
+    this.usage = const AdminUserUsageSummary(),
+    this.apiEvents = const <AdminUserApiEvent>[],
+    this.sttEvents = const <AdminUserSttEvent>[],
+    this.feedback = const <AdminFeedbackItem>[],
+    this.userMemory = const <AdminUserMemoryItem>[],
+    this.savedMemory = const <AdminUserMemoryItem>[],
+    this.memoryPrefs = const <String, dynamic>{},
+    this.memoryRecentTurns = const <AdminUserMemoryTurn>[],
+    this.cases = const <AdminUserCaseItem>[],
+    this.chats = const <AdminUserChatThread>[],
+    this.canvasDocs = const <AdminUserCanvasDoc>[],
+    this.firestoreConnected = false,
+  });
+
+  factory AdminUserDetail.fromJson(Map<String, dynamic> json) {
+    final uid = _readString(json, 'uid');
+    final profileMap = _readDynamicMap(json['profile']);
+    final mergedProfile = profileMap.isNotEmpty
+        ? profileMap
+        : <String, dynamic>{'uid': uid};
+    final authMap = json['auth_record'] is Map
+        ? _readDynamicMap(json['auth_record'])
+        : null;
+    final usageMap = _readDynamicMap(json['usage']);
+    final memoryMap = _readDynamicMap(json['memory']);
+
+    return AdminUserDetail(
+      uid: uid,
+      profile: AdminObservedUser.fromJson(mergedProfile),
+      authRecord:
+          authMap != null ? AdminUserAuthRecord.fromJson(authMap) : null,
+      usage: AdminUserUsageSummary.fromJson(usageMap),
+      apiEvents: List<AdminUserApiEvent>.unmodifiable(
+        _readMapList(json['api_events']).map(AdminUserApiEvent.fromJson),
+      ),
+      sttEvents: List<AdminUserSttEvent>.unmodifiable(
+        _readMapList(json['stt_events']).map(AdminUserSttEvent.fromJson),
+      ),
+      feedback: List<AdminFeedbackItem>.unmodifiable(
+        _readMapList(json['feedback']).map(AdminFeedbackItem.fromJson),
+      ),
+      userMemory: List<AdminUserMemoryItem>.unmodifiable(
+        _readMapList(memoryMap['user_entries'])
+            .map(AdminUserMemoryItem.fromJson),
+      ),
+      savedMemory: List<AdminUserMemoryItem>.unmodifiable(
+        _readMapList(memoryMap['memory_entries'])
+            .map(AdminUserMemoryItem.fromJson),
+      ),
+      memoryPrefs: _readDynamicMap(memoryMap['prefs']),
+      memoryRecentTurns: List<AdminUserMemoryTurn>.unmodifiable(
+        _readMapList(memoryMap['recent_turns'])
+            .map(AdminUserMemoryTurn.fromJson),
+      ),
+      cases: List<AdminUserCaseItem>.unmodifiable(
+        _readMapList(json['cases']).map(AdminUserCaseItem.fromJson),
+      ),
+      chats: List<AdminUserChatThread>.unmodifiable(
+        _readMapList(json['chats']).map(AdminUserChatThread.fromJson),
+      ),
+      canvasDocs: List<AdminUserCanvasDoc>.unmodifiable(
+        _readMapList(json['canvas_docs']).map(AdminUserCanvasDoc.fromJson),
+      ),
+      firestoreConnected: _readBool(json, 'firestore_connected'),
     );
   }
 }
@@ -701,6 +1425,7 @@ class AdminBackendService {
     required String query,
     required String status,
   })? _usersFetcher;
+  final Future<AdminUserDetail> Function(String uid)? _userDetailFetcher;
   final Future<AdminObservedUser> Function({
     required String uid,
     bool? suspended,
@@ -726,6 +1451,7 @@ class AdminBackendService {
     this._dashboardFetcher,
     this._corpusFetcher,
     this._usersFetcher,
+    this._userDetailFetcher,
     this._userUpdater,
     this._configUpdater,
     this._logPruner,
@@ -868,6 +1594,86 @@ class AdminBackendService {
           .toList(growable: false);
     } finally {
       client.close(force: true);
+    }
+  }
+
+  /// Fetches full 360-degree user detail from `GET /api/v1/admin/users/{uid}/detail`.
+  Future<AdminUserDetail> fetchUserDetail(
+    String uid, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final override = _userDetailFetcher;
+    if (override != null) {
+      return override(uid);
+    }
+    final encodedUid = Uri.encodeComponent(uid);
+    final decoded = await _getJsonMap(
+      '/api/v1/admin/users/$encodedUid/detail',
+      timeout: timeout,
+      formatError: 'Unexpected /admin/users/detail payload.',
+    );
+    return AdminUserDetail.fromJson(decoded);
+  }
+
+  /// Fetches full message history for one user chat from
+  /// `GET /api/v1/admin/users/{uid}/chats/{chatId}`.
+  Future<List<AdminUserMessageItem>> fetchUserChatMessages(
+    String uid,
+    String chatId, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final encodedUid = Uri.encodeComponent(uid);
+    final encodedChatId = Uri.encodeComponent(chatId);
+    final decoded = await _getJsonMap(
+      '/api/v1/admin/users/$encodedUid/chats/$encodedChatId',
+      timeout: timeout,
+      formatError: 'Unexpected /admin/users/chats payload.',
+    );
+    return List<AdminUserMessageItem>.unmodifiable(
+      _readMapList(decoded['messages']).map(AdminUserMessageItem.fromJson),
+    );
+  }
+
+  /// Executes an authenticated GET returning a JSON object, failing over via
+  /// [BackendDiscovery] when no explicit base URL is pinned.
+  Future<Map<String, dynamic>> _getJsonMap(
+    String path, {
+    Duration timeout = const Duration(seconds: 12),
+    String formatError = 'Unexpected JSON response payload.',
+  }) async {
+    Future<Map<String, dynamic>> request(String baseUrl) async {
+      final client = HttpClient()..connectionTimeout = timeout;
+      try {
+        final req = await client
+            .getUrl(Uri.parse('$baseUrl$path'))
+            .timeout(timeout);
+        await BackendAuthHeaders.applyTo(req.headers);
+        final res = await req.close().timeout(timeout);
+        final body = await res.transform(utf8.decoder).join().timeout(timeout);
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          throw HttpException(_extractError(body, res.statusCode));
+        }
+        final decoded = jsonDecode(body);
+        if (decoded is! Map<String, dynamic>) {
+          throw FormatException(formatError);
+        }
+        return decoded;
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    try {
+      return await request(_baseUrl);
+    } catch (_) {
+      if (_explicitBaseUrl != null) rethrow;
+      final failed = _baseUrl;
+      final refreshed = await BackendDiscovery.failoverFrom(
+        failed,
+        timeout: timeout,
+      );
+      if (refreshed == null) rethrow;
+      return request(refreshed);
     }
   }
 
