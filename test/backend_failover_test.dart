@@ -14,16 +14,18 @@ void main() {
     BackendDiscovery.resetForTest();
   });
 
-  test('priority order places homelab first, then desktop-3ep8fpk, then registry teammates', () {
+  test('all servers have equal priority (no Primary/Backup labels) and https registry is validated', () {
     BackendDiscovery.resetForTest(
       registryUrls: const <String>[
         'https://teammate-a.tailnet.ts.net/',
         'http://insecure-public.example.com',
       ],
     );
+    expect(BackendDiscovery.nodeLabel('https://homelab.taild48847.ts.net'), 'Homelab');
+    expect(BackendDiscovery.nodeLabel('https://desktop-3ep8fpk.taila38ac5.ts.net'), 'Desktop PC');
     final list = BackendDiscovery.candidates();
-    expect(list.first, 'https://homelab.taild48847.ts.net');
-    expect(list[1], 'https://desktop-3ep8fpk.taila38ac5.ts.net');
+    expect(list, contains('https://homelab.taild48847.ts.net'));
+    expect(list, contains('https://desktop-3ep8fpk.taila38ac5.ts.net'));
     expect(list, contains('https://teammate-a.tailnet.ts.net'));
     expect(list, isNot(contains('http://insecure-public.example.com')));
   });
@@ -182,7 +184,7 @@ void main() {
     expect(find.byKey(const Key('admin_corpus_drift_badge')), findsNothing);
     expect(find.text('120 ms'), findsOneWidget);
     expect(find.text('900 ms'), findsOneWidget);
-    expect(find.text('Offline'), findsWidgets);
+    expect(find.text('Awaiting poll'), findsWidgets);
     expect(BackendDiscovery.isAutoMode, isTrue);
     expect(BackendDiscovery.active, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
 
@@ -281,30 +283,103 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('offline server is immediately rejected and placed in cooldown by probeNode and isHealthy', () async {
+  test('offline server stays disabled until it sends a newer fresh active poll', () async {
     BackendDiscovery.resetForTest(adminCanSwitch: true);
-    BackendDiscovery.nodeProbeOverride = (url, _) async => BackendNodeStatus(
-      url: url,
-      label: BackendDiscovery.nodeLabel(url),
-      healthy: false,
-      checkedAt: DateTime(2026, 12, 29),
+    final deadUrl = 'https://dead-node.example.ts.net';
+    final tOld = DateTime.now().toUtc().subtract(const Duration(seconds: 20));
+    BackendDiscovery.recordServerActivenessPoll(
+      BackendActivenessPoll(
+        url: deadUrl,
+        nodeId: 'dead-node',
+        active: true,
+        status: 'ok',
+        lastPollAt: tOld,
+        rawLastPollAt: tOld.toIso8601String(),
+      ),
     );
 
-    final status = await BackendDiscovery.probeNode('https://dead-node.example.ts.net');
+    var probeCalls = 0;
+    BackendDiscovery.nodeProbeOverride = (url, _) async {
+      probeCalls++;
+      return BackendNodeStatus(
+        url: url,
+        label: BackendDiscovery.nodeLabel(url),
+        healthy: false,
+        checkedAt: DateTime(2026, 12, 29),
+      );
+    };
+
+    final status = await BackendDiscovery.probeNode(deadUrl);
     expect(status.healthy, isFalse);
-    expect(BackendDiscovery.isCoolingDown('https://dead-node.example.ts.net'), isTrue);
+    expect(BackendDiscovery.isDisabled(deadUrl), isTrue);
+    expect(BackendDiscovery.isCoolingDown(deadUrl), isTrue);
 
-    // Coming back healthy clears cooldown immediately.
-    BackendDiscovery.nodeProbeOverride = (url, _) async => BackendNodeStatus(
-      url: url,
-      label: BackendDiscovery.nodeLabel(url),
-      healthy: true,
-      latencyMs: 55,
-      checkedAt: DateTime(2026, 12, 29),
+    // Even if server starts answering HTTP again, discovery MUST NOT touch or re-enable it yet.
+    probeCalls = 0;
+    BackendDiscovery.nodeProbeOverride = (url, _) async {
+      probeCalls++;
+      return BackendNodeStatus(
+        url: url,
+        label: BackendDiscovery.nodeLabel(url),
+        healthy: true,
+        latencyMs: 55,
+        checkedAt: DateTime(2026, 12, 29),
+      );
+    };
+    final skipped = await BackendDiscovery.probeNode(deadUrl);
+    expect(skipped.disabled, isTrue);
+    expect(skipped.awaitingPoll, isTrue);
+    expect(probeCalls, 0);
+
+    // Replaying the SAME old poll timestamp MUST NOT re-enable the node.
+    expect(
+      BackendDiscovery.recordServerActivenessPoll(
+        BackendActivenessPoll(
+          url: deadUrl,
+          nodeId: 'dead-node',
+          active: true,
+          status: 'ok',
+          lastPollAt: tOld,
+          rawLastPollAt: tOld.toIso8601String(),
+        ),
+      ),
+      isFalse,
     );
-    final recovered = await BackendDiscovery.probeNode('https://dead-node.example.ts.net');
+    expect(BackendDiscovery.isDisabled(deadUrl), isTrue);
+
+    // A brand-new fresh active poll from the server re-enables it immediately!
+    final tNew = DateTime.now().toUtc();
+    expect(
+      BackendDiscovery.recordServerActivenessPoll(
+        BackendActivenessPoll(
+          url: deadUrl,
+          nodeId: 'dead-node',
+          active: true,
+          status: 'ok',
+          lastPollAt: tNew,
+          rawLastPollAt: tNew.toIso8601String(),
+        ),
+      ),
+      isTrue,
+    );
+    expect(BackendDiscovery.isDisabled(deadUrl), isFalse);
+    final recovered = await BackendDiscovery.probeNode(deadUrl);
     expect(recovered.healthy, isTrue);
-    expect(BackendDiscovery.isCoolingDown('https://dead-node.example.ts.net'), isFalse);
+    expect(probeCalls, 1);
+
+    // Server sending active: false disables immediately without waiting for a failed request.
+    final tOff = tNew.add(const Duration(seconds: 2));
+    BackendDiscovery.recordServerActivenessPoll(
+      BackendActivenessPoll(
+        url: deadUrl,
+        nodeId: 'dead-node',
+        active: false,
+        status: 'offline',
+        lastPollAt: tOff,
+        rawLastPollAt: tOff.toIso8601String(),
+      ),
+    );
+    expect(BackendDiscovery.isDisabled(deadUrl), isTrue);
 
     // Manual pin pointing to offline node rejects immediately and fails over to healthy node.
     BackendDiscovery.nodeProbeOverride = (url, _) async {
@@ -320,10 +395,10 @@ void main() {
     await BackendDiscovery.setManualServer('https://homelab.taild48847.ts.net');
     final fallback = await BackendDiscovery.discover(scanLocalNetwork: false);
     expect(fallback, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
-    expect(BackendDiscovery.isCoolingDown('https://homelab.taild48847.ts.net'), isTrue);
+    expect(BackendDiscovery.isDisabled('https://homelab.taild48847.ts.net'), isTrue);
   });
 
-  test('non-admin accounts are ALWAYS forced into auto mode and bestImmediateUrl skips dead default', () async {
+  test('non-admin accounts are ALWAYS forced into auto mode and bestImmediateUrl picks lowest latency', () async {
     // Admin pins homelab manually.
     BackendDiscovery.resetForTest(adminCanSwitch: true);
     BackendDiscovery.nodeProbeOverride = (url, _) async {
@@ -350,10 +425,20 @@ void main() {
     expect(BackendDiscovery.isAutoMode, isTrue);
     expect(blocked, 'https://desktop-3ep8fpk.taila38ac5.ts.net');
 
-    // Even before discover() runs, once homelab is marked failed, bestImmediateUrl skips it.
+    // When both servers are marked failed, re-enabling desktop via a newer active poll puts it back immediately.
     BackendDiscovery.markFailed('https://homelab.taild48847.ts.net');
     BackendDiscovery.markFailed('https://desktop-3ep8fpk.taila38ac5.ts.net');
-    BackendDiscovery.markHealthy('https://desktop-3ep8fpk.taila38ac5.ts.net');
+    final now = DateTime.now().toUtc();
+    BackendDiscovery.recordServerActivenessPoll(
+      BackendActivenessPoll(
+        url: 'https://desktop-3ep8fpk.taila38ac5.ts.net',
+        nodeId: 'desktop-3ep8fpk',
+        active: true,
+        status: 'ok',
+        lastPollAt: now,
+        rawLastPollAt: now.toIso8601String(),
+      ),
+    );
     expect(BackendDiscovery.bestImmediateUrl(), 'https://desktop-3ep8fpk.taila38ac5.ts.net');
   });
 }

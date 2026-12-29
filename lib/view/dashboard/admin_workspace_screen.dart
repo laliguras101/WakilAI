@@ -1607,7 +1607,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
             )
           else ...[
             Text(
-              '$onlineCount of ${nodes.length} running • Sorted by lowest latency',
+              '$onlineCount of ${nodes.length} running • Equal priority • Lowest latency wins',
               style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
             ),
             const SizedBox(height: 8),
@@ -1689,6 +1689,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                                   '${_formatInt(node.qdrantPoints!)} pts',
                                 if (node.corpusVersion.trim().isNotEmpty)
                                   'v:${node.corpusVersion.trim()}',
+                                if (node.awaitingPoll) 'Disabled until server poll',
                               ].join(' • '),
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -1713,7 +1714,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                         child: Text(
                           node.healthy
                               ? '${node.latencyMs ?? 0} ms'
-                              : 'Offline',
+                              : (node.awaitingPoll ? 'Awaiting poll' : 'Offline'),
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w700,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,11 +9,40 @@ import 'package:flutter/foundation.dart';
 
 import 'session_service.dart';
 
+/// Server-originated activeness poll published to Firestore `app_config/backend_nodes`.
+class BackendActivenessPoll {
+  final String url;
+  final String nodeId;
+  final bool active;
+  final String status;
+  final DateTime lastPollAt;
+  final String rawLastPollAt;
+  final String corpusVersion;
+
+  const BackendActivenessPoll({
+    required this.url,
+    required this.nodeId,
+    required this.active,
+    required this.status,
+    required this.lastPollAt,
+    required this.rawLastPollAt,
+    this.corpusVersion = '',
+  });
+
+  bool get isFreshAndActive {
+    if (!active || status.toLowerCase() != 'ok') return false;
+    return DateTime.now().toUtc().difference(lastPollAt.toUtc()) <=
+        BackendDiscovery.activePollFreshness;
+  }
+}
+
 /// Live `/health` probe result for a single Wakil backend server.
 class BackendNodeStatus {
   final String url;
   final String label;
   final bool healthy;
+  final bool disabled;
+  final bool awaitingPoll;
   final int? latencyMs;
   final int? qdrantPoints;
   final String embeddingModel;
@@ -25,6 +55,8 @@ class BackendNodeStatus {
     required this.url,
     required this.label,
     required this.healthy,
+    this.disabled = false,
+    this.awaitingPoll = false,
     this.latencyMs,
     this.qdrantPoints,
     this.embeddingModel = '',
@@ -35,20 +67,15 @@ class BackendNodeStatus {
   });
 }
 
-/// Multi-server discovery & automatic failover pool for the Wakil FastAPI backend.
+/// Equal-priority, latency-only discovery & failover pool for Wakil FastAPI servers.
 ///
-/// Resolution priority:
-/// 1. `--dart-define=WAKIL_API_BASE_URL=...` (single primary, backward-compatible).
-/// 2. `--dart-define=WAKIL_API_BASE_URLS=https://a,https://b,...` (ordered pool).
-/// 3. Built-in resilient defaults (`homelab` -> `desktop-3ep8fpk`).
-/// 4. Dynamic teammate nodes published in Firestore `app_config/backend_nodes`
-///    (`{ urls: ["https://..."] }`, strictly `https://` only, zero API keys).
-/// 5. Last healthy URL saved in secure storage.
-/// 6. Loopback / emulator aliases + optional Android `/24` LAN scan.
-///
-/// When any active server goes offline, times out, or returns `429`/`502`/`503`/`504`,
-/// callers invoke [failoverFrom] to place it in a short cooldown and switch
-/// transparently to the next healthy server (with its own Gemini key pool).
+/// Rules:
+/// - **No primary, no secondary.** Every known backend server has equal priority.
+///   In auto mode, measured `GET /health` latency (ms) is the only ranking factor.
+/// - **Fail-fast disable until server poll.** The instant a server fails a request
+///   or health check (or emits `active: false`), it is disabled immediately and
+///   excluded from routing until that server sends a newer fresh `active: true`
+///   activeness poll (published to Firestore `app_config/backend_nodes.nodes`).
 class BackendDiscovery {
   BackendDiscovery._();
 
@@ -73,11 +100,14 @@ class BackendDiscovery {
   /// Alternate loopback port used when `adb reverse tcp:8001 tcp:8000` is set.
   static const int reversePort = 8001;
 
-  /// Built-in failover pool tried when primary goes offline or throws 502/503.
+  /// Equal-priority seed nodes (no primary, no secondary; latency picks the winner).
   static const List<String> defaultFailoverPool = <String>[
-    'https://homelab.taild48847.ts.net',
     'https://desktop-3ep8fpk.taila38ac5.ts.net',
+    'https://homelab.taild48847.ts.net',
   ];
+
+  /// Maximum age for a server-sent activeness poll to be considered live (server polls every 25s).
+  static const Duration activePollFreshness = Duration(seconds: 90);
 
   static const String _configuredBaseUrl = String.fromEnvironment(
     'WAKIL_API_BASE_URL',
@@ -93,10 +123,14 @@ class BackendDiscovery {
   static List<String> _customUrls = const <String>[];
   static List<BackendNodeStatus> _lastProbeResults = const <BackendNodeStatus>[];
   static Future<String?>? _pending;
-  static final Map<String, DateTime> _cooldowns = <String, DateTime>{};
+  static final Map<String, ({DateTime disabledAt, String? prevPollAt})> _disabledNodes =
+      <String, ({DateTime disabledAt, String? prevPollAt})>{};
+  static final Map<String, BackendActivenessPoll> _serverPolls =
+      <String, BackendActivenessPoll>{};
+  static StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _pollSub;
   static List<String> _registryUrls = const <String>[];
   static DateTime? _registryFetchedAt;
-  static const Duration _registryTtl = Duration(minutes: 5);
+  static const Duration _registryTtl = Duration(seconds: 15);
 
   /// Test-only hook overriding `isHealthy` probes.
   @visibleForTesting
@@ -135,20 +169,34 @@ class BackendDiscovery {
     return _active;
   }
 
-  /// Synchronous best server URL that skips any server currently in cooldown.
+  /// Synchronous best server URL: strictly lowest measured latency among enabled servers.
   static String bestImmediateUrl() {
+    // 1. Prefer the lowest-latency healthy non-disabled server from the latest probe snapshot.
+    BackendNodeStatus? fastest;
+    for (final node in _lastProbeResults) {
+      if (!node.healthy || isDisabled(node.url)) continue;
+      if (fastest == null ||
+          (node.latencyMs ?? 999999) < (fastest.latencyMs ?? 999999)) {
+        fastest = node;
+      }
+    }
+    if (fastest != null) {
+      return fastest.url;
+    }
+    // 2. Otherwise honor current active URL only if not disabled.
     final activeUrl = _active;
-    if (activeUrl != null && activeUrl.isNotEmpty && !isCoolingDown(activeUrl)) {
+    if (activeUrl != null && activeUrl.isNotEmpty && !isDisabled(activeUrl)) {
       return activeUrl;
     }
-    final override = configuredOverride;
-    if (override != null && override.isNotEmpty && !isCoolingDown(override)) {
-      return override;
-    }
-    for (final node in _lastProbeResults) {
-      if (node.healthy && !isCoolingDown(node.url)) {
-        return node.url;
+    // 3. Otherwise prefer any enabled node that has sent a fresh active poll.
+    for (final poll in _serverPolls.values) {
+      if (poll.isFreshAndActive && !isDisabled(poll.url)) {
+        return poll.url;
       }
+    }
+    final override = configuredOverride;
+    if (override != null && override.isNotEmpty && !isDisabled(override)) {
+      return override;
     }
     final pool = <String>[
       ...defaultFailoverPool,
@@ -157,7 +205,7 @@ class BackendDiscovery {
     ];
     for (final raw in pool) {
       final norm = _normalize(raw);
-      if (norm.isNotEmpty && !isCoolingDown(norm)) {
+      if (norm.isNotEmpty && !isDisabled(norm)) {
         return norm;
       }
     }
@@ -177,11 +225,11 @@ class BackendDiscovery {
   static List<BackendNodeStatus> get lastProbeResults =>
       List<BackendNodeStatus>.unmodifiable(_lastProbeResults);
 
-  /// Short human-readable label for a backend server URL.
+  /// Short human-readable label for a backend server URL (equal priority — no primary/backup).
   static String nodeLabel(String url) {
     final norm = _normalize(url).toLowerCase();
-    if (norm.contains('homelab.taild48847.ts.net')) return 'Homelab (Primary)';
-    if (norm.contains('desktop-3ep8fpk.taila38ac5.ts.net')) return 'Desktop PC (Backup)';
+    if (norm.contains('homelab.taild48847.ts.net')) return 'Homelab';
+    if (norm.contains('desktop-3ep8fpk.taila38ac5.ts.net')) return 'Desktop PC';
     if (norm.contains('127.0.0.1') || norm.contains('localhost')) return 'Localhost';
     if (norm.contains('10.0.2.2')) return 'Android Emulator';
     final uri = Uri.tryParse(norm);
@@ -247,37 +295,101 @@ class BackendDiscovery {
     return norm;
   }
 
-  /// Places [url] in temporary cooldown so failover immediately picks another node.
+  /// Immediately disables [url] until that server sends a newer fresh `active: true` poll.
+  /// (No automatic retry timer expires this disable state.)
   static void markFailed(
     String url, {
-    Duration cooldown = const Duration(seconds: 60),
+    Duration? cooldown,
   }) {
     final norm = _normalize(url);
     if (norm.isEmpty) return;
-    _cooldowns[norm] = DateTime.now().add(cooldown);
+    final prev = _disabledNodes[norm];
+    final latestPoll = _serverPolls[norm]?.rawLastPollAt;
+    _disabledNodes[norm] = (
+      disabledAt: prev?.disabledAt ?? DateTime.now().toUtc(),
+      prevPollAt: prev?.prevPollAt ?? latestPoll,
+    );
     if (_active == norm) {
       _active = null;
     }
+    _lastProbeResults = _lastProbeResults
+        .map(
+          (n) => n.url == norm
+              ? BackendNodeStatus(
+                  url: n.url,
+                  label: n.label,
+                  healthy: false,
+                  disabled: true,
+                  awaitingPoll: true,
+                  qdrantPoints: n.qdrantPoints,
+                  embeddingModel: n.embeddingModel,
+                  version: n.version,
+                  nodeId: n.nodeId,
+                  corpusVersion: n.corpusVersion,
+                  checkedAt: DateTime.now(),
+                )
+              : n,
+        )
+        .toList(growable: false);
   }
 
-  /// Clears failure cooldown when a server answers healthy again.
+  /// Marks an enabled server healthy (does NOT re-enable a disabled server awaiting a poll).
   static void markHealthy(String url) {
     final norm = _normalize(url);
     if (norm.isEmpty) return;
-    _cooldowns.remove(norm);
+    if (_disabledNodes.containsKey(norm)) {
+      // Disabled servers must first send an active server poll before re-joining rotation.
+      return;
+    }
   }
 
-  /// Whether [url] is currently in failure cooldown.
-  static bool isCoolingDown(String url) {
-    final norm = _normalize(url);
-    final until = _cooldowns[norm];
-    if (until == null) return false;
-    if (DateTime.now().isAfter(until)) {
-      _cooldowns.remove(norm);
+  /// Records a server-originated activeness poll and enables/disables the node accordingly.
+  /// Returns `true` if a previously disabled node was re-enabled by this poll.
+  static bool recordServerActivenessPoll(BackendActivenessPoll poll) {
+    final norm = sanitizeRegistryUrl(poll.url) ?? _normalize(poll.url);
+    if (norm.isEmpty) return false;
+    final prevStored = _serverPolls[norm];
+    if (prevStored != null && poll.lastPollAt.isBefore(prevStored.lastPollAt)) {
       return false;
     }
+    _serverPolls[norm] = poll;
+    if (!poll.active || poll.status.toLowerCase() != 'ok') {
+      markFailed(norm);
+      return false;
+    }
+    final disabled = _disabledNodes[norm];
+    if (disabled == null) {
+      return false;
+    }
+    if (!poll.isFreshAndActive) {
+      return false;
+    }
+    // Re-enable ONLY when the server sent a strictly newer active poll than what we had when disabled.
+    if (disabled.prevPollAt != null && disabled.prevPollAt!.isNotEmpty) {
+      if (poll.rawLastPollAt == disabled.prevPollAt) return false;
+      final prevDt = DateTime.tryParse(disabled.prevPollAt!.replaceAll('Z', '+00:00'));
+      if (prevDt != null && !poll.lastPollAt.isAfter(prevDt)) {
+        return false;
+      }
+    } else {
+      // Allow small clock skew (2s) when no prior poll existed at disable time.
+      if (poll.lastPollAt.isBefore(disabled.disabledAt.subtract(const Duration(seconds: 2)))) {
+        return false;
+      }
+    }
+    _disabledNodes.remove(norm);
     return true;
   }
+
+  /// Whether [url] is currently disabled awaiting a server activeness poll.
+  static bool isDisabled(String url) => _disabledNodes.containsKey(_normalize(url));
+
+  /// Alias retained for callers checking whether [url] is unavailable.
+  static bool isCoolingDown(String url) => isDisabled(url);
+
+  /// Most recent activeness poll received for [url], if any.
+  static BackendActivenessPoll? latestPollFor(String url) =>
+      _serverPolls[_normalize(url)];
 
   /// Whether a request error justifies failing over to another backend server.
   static bool isFailoverWorthyError(Object error) {
@@ -373,6 +485,72 @@ class BackendDiscovery {
     }
   }
 
+  static void _applyRegistryDocument(Map<String, dynamic>? data) {
+    if (data == null) return;
+    final rawUrls = data['urls'];
+    if (rawUrls is List) {
+      final clean = <String>[];
+      for (final entry in rawUrls) {
+        final safe = sanitizeRegistryUrl(entry.toString());
+        if (safe != null && !clean.contains(safe)) {
+          clean.add(safe);
+        }
+      }
+      _registryUrls = clean;
+      unawaited(() async {
+        try {
+          await _storage
+              .write(registryCacheKey, jsonEncode(clean))
+              .timeout(const Duration(milliseconds: 800));
+        } catch (_) {}
+      }());
+    }
+    final rawNodes = data['nodes'];
+    if (rawNodes is Map) {
+      for (final entry in rawNodes.values) {
+        if (entry is! Map) continue;
+        final safeUrl = sanitizeRegistryUrl((entry['url'] ?? '').toString());
+        if (safeUrl == null) continue;
+        final rawPoll = (entry['last_poll_at'] ?? entry['last_heartbeat_at'] ?? '').toString().trim();
+        final parsed = DateTime.tryParse(rawPoll.replaceAll('Z', '+00:00'))?.toUtc();
+        if (parsed == null) continue;
+        recordServerActivenessPoll(
+          BackendActivenessPoll(
+            url: safeUrl,
+            nodeId: (entry['node_id'] ?? '').toString(),
+            active: entry['active'] == true,
+            status: (entry['status'] ?? (entry['active'] == true ? 'ok' : 'offline')).toString(),
+            lastPollAt: parsed,
+            rawLastPollAt: rawPoll,
+            corpusVersion: (entry['corpus_version'] ?? '').toString(),
+          ),
+        );
+      }
+    }
+  }
+
+  /// Subscribes to live Firestore server activeness polls so restarted nodes re-enable immediately.
+  static void startActivenessListener() {
+    if (_pollSub != null) return;
+    try {
+      if (Firebase.apps.isEmpty || FirebaseAuth.instance.currentUser == null) {
+        return;
+      }
+      _pollSub = FirebaseFirestore.instance
+          .collection('app_config')
+          .doc('backend_nodes')
+          .snapshots()
+          .listen(
+            (snap) {
+              if (snap.exists) {
+                _applyRegistryDocument(snap.data());
+              }
+            },
+            onError: (_) {},
+          );
+    } catch (_) {}
+  }
+
   static Future<void> _refreshRegistryIfNeeded({
     bool hydrateCache = true,
   }) async {
@@ -405,28 +583,13 @@ class BackendDiscovery {
       if (Firebase.apps.isEmpty || FirebaseAuth.instance.currentUser == null) {
         return;
       }
+      startActivenessListener();
       final doc = await FirebaseFirestore.instance
           .collection('app_config')
           .doc('backend_nodes')
           .get()
           .timeout(const Duration(seconds: 3));
-      final data = doc.data();
-      final rawUrls = data?['urls'];
-      if (rawUrls is List) {
-        final clean = <String>[];
-        for (final entry in rawUrls) {
-          final safe = sanitizeRegistryUrl(entry.toString());
-          if (safe != null && !clean.contains(safe)) {
-            clean.add(safe);
-          }
-        }
-        _registryUrls = clean;
-        try {
-          await _storage
-              .write(registryCacheKey, jsonEncode(clean))
-              .timeout(const Duration(milliseconds: 800));
-        } catch (_) {}
-      }
+      _applyRegistryDocument(doc.data());
     } catch (_) {
       // Registry is strictly optional; fall back to configured/default pool.
     }
@@ -563,7 +726,6 @@ class BackendDiscovery {
     final norm = _normalize(url);
     _selectionMode = 'manual';
     _manualUrl = norm;
-    _cooldowns.remove(norm);
     await _remember(norm);
     try {
       await Future.wait(<Future<void>>[
@@ -575,21 +737,44 @@ class BackendDiscovery {
   }
 
   /// Probes a single server URL and measures exact `GET /health` latency in ms.
-  /// Offline/unreachable servers are rejected immediately and placed in cooldown.
+  /// Disabled servers are NOT contacted until they first send an active server poll.
   static Future<BackendNodeStatus> probeNode(
     String baseUrl, {
     Duration timeout = const Duration(milliseconds: 2500),
   }) async {
     final norm = _normalize(baseUrl);
+    if (isDisabled(norm)) {
+      return BackendNodeStatus(
+        url: norm,
+        label: nodeLabel(norm),
+        healthy: false,
+        disabled: true,
+        awaitingPoll: true,
+        checkedAt: DateTime.now(),
+      );
+    }
     final nodeOverride = nodeProbeOverride;
     if (nodeOverride != null) {
       final res = await nodeOverride(norm, timeout);
       if (res.healthy) {
         markHealthy(norm);
+        return res;
       } else {
         markFailed(norm);
+        return BackendNodeStatus(
+          url: res.url,
+          label: res.label,
+          healthy: false,
+          disabled: true,
+          awaitingPoll: true,
+          qdrantPoints: res.qdrantPoints,
+          embeddingModel: res.embeddingModel,
+          version: res.version,
+          nodeId: res.nodeId,
+          corpusVersion: res.corpusVersion,
+          checkedAt: res.checkedAt,
+        );
       }
-      return res;
     }
     final boolOverride = healthProbeOverride;
     if (boolOverride != null) {
@@ -605,6 +790,8 @@ class BackendDiscovery {
         url: norm,
         label: nodeLabel(norm),
         healthy: ok,
+        disabled: !ok,
+        awaitingPoll: !ok,
         latencyMs: ok ? sw.elapsedMilliseconds : null,
         checkedAt: DateTime.now(),
       );
@@ -625,6 +812,8 @@ class BackendDiscovery {
           url: norm,
           label: nodeLabel(norm),
           healthy: false,
+          disabled: true,
+          awaitingPoll: true,
           checkedAt: DateTime.now(),
         );
       }
@@ -660,6 +849,8 @@ class BackendDiscovery {
         url: norm,
         label: nodeLabel(norm),
         healthy: ok,
+        disabled: !ok,
+        awaitingPoll: !ok,
         latencyMs: ok ? sw.elapsedMilliseconds : null,
         qdrantPoints: pts,
         embeddingModel: emb,
@@ -674,6 +865,8 @@ class BackendDiscovery {
         url: norm,
         label: nodeLabel(norm),
         healthy: false,
+        disabled: true,
+        awaitingPoll: true,
         checkedAt: DateTime.now(),
       );
     } finally {
@@ -731,7 +924,10 @@ class BackendDiscovery {
         final lb = b.status.latencyMs ?? 999999;
         if (la != lb) return la.compareTo(lb);
       }
-      return a.idx.compareTo(b.idx);
+      if (a.status.awaitingPoll != b.status.awaitingPoll) {
+        return a.status.awaitingPoll ? 1 : -1;
+      }
+      return a.status.url.compareTo(b.status.url);
     });
     _lastProbeResults = indexed.map((e) => e.status).toList(growable: false);
     return _lastProbeResults;
@@ -768,53 +964,66 @@ class BackendDiscovery {
       // Offline manual pin rejected immediately; fall through to healthy backups.
     }
 
-    // Auto mode: probe priority remote HTTPS nodes in parallel and pick lowest latency.
-    final priorityNodes = <String>[
+    // Equal-priority latency race across ALL enabled remote nodes (disabled nodes wait for server poll).
+    final equalNodes = <String>[
       ...configuredPool,
       ...defaultFailoverPool,
       ..._registryUrls,
       ..._customUrls,
     ];
-    final seenPriority = <String>{};
-    final eligiblePriority = <String>[];
-    for (final raw in priorityNodes) {
+    final seenRemote = <String>{};
+    final eligibleRemote = <String>[];
+    for (final raw in equalNodes) {
       final norm = _normalize(raw);
       if (norm.isEmpty ||
-          !seenPriority.add(norm) ||
+          !seenRemote.add(norm) ||
           exclude.contains(norm) ||
-          isCoolingDown(norm)) {
+          isDisabled(norm)) {
         continue;
       }
-      eligiblePriority.add(norm);
+      eligibleRemote.add(norm);
     }
-    if (eligiblePriority.isNotEmpty) {
-      final probed = await Future.wait<({int idx, BackendNodeStatus status})>(
-        <Future<({int idx, BackendNodeStatus status})>>[
-          for (var i = 0; i < eligiblePriority.length; i++)
-            probeNode(eligiblePriority[i], timeout: remoteTimeout)
-                .then((s) => (idx: i, status: s)),
+    final disabledStatuses = <BackendNodeStatus>[
+      for (final raw in seenRemote)
+        if (isDisabled(raw))
+          BackendNodeStatus(
+            url: raw,
+            label: nodeLabel(raw),
+            healthy: false,
+            disabled: true,
+            awaitingPoll: true,
+            checkedAt: DateTime.now(),
+          ),
+    ];
+    if (eligibleRemote.isNotEmpty) {
+      final probed = await Future.wait<BackendNodeStatus>(
+        <Future<BackendNodeStatus>>[
+          for (final url in eligibleRemote) probeNode(url, timeout: remoteTimeout),
         ],
       );
-      probed.sort((a, b) {
-        if (a.status.healthy != b.status.healthy) {
-          return a.status.healthy ? -1 : 1;
+      final combined = <BackendNodeStatus>[...probed, ...disabledStatuses];
+      combined.sort((a, b) {
+        if (a.healthy != b.healthy) {
+          return a.healthy ? -1 : 1;
         }
-        if (a.status.healthy && b.status.healthy) {
-          final la = a.status.latencyMs ?? 999999;
-          final lb = b.status.latencyMs ?? 999999;
+        if (a.healthy && b.healthy) {
+          final la = a.latencyMs ?? 999999;
+          final lb = b.latencyMs ?? 999999;
           if (la != lb) return la.compareTo(lb);
         }
-        return a.idx.compareTo(b.idx);
+        return a.url.compareTo(b.url);
       });
-      _lastProbeResults = probed.map((e) => e.status).toList(growable: false);
-      final fastest = probed.where((e) => e.status.healthy).firstOrNull;
+      _lastProbeResults = combined;
+      final fastest = combined.where((s) => s.healthy).firstOrNull;
       if (fastest != null) {
-        return _remember(fastest.status.url);
+        return _remember(fastest.url);
       }
+    } else if (disabledStatuses.isNotEmpty) {
+      _lastProbeResults = disabledStatuses;
     }
 
     final fast = candidates(saved: saved)
-        .where((u) => !exclude.contains(u) && !isCoolingDown(u) && !seenPriority.contains(u))
+        .where((u) => !exclude.contains(u) && !isDisabled(u) && !seenRemote.contains(u))
         .toList(growable: false);
     final fastHit = await _firstHealthy(fast, timeout: timeout);
     if (fastHit != null) {
@@ -840,7 +1049,7 @@ class BackendDiscovery {
     }
 
     final lanCandidates = candidates(saved: null, localIps: localIps)
-        .where((u) => !exclude.contains(u) && !seenPriority.contains(u) && !fast.contains(u))
+        .where((u) => !exclude.contains(u) && !isDisabled(u) && !seenRemote.contains(u) && !fast.contains(u))
         .toList(growable: false);
     if (lanCandidates.isEmpty) return null;
 
@@ -897,6 +1106,9 @@ class BackendDiscovery {
     Duration timeout = const Duration(milliseconds: 800),
   }) async {
     final norm = _normalize(baseUrl);
+    if (isDisabled(norm)) {
+      return false;
+    }
     final override = healthProbeOverride;
     if (override != null) {
       final ok = await override(norm, timeout);
@@ -954,7 +1166,10 @@ class BackendDiscovery {
     _customUrls = const <String>[];
     _lastProbeResults = const <BackendNodeStatus>[];
     _pending = null;
-    _cooldowns.clear();
+    _disabledNodes.clear();
+    _serverPolls.clear();
+    unawaited(_pollSub?.cancel());
+    _pollSub = null;
     _registryUrls = registryUrls ?? const <String>[];
     _registryFetchedAt = registryUrls != null ? DateTime.now() : null;
     healthProbeOverride = null;
