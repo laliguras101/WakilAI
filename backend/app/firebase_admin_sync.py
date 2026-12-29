@@ -123,6 +123,43 @@ class FirebaseAdminDirectory:
             logger.warning("Firebase Admin list_users failed: %s", exc)
         return out
 
+    def get_auth_user(self, uid: str) -> Optional[dict[str, Any]]:
+        """Return a single Firebase Auth user record dict, or None when unavailable/not found."""
+        clean_uid = (uid or "").strip()
+        if not self.is_configured or not clean_uid:
+            return None
+        try:
+            user = self._auth.get_user(clean_uid, app=self._app)
+        except Exception as exc:
+            if type(exc).__name__ == "UserNotFoundError":
+                logger.debug("Firebase Admin user not found for %s", clean_uid)
+            else:
+                logger.warning("Firebase Admin get_user failed for %s: %s", clean_uid, exc)
+            return None
+        providers = [
+            str(getattr(p, "provider_id", "") or "")
+            for p in (getattr(user, "provider_data", None) or [])
+            if getattr(p, "provider_id", None)
+        ]
+        meta = getattr(user, "user_metadata", None)
+        raw_claims = getattr(user, "custom_claims", None)
+        custom_claims = dict(raw_claims) if isinstance(raw_claims, dict) else {}
+        return {
+            "uid": str(getattr(user, "uid", "") or ""),
+            "email": str(getattr(user, "email", "") or "").strip().lower(),
+            "display_name": str(getattr(user, "display_name", "") or "").strip(),
+            "email_verified": bool(getattr(user, "email_verified", False)),
+            "disabled": bool(getattr(user, "disabled", False)),
+            "phone_number": str(getattr(user, "phone_number", "") or "").strip(),
+            "photo_url": str(getattr(user, "photo_url", "") or "").strip(),
+            "providers": providers,
+            "custom_claims": custom_claims,
+            "creation_ms": getattr(meta, "creation_timestamp", None),
+            "last_sign_in_ms": getattr(meta, "last_sign_in_timestamp", None),
+            "last_refresh_ms": getattr(meta, "last_refresh_timestamp", None),
+            "tokens_valid_after_ms": getattr(user, "tokens_valid_after_timestamp", None),
+        }
+
     def set_user_disabled(self, uid: str, disabled: bool) -> bool:
         if not self.is_configured or not uid:
             return False
