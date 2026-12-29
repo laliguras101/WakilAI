@@ -152,6 +152,71 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    // ===============================================================
+    // Assumed Data Model: Global Backend Node Registry
+    // ===============================================================
+    // Document: /app_config/backend_nodes
+    // Access:
+    //   - get: any signed-in user (no PII; public backend base URLs only)
+    //   - list: denied
+    //   - create/update: verified bootstrap admin email only
+    //   - delete: denied
+    // Fields:
+    //   - urls: list<string> (required, size <= 20, each item https URL <= 500 chars)
+    //   - updatedAt: timestamp (required, <= request.time)
+    // ===============================================================
+    function isBackendNodeAdmin() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             'email' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'bhugol.gautam1@gmail.com';
+    }
+
+    function isValidBackendNodeUrl(url) {
+      return url is string &&
+             url.size() >= 1 &&
+             url.size() <= 500 &&
+             url.matches('^https://.*');
+    }
+
+    function isValidBackendNodeUrlAt(urls, index) {
+      return index >= urls.size() || isValidBackendNodeUrl(urls[index]);
+    }
+
+    function isValidBackendNodeUrls(urls) {
+      return urls is list &&
+             urls.size() <= 20 &&
+             isValidBackendNodeUrlAt(urls, 0) &&
+             isValidBackendNodeUrlAt(urls, 1) &&
+             isValidBackendNodeUrlAt(urls, 2) &&
+             isValidBackendNodeUrlAt(urls, 3) &&
+             isValidBackendNodeUrlAt(urls, 4) &&
+             isValidBackendNodeUrlAt(urls, 5) &&
+             isValidBackendNodeUrlAt(urls, 6) &&
+             isValidBackendNodeUrlAt(urls, 7) &&
+             isValidBackendNodeUrlAt(urls, 8) &&
+             isValidBackendNodeUrlAt(urls, 9) &&
+             isValidBackendNodeUrlAt(urls, 10) &&
+             isValidBackendNodeUrlAt(urls, 11) &&
+             isValidBackendNodeUrlAt(urls, 12) &&
+             isValidBackendNodeUrlAt(urls, 13) &&
+             isValidBackendNodeUrlAt(urls, 14) &&
+             isValidBackendNodeUrlAt(urls, 15) &&
+             isValidBackendNodeUrlAt(urls, 16) &&
+             isValidBackendNodeUrlAt(urls, 17) &&
+             isValidBackendNodeUrlAt(urls, 18) &&
+             isValidBackendNodeUrlAt(urls, 19);
+    }
+
+    // 10. BackendNodeRegistry Validation Blueprint
+    function isValidBackendNodes(data) {
+      return data.keys().hasAll(['urls', 'updatedAt']) &&
+             data.keys().hasOnly(['urls', 'updatedAt']) &&
+             isValidBackendNodeUrls(data.urls) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // User-scoped Collections Hierarchy
     match /users/{userId} {
 
@@ -423,6 +488,14 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(prefId);
       }
+    }
+
+    // Global Backend Node Registry (single document only; siblings denied by default)
+    match /app_config/backend_nodes {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isBackendNodeAdmin() && isValidBackendNodes(incoming());
+      allow delete: if false;
     }
   }
 }

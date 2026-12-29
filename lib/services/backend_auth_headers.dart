@@ -1,14 +1,29 @@
+import 'dart:io' show Platform;
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
-/// Shared helper attaching the signed-in user's Firebase ID token to FastAPI
-/// HTTP and WebSocket calls so the public backend can safely enforce
-/// `FIREBASE_AUTH_REQUIRED=true`.
-///
-/// Safely returns `null` when Firebase is not initialized (e.g. unit tests) or
-/// when no user is signed in.
+/// Shared helper attaching the signed-in user's Firebase ID token and basic
+/// non-sensitive client metadata headers (`X-Wakil-App-Version`,
+/// `X-Wakil-Platform`) to FastAPI HTTP and WebSocket calls so the public
+/// backend can enforce `FIREBASE_AUTH_REQUIRED=true` and record aggregate
+/// version/platform telemetry.
 class BackendAuthHeaders {
   BackendAuthHeaders._();
+
+  /// Release version reported for operational telemetry breakdown.
+  static const String appVersion = '1.0.4+5';
+
+  /// Returns the current client platform string (`android`, `ios`, `web`, ...).
+  static String get platformLabel {
+    if (kIsWeb) return 'web';
+    try {
+      return Platform.operatingSystem.toLowerCase();
+    } catch (_) {
+      return 'unknown';
+    }
+  }
 
   /// Returns a valid Firebase ID JWT for the current user, or `null`.
   static Future<String?> currentIdToken() async {
@@ -33,8 +48,11 @@ class BackendAuthHeaders {
     }
   }
 
-  /// Adds `Authorization: Bearer <token>` to [headers] when signed in.
+  /// Adds `Authorization: Bearer <token>` and non-sensitive client metadata
+  /// headers to [headers].
   static Future<void> applyTo(dynamic headers) async {
+    headers.set('x-wakil-app-version', appVersion);
+    headers.set('x-wakil-platform', platformLabel);
     final token = await currentIdToken();
     if (token != null) {
       headers.set('authorization', 'Bearer $token');

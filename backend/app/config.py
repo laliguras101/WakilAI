@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     # Optional Firebase Auth Verification (RAG & AI routing remain standalone when false)
     firebase_project_id: Optional[str] = None
     firebase_auth_required: bool = False
+    firebase_service_account_path: Optional[str] = None
     admin_emails: str = "bhugol.gautam1@gmail.com"
 
     # Vector Store & Persistence Paths
@@ -96,6 +97,8 @@ class Settings(BaseSettings):
     default_gemini_model: str = "gemini-4-helium"
     gemini_live_model: str = "gemini-4-live"
     gemini_live_voice: str = "Aoede"
+    gemini_stt_live_models: str = "gemini-transcribe-live-1,gemini-3.5-transcribe-live"
+    gemini_stt_batch_models: str = "gemini-transcribe-1,gemini-3.5-transcribe"
     default_openai_model: str = "gpt-4o-mini"
     default_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     default_max_tokens: int = Field(default=2048, ge=64, le=128000)
@@ -125,6 +128,7 @@ class Settings(BaseSettings):
         "searxng_base_url",
         "qdrant_url",
         "qdrant_api_key",
+        "firebase_service_account_path",
         mode="before",
     )
     @classmethod
@@ -200,6 +204,26 @@ class Settings(BaseSettings):
         if primary and primary not in keys:
             keys.append(primary)
         return keys
+
+    def gemini_stt_live_model_list(self) -> list[str]:
+        """Ordered live WebSocket transcription models (independent pool per model/key)."""
+        import re as _re
+
+        return [
+            item.strip()
+            for item in _re.split(r"[\s,;]+", self.gemini_stt_live_models or "")
+            if item.strip()
+        ] or ["gemini-transcribe-live-1", "gemini-3.5-transcribe-live"]
+
+    def gemini_stt_batch_model_list(self) -> list[str]:
+        """Ordered REST/batch audio transcription models (independent pool per model/key)."""
+        import re as _re
+
+        return [
+            item.strip()
+            for item in _re.split(r"[\s,;]+", self.gemini_stt_batch_models or "")
+            if item.strip()
+        ] or ["gemini-transcribe-1", "gemini-3.5-transcribe"]
 
     def ensure_data_dirs(self) -> None:
         """Create local storage directories required by Qdrant, BM25, and manifest."""

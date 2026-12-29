@@ -24,6 +24,30 @@ DEFAULT_RUNTIME_CONFIG: dict[str, Any] = {
     "system_prompt_override": "",
 }
 
+# Approximate blended USD per 1M tokens for operational cost tracking.
+_MODEL_PRICING_PER_1M: tuple[tuple[str, float, float], ...] = (
+    ("gemini-4-helium", 1.25, 5.0),
+    ("gemini-4-hydrogen", 0.30, 1.5),
+    ("gemini-4-live", 3.00, 12.0),
+    ("gemini-3.5-flash", 0.15, 0.6),
+    ("gemini-3.1-flash", 0.10, 0.4),
+    ("gemini-2.5-pro", 1.25, 10.0),
+    ("gemini-2.5-flash", 0.15, 0.6),
+    ("gpt-4o-mini", 0.15, 0.6),
+    ("gpt-4o", 2.50, 10.0),
+)
+
+
+def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    low = (model or "").strip().lower()
+    in_rate, out_rate = 0.30, 1.20
+    for prefix, ir, orate in _MODEL_PRICING_PER_1M:
+        if prefix in low:
+            in_rate, out_rate = ir, orate
+            break
+    cost = (max(0, prompt_tokens) * in_rate + max(0, completion_tokens) * out_rate) / 1_000_000.0
+    return round(cost, 6)
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -67,6 +91,23 @@ class AdminTelemetryStore:
                 );
                 """
             )
+            self._ensure_columns(
+                "api_events",
+                {
+                    "app_version": "TEXT NOT NULL DEFAULT ''",
+                    "platform": "TEXT NOT NULL DEFAULT ''",
+                    "language": "TEXT NOT NULL DEFAULT ''",
+                    "model_used": "TEXT NOT NULL DEFAULT ''",
+                    "prompt_tokens": "INTEGER NOT NULL DEFAULT 0",
+                    "completion_tokens": "INTEGER NOT NULL DEFAULT 0",
+                    "total_tokens": "INTEGER NOT NULL DEFAULT 0",
+                    "est_cost_usd": "REAL NOT NULL DEFAULT 0.0",
+                    "used_rag": "INTEGER NOT NULL DEFAULT 0",
+                    "used_nkp": "INTEGER NOT NULL DEFAULT 0",
+                    "used_web": "INTEGER NOT NULL DEFAULT 0",
+                    "error_code": "TEXT NOT NULL DEFAULT ''",
+                },
+            )
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_api_events_date ON api_events(date_key);"
             )
@@ -83,6 +124,57 @@ class AdminTelemetryStore:
                     chat_count INTEGER NOT NULL DEFAULT 0,
                     suspended INTEGER NOT NULL DEFAULT 0,
                     note TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            self._ensure_columns(
+                "observed_users",
+                {
+                    "total_tokens": "INTEGER NOT NULL DEFAULT 0",
+                    "est_cost_usd": "REAL NOT NULL DEFAULT 0.0",
+                    "last_platform": "TEXT NOT NULL DEFAULT ''",
+                    "last_app_version": "TEXT NOT NULL DEFAULT ''",
+                    "last_language": "TEXT NOT NULL DEFAULT ''",
+                    "feedback_up": "INTEGER NOT NULL DEFAULT 0",
+                    "feedback_down": "INTEGER NOT NULL DEFAULT 0",
+                    "feedback_flags": "INTEGER NOT NULL DEFAULT 0",
+                },
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS feedback_flags (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_iso TEXT NOT NULL,
+                    user_uid TEXT NOT NULL DEFAULT '',
+                    user_email TEXT NOT NULL DEFAULT '',
+                    chat_id TEXT NOT NULL DEFAULT '',
+                    message_id TEXT NOT NULL DEFAULT '',
+                    rating TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    model_used TEXT NOT NULL DEFAULT '',
+                    query_excerpt TEXT NOT NULL DEFAULT '',
+                    response_excerpt TEXT NOT NULL DEFAULT '',
+                    citations_json TEXT NOT NULL DEFAULT '[]',
+                    resolved INTEGER NOT NULL DEFAULT 0,
+                    resolution_note TEXT NOT NULL DEFAULT '',
+                    resolved_at TEXT NOT NULL DEFAULT '',
+                    resolved_by TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stt_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_iso TEXT NOT NULL,
+                    date_key TEXT NOT NULL,
+                    user_uid TEXT NOT NULL DEFAULT '',
+                    model_used TEXT NOT NULL DEFAULT '',
+                    mode TEXT NOT NULL DEFAULT '',
+                    locale TEXT NOT NULL DEFAULT '',
+                    latency_ms INTEGER NOT NULL DEFAULT 0,
+                    used_fallback INTEGER NOT NULL DEFAULT 0,
+                    ok INTEGER NOT NULL DEFAULT 1
                 );
                 """
             )
@@ -118,6 +210,15 @@ class AdminTelemetryStore:
                     (key, json.dumps(value), now),
                 )
             self._conn.commit()
+
+    def _ensure_columns(self, table: str, columns: dict[str, str]) -> None:
+        existing = {
+            str(r["name"])
+            for r in self._conn.execute(f"PRAGMA table_info({table});").fetchall()
+        }
+        for col_name, col_def in columns.items():
+            if col_name not in existing:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
 
     def close(self) -> None:
         with self._lock:
@@ -244,6 +345,14 @@ class AdminTelemetryStore:
                     "suspended": suspended,
                     "request_count": int(row["request_count"] or 0),
                     "chat_count": int(row["chat_count"] or 0),
+                    "total_tokens": int(row["total_tokens"] or 0),
+                    "est_cost_usd": round(float(row["est_cost_usd"] or 0.0), 6),
+                    "last_platform": str(row["last_platform"] or ""),
+                    "last_app_version": str(row["last_app_version"] or ""),
+                    "last_language": str(row["last_language"] or ""),
+                    "feedback_up": int(row["feedback_up"] or 0),
+                    "feedback_down": int(row["feedback_down"] or 0),
+                    "feedback_flags": int(row["feedback_flags"] or 0),
                     "note": row["note"] or "",
                     "first_seen_at": row["first_seen_at"],
                     "last_seen_at": row["last_seen_at"],
@@ -335,17 +444,40 @@ class AdminTelemetryStore:
         user_uid: Optional[str] = None,
         user_email: Optional[str] = None,
         detail: str = "",
+        app_version: str = "",
+        platform: str = "",
+        language: str = "",
+        model_used: str = "",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int = 0,
+        used_rag: bool = False,
+        used_nkp: bool = False,
+        used_web: bool = False,
+        error_code: str = "",
     ) -> None:
         now = datetime.now(timezone.utc)
         is_error = 1 if status_code >= 400 else 0
         is_chat = 1 if path.startswith("/api/v1/chat") or path.startswith("/v1/chat") else 0
+        p_tok = max(0, int(prompt_tokens or 0))
+        c_tok = max(0, int(completion_tokens or 0))
+        t_tok = max(p_tok + c_tok, int(total_tokens or 0))
+        cost = estimate_cost_usd(model_used, p_tok, c_tok) if t_tok > 0 else 0.0
+        err_cls = (error_code or (f"HTTP_{status_code}" if status_code >= 400 else "")).strip()[:40]
+        clean_uid = (user_uid or "").strip()
+        clean_ver = (app_version or "").strip()[:40]
+        clean_plat = (platform or "").strip().lower()[:24]
+        clean_lang = (language or "").strip().upper()[:12]
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO api_events
                     (ts_iso, date_key, method, path, status_code, latency_ms,
-                     user_uid, user_email, is_error, is_chat, detail)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                     user_uid, user_email, is_error, is_chat, detail,
+                     app_version, platform, language, model_used,
+                     prompt_tokens, completion_tokens, total_tokens, est_cost_usd,
+                     used_rag, used_nkp, used_web, error_code)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     now.isoformat(),
@@ -354,13 +486,48 @@ class AdminTelemetryStore:
                     path,
                     int(status_code),
                     max(0, int(latency_ms)),
-                    user_uid or "",
+                    clean_uid,
                     (user_email or "").strip().lower(),
                     is_error,
                     is_chat,
                     detail[:300],
+                    clean_ver,
+                    clean_plat,
+                    clean_lang,
+                    (model_used or "").strip()[:80],
+                    p_tok,
+                    c_tok,
+                    t_tok,
+                    cost,
+                    1 if used_rag else 0,
+                    1 if used_nkp else 0,
+                    1 if used_web else 0,
+                    err_cls,
                 ),
             )
+            if clean_uid:
+                self._conn.execute(
+                    """
+                    UPDATE observed_users
+                    SET total_tokens = total_tokens + ?,
+                        est_cost_usd = est_cost_usd + ?,
+                        last_platform = CASE WHEN ? != '' THEN ? ELSE last_platform END,
+                        last_app_version = CASE WHEN ? != '' THEN ? ELSE last_app_version END,
+                        last_language = CASE WHEN ? != '' THEN ? ELSE last_language END
+                    WHERE uid = ?;
+                    """,
+                    (
+                        t_tok,
+                        cost,
+                        clean_plat,
+                        clean_plat,
+                        clean_ver,
+                        clean_ver,
+                        clean_lang,
+                        clean_lang,
+                        clean_uid,
+                    ),
+                )
             self._conn.commit()
         if status_code >= 500:
             self.record_audit_event(
@@ -369,6 +536,178 @@ class AdminTelemetryStore:
                 actor_email=user_email or "",
                 is_alert=True,
             )
+
+    def record_stt_event(
+        self,
+        *,
+        user_uid: str = "",
+        model_used: str = "",
+        mode: str = "",
+        locale: str = "",
+        latency_ms: int = 0,
+        used_fallback: bool = False,
+        ok: bool = True,
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO stt_events
+                    (ts_iso, date_key, user_uid, model_used, mode, locale, latency_ms, used_fallback, ok)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    now.isoformat(),
+                    _nepal_date_key(now),
+                    (user_uid or "").strip()[:128],
+                    (model_used or "").strip()[:80],
+                    (mode or "").strip()[:24],
+                    (locale or "").strip()[:20],
+                    max(0, int(latency_ms or 0)),
+                    1 if used_fallback else 0,
+                    1 if ok else 0,
+                ),
+            )
+            self._conn.commit()
+
+    def record_feedback(
+        self,
+        *,
+        rating: str,
+        user_uid: str = "",
+        user_email: str = "",
+        chat_id: str = "",
+        message_id: str = "",
+        reason: str = "",
+        model_used: str = "",
+        query_excerpt: str = "",
+        response_excerpt: str = "",
+        citations: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        clean_rating = (rating or "").strip().lower()
+        if clean_rating not in ("up", "down", "flag"):
+            raise ValueError("rating must be 'up', 'down', or 'flag'.")
+        now = _utc_now_iso()
+        # Only retain excerpts when user explicitly reports/dislikes a response.
+        keep_excerpt = clean_rating in ("down", "flag")
+        q_ex = (query_excerpt or "").strip()[:600] if keep_excerpt else ""
+        r_ex = (response_excerpt or "").strip()[:1200] if keep_excerpt else ""
+        c_json = json.dumps((citations or [])[:10], ensure_ascii=False) if keep_excerpt else "[]"
+        clean_uid = (user_uid or "").strip()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO feedback_flags
+                    (ts_iso, user_uid, user_email, chat_id, message_id, rating, reason,
+                     model_used, query_excerpt, response_excerpt, citations_json, resolved)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    now,
+                    clean_uid,
+                    (user_email or "").strip().lower(),
+                    (chat_id or "").strip()[:128],
+                    (message_id or "").strip()[:128],
+                    clean_rating,
+                    (reason or "").strip()[:400],
+                    (model_used or "").strip()[:80],
+                    q_ex,
+                    r_ex,
+                    c_json,
+                    1 if clean_rating == "up" else 0,
+                ),
+            )
+            fid = int(cur.lastrowid or 0)
+            if clean_uid:
+                col = (
+                    "feedback_up"
+                    if clean_rating == "up"
+                    else "feedback_flags"
+                    if clean_rating == "flag"
+                    else "feedback_down"
+                )
+                self._conn.execute(
+                    f"UPDATE observed_users SET {col} = {col} + 1 WHERE uid = ?;",
+                    (clean_uid,),
+                )
+            self._conn.commit()
+        if clean_rating == "flag":
+            self.record_audit_event(
+                code="FLAG",
+                title=f"User flagged response ({reason[:80] or 'review requested'})",
+                actor_email=user_email or clean_uid,
+                is_alert=True,
+            )
+        return {"id": fid, "rating": clean_rating, "ts_iso": now}
+
+    def list_feedback(self, *, only_open: bool = False, limit: int = 50) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(200, int(limit)))
+        where = "WHERE rating IN ('down', 'flag') AND resolved = 0" if only_open else "WHERE rating IN ('down', 'flag')"
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM feedback_flags {where} ORDER BY id DESC LIMIT ?;",
+                (safe_limit,),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                cits = json.loads(row["citations_json"] or "[]")
+            except Exception:
+                cits = []
+            out.append(
+                {
+                    "id": int(row["id"]),
+                    "ts_iso": row["ts_iso"],
+                    "user_uid": row["user_uid"],
+                    "user_email": row["user_email"],
+                    "chat_id": row["chat_id"],
+                    "message_id": row["message_id"],
+                    "rating": row["rating"],
+                    "reason": row["reason"],
+                    "model_used": row["model_used"],
+                    "query_excerpt": row["query_excerpt"],
+                    "response_excerpt": row["response_excerpt"],
+                    "citations": cits,
+                    "resolved": bool(row["resolved"]),
+                    "resolution_note": row["resolution_note"],
+                    "resolved_at": row["resolved_at"],
+                    "resolved_by": row["resolved_by"],
+                }
+            )
+        return out
+
+    def resolve_feedback(
+        self,
+        feedback_id: int,
+        *,
+        resolved: bool,
+        resolution_note: str = "",
+        actor_email: str = "",
+    ) -> Optional[dict[str, Any]]:
+        now = _utc_now_iso() if resolved else ""
+        with self._lock:
+            row = self._conn.execute("SELECT id FROM feedback_flags WHERE id = ?;", (int(feedback_id),)).fetchone()
+            if row is None:
+                return None
+            self._conn.execute(
+                """
+                UPDATE feedback_flags
+                SET resolved = ?, resolution_note = ?, resolved_at = ?, resolved_by = ?
+                WHERE id = ?;
+                """,
+                (1 if resolved else 0, (resolution_note or "").strip()[:400], now, actor_email[:200], int(feedback_id)),
+            )
+            self._conn.commit()
+        self.record_audit_event(
+            code="FLAG",
+            title=f"{'Resolved' if resolved else 'Reopened'} feedback item #{feedback_id}",
+            actor_email=actor_email,
+            is_alert=False,
+        )
+        for item in self.list_feedback(only_open=False, limit=200):
+            if item["id"] == int(feedback_id):
+                return item
+        return None
 
     def record_audit_event(
         self,
@@ -414,16 +753,26 @@ class AdminTelemetryStore:
         with self._lock:
             cur_api = self._conn.execute("DELETE FROM api_events WHERE ts_iso < ?;", (cutoff,))
             cur_audit = self._conn.execute("DELETE FROM audit_events WHERE ts_iso < ?;", (cutoff,))
+            cur_fb = self._conn.execute("DELETE FROM feedback_flags WHERE ts_iso < ?;", (cutoff,))
+            cur_stt = self._conn.execute("DELETE FROM stt_events WHERE ts_iso < ?;", (cutoff,))
             self._conn.commit()
             deleted_api = cur_api.rowcount or 0
             deleted_audit = cur_audit.rowcount or 0
+            deleted_fb = cur_fb.rowcount or 0
+            deleted_stt = cur_stt.rowcount or 0
         self.record_audit_event(
             code="SYNC",
-            title=f"Pruned {deleted_api} API events & {deleted_audit} audit rows older than {days}d",
+            title=f"Pruned {deleted_api} API, {deleted_audit} audit, {deleted_fb} feedback & {deleted_stt} STT rows >{days}d",
             actor_email=actor_email,
             is_alert=False,
         )
-        return {"deleted_api_events": deleted_api, "deleted_audit_events": deleted_audit, "retention_days": days}
+        return {
+            "deleted_api_events": deleted_api,
+            "deleted_audit_events": deleted_audit,
+            "deleted_feedback_events": deleted_fb,
+            "deleted_stt_events": deleted_stt,
+            "retention_days": days,
+        }
 
     # ------------------------------------------------------------------
     # Runtime Config
@@ -516,15 +865,25 @@ class AdminTelemetryStore:
                     COUNT(*) AS total_requests,
                     SUM(CASE WHEN date_key = ? THEN 1 ELSE 0 END) AS daily_requests,
                     SUM(CASE WHEN date_key = ? AND is_chat = 1 THEN 1 ELSE 0 END) AS daily_chats,
+                    SUM(CASE WHEN is_chat = 1 THEN 1 ELSE 0 END) AS total_chats,
                     SUM(CASE WHEN is_error = 1 THEN 1 ELSE 0 END) AS total_errors,
-                    SUM(CASE WHEN date_key = ? AND is_error = 1 THEN 1 ELSE 0 END) AS daily_errors
+                    SUM(CASE WHEN date_key = ? AND is_error = 1 THEN 1 ELSE 0 END) AS daily_errors,
+                    SUM(prompt_tokens) AS prompt_tokens,
+                    SUM(completion_tokens) AS completion_tokens,
+                    SUM(total_tokens) AS total_tokens,
+                    SUM(est_cost_usd) AS total_est_cost_usd,
+                    SUM(CASE WHEN date_key = ? THEN total_tokens ELSE 0 END) AS daily_tokens,
+                    SUM(CASE WHEN date_key = ? THEN est_cost_usd ELSE 0 END) AS daily_est_cost_usd,
+                    SUM(CASE WHEN is_chat = 1 AND used_rag = 1 THEN 1 ELSE 0 END) AS rag_chats,
+                    SUM(CASE WHEN is_chat = 1 AND used_nkp = 1 THEN 1 ELSE 0 END) AS nkp_chats,
+                    SUM(CASE WHEN is_chat = 1 AND used_web = 1 THEN 1 ELSE 0 END) AS web_chats
                 FROM api_events;
                 """,
-                (today_key, today_key, today_key),
+                (today_key, today_key, today_key, today_key, today_key),
             ).fetchone()
 
             lat_rows = self._conn.execute(
-                "SELECT latency_ms FROM api_events ORDER BY id DESC LIMIT 200;"
+                "SELECT latency_ms FROM api_events ORDER BY id DESC LIMIT 500;"
             ).fetchall()
 
             day_counts_rows = self._conn.execute(
@@ -537,10 +896,55 @@ class AdminTelemetryStore:
                 (week_keys[0],),
             ).fetchall()
 
+            model_rows = self._conn.execute(
+                "SELECT model_used AS k, COUNT(*) AS c FROM api_events WHERE model_used != '' GROUP BY model_used ORDER BY c DESC LIMIT 8;"
+            ).fetchall()
+            lang_rows = self._conn.execute(
+                "SELECT language AS k, COUNT(*) AS c FROM api_events WHERE language != '' GROUP BY language ORDER BY c DESC LIMIT 8;"
+            ).fetchall()
+            plat_rows = self._conn.execute(
+                "SELECT platform AS k, COUNT(*) AS c FROM api_events WHERE platform != '' GROUP BY platform ORDER BY c DESC LIMIT 8;"
+            ).fetchall()
+            ver_rows = self._conn.execute(
+                "SELECT app_version AS k, COUNT(*) AS c FROM api_events WHERE app_version != '' GROUP BY app_version ORDER BY c DESC LIMIT 8;"
+            ).fetchall()
+            err_rows = self._conn.execute(
+                "SELECT error_code AS k, COUNT(*) AS c FROM api_events WHERE error_code != '' GROUP BY error_code ORDER BY c DESC LIMIT 8;"
+            ).fetchall()
+            fb_totals = self._conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN rating = 'up' THEN 1 ELSE 0 END) AS up_cnt,
+                    SUM(CASE WHEN rating = 'down' THEN 1 ELSE 0 END) AS down_cnt,
+                    SUM(CASE WHEN rating = 'flag' THEN 1 ELSE 0 END) AS flag_cnt,
+                    SUM(CASE WHEN rating IN ('down', 'flag') AND resolved = 0 THEN 1 ELSE 0 END) AS open_cnt
+                FROM feedback_flags;
+                """
+            ).fetchone()
+            stt_totals = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_cnt,
+                    SUM(CASE WHEN used_fallback = 0 AND ok = 1 THEN 1 ELSE 0 END) AS gemini_ok,
+                    SUM(CASE WHEN used_fallback = 1 THEN 1 ELSE 0 END) AS fallback_cnt
+                FROM stt_events;
+                """
+            ).fetchone()
+
         latencies = sorted(int(r["latency_ms"]) for r in lat_rows if r["latency_ms"] is not None)
         avg_lat = int(round(sum(latencies) / len(latencies))) if latencies else 0
+        p50_lat = (
+            latencies[min(len(latencies) - 1, math.ceil(0.50 * len(latencies)) - 1)]
+            if latencies
+            else 0
+        )
         p95_lat = (
             latencies[min(len(latencies) - 1, math.ceil(0.95 * len(latencies)) - 1)]
+            if latencies
+            else 0
+        )
+        p99_lat = (
+            latencies[min(len(latencies) - 1, math.ceil(0.99 * len(latencies)) - 1)]
             if latencies
             else 0
         )
@@ -570,6 +974,8 @@ class AdminTelemetryStore:
         observed_count = int(user_totals["total_users"] or 0)
         total_req = int(req_totals["total_requests"] or 0)
         total_err = int(req_totals["total_errors"] or 0)
+        total_chats = int(req_totals["total_chats"] or 0)
+        chat_denom = total_chats if total_chats > 0 else 1
 
         return {
             "total_users": observed_count,
@@ -577,14 +983,44 @@ class AdminTelemetryStore:
             "active_users_24h": int(user_totals["active_24h"] or 0),
             "suspended_users": int(user_totals["suspended_users"] or 0),
             "total_requests": total_req,
+            "total_chats": total_chats,
             "daily_requests": int(req_totals["daily_requests"] or 0),
             "daily_chats": int(req_totals["daily_chats"] or 0),
             "weekly_requests": total_week,
             "avg_latency_ms": avg_lat,
+            "p50_latency_ms": p50_lat,
             "p95_latency_ms": p95_lat,
+            "p99_latency_ms": p99_lat,
             "error_count": total_err,
             "daily_error_count": int(req_totals["daily_errors"] or 0),
             "error_rate_pct": round((total_err / total_req) * 100.0, 2) if total_req > 0 else 0.0,
+            "prompt_tokens": int(req_totals["prompt_tokens"] or 0),
+            "completion_tokens": int(req_totals["completion_tokens"] or 0),
+            "total_tokens": int(req_totals["total_tokens"] or 0),
+            "daily_tokens": int(req_totals["daily_tokens"] or 0),
+            "total_est_cost_usd": round(float(req_totals["total_est_cost_usd"] or 0.0), 6),
+            "daily_est_cost_usd": round(float(req_totals["daily_est_cost_usd"] or 0.0), 6),
+            "tool_hit_rates": {
+                "rag_pct": round((int(req_totals["rag_chats"] or 0) / chat_denom) * 100.0, 1) if total_chats else 0.0,
+                "nkp_pct": round((int(req_totals["nkp_chats"] or 0) / chat_denom) * 100.0, 1) if total_chats else 0.0,
+                "web_pct": round((int(req_totals["web_chats"] or 0) / chat_denom) * 100.0, 1) if total_chats else 0.0,
+            },
+            "model_breakdown": {str(r["k"]): int(r["c"]) for r in model_rows},
+            "language_breakdown": {str(r["k"]): int(r["c"]) for r in lang_rows},
+            "platform_breakdown": {str(r["k"]): int(r["c"]) for r in plat_rows},
+            "app_version_breakdown": {str(r["k"]): int(r["c"]) for r in ver_rows},
+            "error_code_breakdown": {str(r["k"]): int(r["c"]) for r in err_rows},
+            "feedback_totals": {
+                "up": int(fb_totals["up_cnt"] or 0),
+                "down": int(fb_totals["down_cnt"] or 0),
+                "flagged": int(fb_totals["flag_cnt"] or 0),
+                "open_review": int(fb_totals["open_cnt"] or 0),
+            },
+            "stt_usage": {
+                "total": int(stt_totals["total_cnt"] or 0),
+                "gemini_hits": int(stt_totals["gemini_ok"] or 0),
+                "fallback_hits": int(stt_totals["fallback_cnt"] or 0),
+            },
             "peak_day": peak_day or "No traffic yet",
             "uptime_seconds": self.uptime_seconds,
             "weekly_volume": weekly_volume,

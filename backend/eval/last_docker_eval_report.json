@@ -1,0 +1,139 @@
+{
+  "total_rag_items": 95,
+  "act_recall": 1.0,
+  "section_recall": 1.0,
+  "avg_cold_ms": 1220.02,
+  "p95_cold_ms": 2050.97,
+  "avg_warm_ms": 0.578,
+  "p95_warm_ms": 0.751,
+  "speedup_x": 2112.2,
+  "warm_cache_hits": 95,
+  "failures": [],
+  "cache_stats": {
+    "corpus_version": 1,
+    "config_version": 1,
+    "total_hits": 95,
+    "total_misses": 277,
+    "overall_hit_rate_pct": 25.54,
+    "tiers": {
+      "embeddings": {
+        "name": "embeddings",
+        "size": 182,
+        "max_size": 2048,
+        "ttl_seconds": 3600.0,
+        "hits": 0,
+        "misses": 182,
+        "hit_rate_pct": 0.0,
+        "evictions": 0,
+        "expirations": 0,
+        "invalidations": 0
+      },
+      "rag": {
+        "name": "rag",
+        "size": 95,
+        "max_size": 1024,
+        "ttl_seconds": 600.0,
+        "hits": 95,
+        "misses": 95,
+        "hit_rate_pct": 50.0,
+        "evictions": 0,
+        "expirations": 0,
+        "invalidations": 0
+      },
+      "nkp": {
+        "name": "nkp",
+        "size": 0,
+        "max_size": 512,
+        "ttl_seconds": 900.0,
+        "hits": 0,
+        "misses": 0,
+        "hit_rate_pct": 0.0,
+        "evictions": 0,
+        "expirations": 0,
+        "invalidations": 0
+      },
+      "routing": {
+        "name": "routing",
+        "size": 0,
+        "max_size": 1024,
+        "ttl_seconds": 1800.0,
+        "hits": 0,
+        "misses": 0,
+        "hit_rate_pct": 0.0,
+        "evictions": 0,
+        "expirations": 0,
+        "invalidations": 0
+      },
+      "stateless_chat": {
+        "name": "stateless_chat",
+        "size": 0,
+        "max_size": 256,
+        "ttl_seconds": 300.0,
+        "hits": 0,
+        "misses": 0,
+        "hit_rate_pct": 0.0,
+        "evictions": 0,
+        "expirations": 0,
+        "invalidations": 0
+      }
+    }
+  },
+  "stage_stats": {
+    "decision_ms": {
+      "count": 0,
+      "avg_ms": 0.0,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "p99_ms": 0.0
+    },
+    "embedding_ms": {
+      "count": 182,
+      "avg_ms": 1140.06,
+      "p50_ms": 1032.91,
+      "p95_ms": 1890.81,
+      "p99_ms": 3299.68
+    },
+    "rag_ms": {
+      "count": 190,
+      "avg_ms": 610.03,
+      "p50_ms": 9.27,
+      "p95_ms": 1785.63,
+      "p99_ms": 2347.18
+    },
+    "nkp_ms": {
+      "count": 0,
+      "avg_ms": 0.0,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "p99_ms": 0.0
+    },
+    "llm_ttft_ms": {
+      "count": 0,
+      "avg_ms": 0.0,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "p99_ms": 0.0
+    },
+    "llm_total_ms": {
+      "count": 0,
+      "avg_ms": 0.0,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "p99_ms": 0.0
+    },
+    "grounding_ms": {
+      "count": 0,
+      "avg_ms": 0.0,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "p99_ms": 0.0
+    },
+    "chat_total_ms": {
+      "count": 0,
+      "avg_ms": 0.0,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "p99_ms": 0.0
+    }
+  }
+}

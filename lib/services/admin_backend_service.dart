@@ -159,10 +159,31 @@ class AdminMetrics {
   final int dailyChats;
   final int weeklyRequests;
   final int avgLatencyMs;
+  final int p50LatencyMs;
   final int p95LatencyMs;
+  final int p99LatencyMs;
   final int errorCount;
   final int dailyErrorCount;
   final double errorRatePct;
+  final int totalTokens;
+  final int dailyTokens;
+  final double totalEstCostUsd;
+  final double dailyEstCostUsd;
+  final double ragHitPct;
+  final double nkpHitPct;
+  final double webHitPct;
+  final Map<String, int> modelBreakdown;
+  final Map<String, int> languageBreakdown;
+  final Map<String, int> platformBreakdown;
+  final Map<String, int> appVersionBreakdown;
+  final Map<String, int> errorCodeBreakdown;
+  final int feedbackUp;
+  final int feedbackDown;
+  final int feedbackFlagged;
+  final int feedbackOpenReview;
+  final int sttTotal;
+  final int sttGeminiHits;
+  final int sttFallbackHits;
   final String peakDay;
   final int uptimeSeconds;
   final List<AdminDayVolume> weeklyVolume;
@@ -177,10 +198,31 @@ class AdminMetrics {
     this.dailyChats = 0,
     this.weeklyRequests = 0,
     this.avgLatencyMs = 0,
+    this.p50LatencyMs = 0,
     this.p95LatencyMs = 0,
+    this.p99LatencyMs = 0,
     this.errorCount = 0,
     this.dailyErrorCount = 0,
     this.errorRatePct = 0.0,
+    this.totalTokens = 0,
+    this.dailyTokens = 0,
+    this.totalEstCostUsd = 0.0,
+    this.dailyEstCostUsd = 0.0,
+    this.ragHitPct = 0.0,
+    this.nkpHitPct = 0.0,
+    this.webHitPct = 0.0,
+    this.modelBreakdown = const <String, int>{},
+    this.languageBreakdown = const <String, int>{},
+    this.platformBreakdown = const <String, int>{},
+    this.appVersionBreakdown = const <String, int>{},
+    this.errorCodeBreakdown = const <String, int>{},
+    this.feedbackUp = 0,
+    this.feedbackDown = 0,
+    this.feedbackFlagged = 0,
+    this.feedbackOpenReview = 0,
+    this.sttTotal = 0,
+    this.sttGeminiHits = 0,
+    this.sttFallbackHits = 0,
     this.peakDay = 'No traffic yet',
     this.uptimeSeconds = 0,
     this.weeklyVolume = const <AdminDayVolume>[],
@@ -188,6 +230,21 @@ class AdminMetrics {
 
   factory AdminMetrics.fromJson(Map<String, dynamic> json) {
     int readInt(String key) => (json[key] as num?)?.toInt() ?? 0;
+    Map<String, int> readMap(String key) {
+      final raw = json[key];
+      if (raw is! Map) return const <String, int>{};
+      return raw.map((k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0));
+    }
+
+    final toolMap = json['tool_hit_rates'] is Map
+        ? json['tool_hit_rates'] as Map
+        : const <String, dynamic>{};
+    final fbMap = json['feedback_totals'] is Map
+        ? json['feedback_totals'] as Map
+        : const <String, dynamic>{};
+    final sttMap = json['stt_usage'] is Map
+        ? json['stt_usage'] as Map
+        : const <String, dynamic>{};
     final rawWeek = json['weekly_volume'];
     final weekly = rawWeek is List
         ? rawWeek
@@ -205,10 +262,31 @@ class AdminMetrics {
       dailyChats: readInt('daily_chats'),
       weeklyRequests: readInt('weekly_requests'),
       avgLatencyMs: readInt('avg_latency_ms'),
+      p50LatencyMs: readInt('p50_latency_ms'),
       p95LatencyMs: readInt('p95_latency_ms'),
+      p99LatencyMs: readInt('p99_latency_ms'),
       errorCount: readInt('error_count'),
       dailyErrorCount: readInt('daily_error_count'),
       errorRatePct: (json['error_rate_pct'] as num?)?.toDouble() ?? 0.0,
+      totalTokens: readInt('total_tokens'),
+      dailyTokens: readInt('daily_tokens'),
+      totalEstCostUsd: (json['total_est_cost_usd'] as num?)?.toDouble() ?? 0.0,
+      dailyEstCostUsd: (json['daily_est_cost_usd'] as num?)?.toDouble() ?? 0.0,
+      ragHitPct: (toolMap['rag_pct'] as num?)?.toDouble() ?? 0.0,
+      nkpHitPct: (toolMap['nkp_pct'] as num?)?.toDouble() ?? 0.0,
+      webHitPct: (toolMap['web_pct'] as num?)?.toDouble() ?? 0.0,
+      modelBreakdown: readMap('model_breakdown'),
+      languageBreakdown: readMap('language_breakdown'),
+      platformBreakdown: readMap('platform_breakdown'),
+      appVersionBreakdown: readMap('app_version_breakdown'),
+      errorCodeBreakdown: readMap('error_code_breakdown'),
+      feedbackUp: (fbMap['up'] as num?)?.toInt() ?? 0,
+      feedbackDown: (fbMap['down'] as num?)?.toInt() ?? 0,
+      feedbackFlagged: (fbMap['flagged'] as num?)?.toInt() ?? 0,
+      feedbackOpenReview: (fbMap['open_review'] as num?)?.toInt() ?? 0,
+      sttTotal: (sttMap['total'] as num?)?.toInt() ?? 0,
+      sttGeminiHits: (sttMap['gemini_hits'] as num?)?.toInt() ?? 0,
+      sttFallbackHits: (sttMap['fallback_hits'] as num?)?.toInt() ?? 0,
       peakDay: (json['peak_day'] ?? 'No traffic yet').toString(),
       uptimeSeconds: readInt('uptime_seconds'),
       weeklyVolume: weekly,
@@ -319,6 +397,15 @@ class AdminObservedUser {
   final bool suspended;
   final int requestCount;
   final int chatCount;
+  final int totalTokens;
+  final double estCostUsd;
+  final String lastPlatform;
+  final String lastAppVersion;
+  final String lastLanguage;
+  final int feedbackUp;
+  final int feedbackDown;
+  final int feedbackFlags;
+  final List<String> providers;
   final String note;
   final String lastSeenAt;
 
@@ -332,11 +419,21 @@ class AdminObservedUser {
     required this.suspended,
     required this.requestCount,
     required this.chatCount,
+    this.totalTokens = 0,
+    this.estCostUsd = 0.0,
+    this.lastPlatform = '',
+    this.lastAppVersion = '',
+    this.lastLanguage = '',
+    this.feedbackUp = 0,
+    this.feedbackDown = 0,
+    this.feedbackFlags = 0,
+    this.providers = const <String>[],
     this.note = '',
     this.lastSeenAt = '',
   });
 
   factory AdminObservedUser.fromJson(Map<String, dynamic> json) {
+    final rawProv = json['providers'];
     return AdminObservedUser(
       uid: (json['uid'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
@@ -347,8 +444,62 @@ class AdminObservedUser {
       suspended: json['suspended'] == true,
       requestCount: (json['request_count'] as num?)?.toInt() ?? 0,
       chatCount: (json['chat_count'] as num?)?.toInt() ?? 0,
+      totalTokens: (json['total_tokens'] as num?)?.toInt() ?? 0,
+      estCostUsd: (json['est_cost_usd'] as num?)?.toDouble() ?? 0.0,
+      lastPlatform: (json['last_platform'] ?? '').toString(),
+      lastAppVersion: (json['last_app_version'] ?? '').toString(),
+      lastLanguage: (json['last_language'] ?? '').toString(),
+      feedbackUp: (json['feedback_up'] as num?)?.toInt() ?? 0,
+      feedbackDown: (json['feedback_down'] as num?)?.toInt() ?? 0,
+      feedbackFlags: (json['feedback_flags'] as num?)?.toInt() ?? 0,
+      providers: rawProv is List
+          ? rawProv.map((e) => e.toString()).toList(growable: false)
+          : const <String>[],
       note: (json['note'] ?? '').toString(),
       lastSeenAt: (json['last_seen_at'] ?? '').toString(),
+    );
+  }
+}
+
+/// Explicitly user-flagged or disliked response returned by `/api/v1/admin/feedback`.
+@immutable
+class AdminFeedbackItem {
+  final int id;
+  final String tsIso;
+  final String userEmail;
+  final String rating;
+  final String reason;
+  final String modelUsed;
+  final String queryExcerpt;
+  final String responseExcerpt;
+  final bool resolved;
+  final String resolutionNote;
+
+  const AdminFeedbackItem({
+    required this.id,
+    required this.tsIso,
+    required this.userEmail,
+    required this.rating,
+    required this.reason,
+    required this.modelUsed,
+    required this.queryExcerpt,
+    required this.responseExcerpt,
+    required this.resolved,
+    this.resolutionNote = '',
+  });
+
+  factory AdminFeedbackItem.fromJson(Map<String, dynamic> json) {
+    return AdminFeedbackItem(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      tsIso: (json['ts_iso'] ?? '').toString(),
+      userEmail: (json['user_email'] ?? '').toString(),
+      rating: (json['rating'] ?? 'flag').toString(),
+      reason: (json['reason'] ?? '').toString(),
+      modelUsed: (json['model_used'] ?? '').toString(),
+      queryExcerpt: (json['query_excerpt'] ?? '').toString(),
+      responseExcerpt: (json['response_excerpt'] ?? '').toString(),
+      resolved: json['resolved'] == true,
+      resolutionNote: (json['resolution_note'] ?? '').toString(),
     );
   }
 }
@@ -361,6 +512,8 @@ class AdminDashboardData {
   final AdminRuntimeConfig config;
   final List<AdminAuditEvent> recentEvents;
   final bool firebaseAdminSdkConfigured;
+  final String firebaseAdminStatusNote;
+  final Map<String, dynamic> sttPool;
 
   const AdminDashboardData({
     required this.health,
@@ -368,6 +521,8 @@ class AdminDashboardData {
     required this.config,
     required this.recentEvents,
     this.firebaseAdminSdkConfigured = false,
+    this.firebaseAdminStatusNote = '',
+    this.sttPool = const <String, dynamic>{},
   });
 
   factory AdminDashboardData.fromJson(
@@ -390,6 +545,9 @@ class AdminDashboardData {
             .map(AdminAuditEvent.fromJson)
             .toList(growable: false)
         : const <AdminAuditEvent>[];
+    final sttMap = json['stt_pool'] is Map<String, dynamic>
+        ? json['stt_pool'] as Map<String, dynamic>
+        : const <String, dynamic>{};
 
     return AdminDashboardData(
       health: AdminTelemetrySnapshot.fromJson(
@@ -401,6 +559,9 @@ class AdminDashboardData {
       recentEvents: events,
       firebaseAdminSdkConfigured:
           json['firebase_admin_sdk_configured'] == true,
+      firebaseAdminStatusNote:
+          (json['firebase_admin_status_note'] ?? '').toString(),
+      sttPool: sttMap,
     );
   }
 }
@@ -604,7 +765,11 @@ class AdminBackendService {
       return await request(_baseUrl);
     } catch (_) {
       if (_explicitBaseUrl != null) rethrow;
-      final refreshed = await BackendDiscovery.refresh(timeout: timeout);
+      final failed = _baseUrl;
+      final refreshed = await BackendDiscovery.failoverFrom(
+        failed,
+        timeout: timeout,
+      );
       if (refreshed == null) rethrow;
       return request(refreshed);
     }
@@ -948,6 +1113,98 @@ class AdminBackendService {
       }
       final decoded = jsonDecode(body);
       return decoded is Map<String, dynamic> && decoded['deleted'] == true;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Lists explicitly user-flagged or disliked responses via `GET /api/v1/admin/feedback`.
+  Future<List<AdminFeedbackItem>> listFeedback({
+    bool onlyOpen = false,
+    int limit = 50,
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final uri = Uri.parse('$_baseUrl/api/v1/admin/feedback').replace(
+        queryParameters: <String, String>{
+          'only_open': onlyOpen ? 'true' : 'false',
+          'limit': '$limit',
+        },
+      );
+      final req = await client.getUrl(uri).timeout(timeout);
+      await BackendAuthHeaders.applyTo(req.headers);
+      final res = await req.close().timeout(timeout);
+      final body = await res.transform(utf8.decoder).join().timeout(timeout);
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw HttpException(_extractError(body, res.statusCode));
+      }
+      final decoded = jsonDecode(body);
+      final list = decoded is Map<String, dynamic> ? decoded['items'] : null;
+      if (list is! List) return const <AdminFeedbackItem>[];
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(AdminFeedbackItem.fromJson)
+          .toList(growable: false);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Resolves or reopens a flagged feedback item via `PATCH /api/v1/admin/feedback/{id}`.
+  Future<AdminFeedbackItem> resolveFeedback({
+    required int id,
+    required bool resolved,
+    String note = '',
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final req = await client
+          .patchUrl(Uri.parse('$_baseUrl/api/v1/admin/feedback/$id'))
+          .timeout(timeout);
+      await BackendAuthHeaders.applyTo(req.headers);
+      req.headers.set('content-type', 'application/json');
+      req.add(utf8.encode(jsonEncode(<String, dynamic>{
+        'resolved': resolved,
+        'resolution_note': note,
+      })));
+      final res = await req.close().timeout(timeout);
+      final body = await res.transform(utf8.decoder).join().timeout(timeout);
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw HttpException(_extractError(body, res.statusCode));
+      }
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Unexpected feedback response.');
+      }
+      return AdminFeedbackItem.fromJson(decoded);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Revokes all active Firebase refresh tokens for [uid] when Firebase Admin SDK is active.
+  Future<bool> revokeUserSessions(
+    String uid, {
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final encoded = Uri.encodeComponent(uid);
+      final req = await client
+          .postUrl(Uri.parse('$_baseUrl/api/v1/admin/users/$encoded/revoke'))
+          .timeout(timeout);
+      await BackendAuthHeaders.applyTo(req.headers);
+      req.headers.set('content-type', 'application/json');
+      req.add(utf8.encode('{}'));
+      final res = await req.close().timeout(timeout);
+      final body = await res.transform(utf8.decoder).join().timeout(timeout);
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw HttpException(_extractError(body, res.statusCode));
+      }
+      final decoded = jsonDecode(body);
+      return decoded is Map<String, dynamic> && decoded['revoked'] == true;
     } finally {
       client.close(force: true);
     }

@@ -215,7 +215,7 @@ class UserMemoryService extends ChangeNotifier {
 
   Future<String?> _baseUrl() async {
     String? base =
-        BackendDiscovery.configuredOverride ?? BackendDiscovery.active;
+        BackendDiscovery.active ?? BackendDiscovery.configuredOverride;
     base ??= await BackendDiscovery.discover(
       timeout: const Duration(milliseconds: 900),
       scanLocalNetwork: false,

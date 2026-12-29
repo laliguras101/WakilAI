@@ -16,9 +16,11 @@ from google import genai
 from google.genai import types
 from openai import AsyncOpenAI
 
+from app.cache import cache_manager, normalize_cache_text, stable_cache_key
 from app.config import Settings, get_settings
 from app.llm.prompts import DEFAULT_LEGAL_TEMPERATURE
 from app.llm.tools import ToolCall
+from app.observability import observability
 from app.schemas import LLMOverride, ModelInfo
 
 ToolExecutor = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -865,8 +867,10 @@ class LLMRouter:
     ) -> dict[str, Any]:
         """Classify query thinking level and RAG need via Gemini Decisions API (`gemini-decision-2` -> `gemini-decision-1`).
 
-        Falls back instantaneously to regex heuristics if offline or no Gemini key is configured.
+        Results are cached in `cache_manager.routing` and fall back instantaneously
+        to regex heuristics if offline or no Gemini key is configured.
         """
+        t0 = time.perf_counter()
         clean_q = (query or "").strip()
         if not clean_q:
             return {"thinking_level": "minimal", "confidence": 1.0, "needs_rag": 0.01, "model": "fast_rule"}
@@ -878,9 +882,25 @@ class LLMRouter:
         pool = self._gemini_pool()
         req_key = (override.api_key if override else None) or None
         usable_key = req_key if (req_key and (override is None or (override.provider or "gemini") == "gemini")) else None
+        cache_key = stable_cache_key(
+            "routing",
+            normalize_cache_text(clean_q),
+            bool(has_attachments),
+            bool(pool or usable_key),
+        )
+        hit, cached_profile = cache_manager.routing.get(cache_key)
+        if hit and isinstance(cached_profile, dict):
+            observability.record_cache("routing", "HIT")
+            observability.record_stage("decision_ms", 0.0)
+            return dict(cached_profile)
+        observability.record_cache("routing", "MISS")
+
         if not pool and not usable_key:
             lvl = _infer_query_difficulty([{"role": "user", "content": clean_q}])
-            return {"thinking_level": lvl, "confidence": 0.0, "needs_rag": 0.5, "model": "regex_fallback"}
+            profile = {"thinking_level": lvl, "confidence": 0.0, "needs_rag": 0.5, "model": "regex_fallback"}
+            cache_manager.routing.set(cache_key, profile)
+            observability.record_stage("decision_ms", (time.perf_counter() - t0) * 1000.0)
+            return profile
 
         now = time.monotonic()
         ordered_models = [
@@ -929,12 +949,15 @@ class LLMRouter:
                             choice = "low"
                         elif choice == "low" and needs_rag >= 0.55:
                             choice = "medium"
-                    return {
+                    profile = {
                         "thinking_level": choice,
                         "confidence": round(conf, 4),
                         "needs_rag": round(needs_rag, 4),
                         "model": model_id,
                     }
+                    cache_manager.routing.set(cache_key, profile)
+                    observability.record_stage("decision_ms", (time.perf_counter() - t0) * 1000.0)
+                    return profile
                 except Exception as exc:
                     if not usable_key and self._sticky_decision_key == current_key:
                         self._sticky_decision_key = None
@@ -950,7 +973,25 @@ class LLMRouter:
                     break
 
         lvl = _infer_query_difficulty([{"role": "user", "content": clean_q}])
-        return {"thinking_level": lvl, "confidence": 0.0, "needs_rag": 0.5, "model": "regex_fallback"}
+        profile = {"thinking_level": lvl, "confidence": 0.0, "needs_rag": 0.5, "model": "regex_fallback"}
+        cache_manager.routing.set(cache_key, profile, ttl_seconds=120.0)
+        observability.record_stage("decision_ms", (time.perf_counter() - t0) * 1000.0)
+        return profile
+
+    def key_pool_status(self) -> dict[str, Any]:
+        """Return non-secret Gemini key and model cooldown counts for observability."""
+        pool = self._gemini_pool()
+        now = time.monotonic()
+        cooling_keys = sum(1 for k in pool if self._gemini_key_cooldowns.get(k, 0.0) > now)
+        cooling_models = sorted(
+            m for m, until in self._gemini_model_cooldowns.items() if until > now
+        )
+        return {
+            "total_keys": len(pool),
+            "healthy_keys": max(0, len(pool) - cooling_keys),
+            "cooling_keys": cooling_keys,
+            "cooling_models": cooling_models,
+        }
 
     def _gemini_pool(self) -> list[str]:
         return self.settings.gemini_api_key_pool()
@@ -998,6 +1039,13 @@ class LLMRouter:
                 "suspended",
                 "unauthenticated",
                 "401",
+                "503",
+                "unavailable",
+                "high demand",
+                "overloaded",
+                "deadline_exceeded",
+                "500",
+                "internal error",
             )
         )
 
@@ -1007,6 +1055,8 @@ class LLMRouter:
             duration = 86400.0
         elif any(tok in msg for tok in ("per day", "daily", "rpd", "perday")):
             duration = 3600.0
+        elif any(tok in msg for tok in ("503", "unavailable", "high demand", "overloaded", "deadline_exceeded", "500", "internal error")):
+            duration = 20.0
         else:
             duration = 90.0
         self._gemini_key_cooldowns[key] = time.monotonic() + duration
@@ -1202,6 +1252,69 @@ class LLMRouter:
         """Return primary route, plus configured fallbacks ordered by query difficulty."""
         primary = self.resolve_route(override, temperature=temperature, max_tokens=max_tokens)
         if not self._is_unpinned_auto(override):
+            caller_pinned = bool(
+                override
+                and (
+                    (override.provider and override.provider.strip())
+                    or (override.model and override.model.strip())
+                    or (override.base_url and override.base_url.strip())
+                )
+            )
+            if (
+                not caller_pinned
+                and self.settings.default_llm_provider == "gemini"
+                and primary.provider == "gemini"
+                and self._gemini_pool()
+            ):
+                req_key = override.api_key.strip() if override and override.api_key else None
+                if difficulty == "minimal":
+                    fallback_models = (
+                        "gemini-3.1-flash-lite",
+                        "gemini-3.5-flash-lite",
+                        "gemini-2.5-flash-lite",
+                        "gemini-3-flash-preview",
+                        primary.model,
+                        "gemini-4-hydrogen",
+                    )
+                elif difficulty == "low":
+                    fallback_models = (
+                        "gemini-3.5-flash-lite",
+                        "gemini-3.1-flash-lite",
+                        "gemini-3-flash-preview",
+                        primary.model,
+                        "gemini-4-hydrogen",
+                        "gemini-3.8-flash",
+                        "gemini-2.5-flash-lite",
+                    )
+                else:
+                    fallback_models = (
+                        primary.model,
+                        "gemini-4-hydrogen",
+                        "gemini-3.8-flash",
+                        "gemini-3-flash-preview",
+                        "gemini-3.5-flash-lite",
+                        "gemini-3.1-flash-lite",
+                        "gemini-2.5-flash-lite",
+                    )
+                routes_g: list[ResolvedLLMRoute] = []
+                seen_g: set[str] = set()
+                for gm in fallback_models:
+                    if gm not in seen_g:
+                        seen_g.add(gm)
+                        routes_g.append(
+                            ResolvedLLMRoute(
+                                provider="gemini",
+                                model=gm,
+                                base_url=None,
+                                api_key=req_key or self._next_gemini_key(),
+                                temperature=primary.temperature,
+                                max_tokens=primary.max_tokens,
+                            )
+                        )
+                now = time.monotonic()
+                healthy_g = [r for r in routes_g if self._gemini_model_cooldowns.get(r.model, 0.0) <= now]
+                cooling_g = [r for r in routes_g if self._gemini_model_cooldowns.get(r.model, 0.0) > now]
+                return healthy_g + cooling_g
             return [primary]
 
         routes: list[ResolvedLLMRoute] = []
@@ -1415,7 +1528,7 @@ class LLMRouter:
         pool = self._gemini_pool()
         use_pool = api_key in pool
         tried_keys: set[str] = set()
-        max_key_tries = min(4, len(pool)) if use_pool else 1
+        max_key_tries = min(10, len(pool)) if use_pool else 1
         current_key = api_key
         response = None
         last_exc: Optional[Exception] = None
@@ -1572,7 +1685,7 @@ class LLMRouter:
         pool = self._gemini_pool()
         use_pool = api_key in pool
         tried_keys: set[str] = set()
-        max_key_tries = min(4, len(pool)) if use_pool else 1
+        max_key_tries = min(10, len(pool)) if use_pool else 1
         current_key = api_key
         first_timeout = self._first_chunk_timeout_for(route.model)
         for attempt in range(max_key_tries):
@@ -1913,7 +2026,7 @@ class LLMRouter:
         pool = self._gemini_pool()
         use_pool = api_key in pool
         tried_keys: set[str] = set()
-        max_key_tries = min(4, len(pool)) if use_pool else 1
+        max_key_tries = min(10, len(pool)) if use_pool else 1
         current_key = api_key
         response = None
         last_exc: Optional[Exception] = None
@@ -2328,7 +2441,7 @@ class LLMRouter:
         pool = self._gemini_pool()
         use_pool = api_key in pool
         tried_keys: set[str] = set()
-        max_key_tries = min(4, len(pool)) if use_pool else 1
+        max_key_tries = min(10, len(pool)) if use_pool else 1
         current_key = api_key
         first_timeout = self._first_chunk_timeout_for(route.model)
         for attempt in range(max_key_tries):

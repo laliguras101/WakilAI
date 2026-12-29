@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 
 from app.api.dependencies import get_pipeline
 from app.pipeline import WakilRAGPipeline
@@ -16,10 +16,13 @@ router = APIRouter(prefix="/api/v1", tags=["Search & RAG"])
 @router.post("/rag/search", response_model=RAGSearchResponse)
 async def rag_search(
     body: RAGSearchRequest,
+    response: Response,
     pipeline: WakilRAGPipeline = Depends(get_pipeline),
 ) -> RAGSearchResponse:
     """Execute hybrid Qdrant + BM25 + Nepglish RRF statutory retrieval."""
-    return await pipeline.rag_search(body)
+    result = await pipeline.rag_search(body)
+    response.headers["X-Wakil-Cache"] = "HIT" if result.cache_hit else "MISS"
+    return result
 
 
 @router.post("/search/web", response_model=WebSearchResponse)

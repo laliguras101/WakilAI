@@ -166,15 +166,15 @@ class PromptBackendService extends ChangeNotifier {
   /// across launches), and finally the platform fallback (`10.0.2.2:8000` on
   /// Android emulators, `127.0.0.1:8000` elsewhere).
   static String defaultBackendBaseUrl() {
-    final override = BackendDiscovery.configuredOverride;
-    if (override != null) {
-      return override;
-    }
     final active = BackendDiscovery.active;
     if (active != null && active.isNotEmpty) {
       return active;
     }
-    return BackendDiscovery.platformFallback;
+    final override = BackendDiscovery.configuredOverride;
+    if (override != null) {
+      return override;
+    }
+    return BackendDiscovery.defaultFailoverPool.first;
   }
 
   /// Effective backend base URL: explicit constructor override, otherwise the
@@ -881,37 +881,41 @@ class PromptBackendService extends ChangeNotifier {
     PromptInputModality modality,
     List<PromptMessageRecord> history,
   ) async {
-    final firstBase = _baseUrl;
-    try {
-      return await _postChatJson(
-        baseUrl: firstBase,
-        query: query,
-        language: language,
-        modality: modality,
-        history: history,
-      );
-    } catch (_) {
-      if (_explicitBaseUrl != null) {
-        rethrow;
+    var currentBase = _baseUrl;
+    final tried = <String>{};
+    Object? lastError;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      tried.add(currentBase);
+      try {
+        return await _postChatJson(
+          baseUrl: currentBase,
+          query: query,
+          language: language,
+          modality: modality,
+          history: history,
+        );
+      } catch (err) {
+        lastError = err;
+        if (_explicitBaseUrl != null || !BackendDiscovery.isFailoverWorthyError(err)) {
+          rethrow;
+        }
+        final nextBase = await BackendDiscovery.failoverFrom(
+          currentBase,
+          exclude: tried,
+        );
+        if (nextBase == null || tried.contains(nextBase)) {
+          rethrow;
+        }
+        debugPrint(
+          'Wakil PromptBackendService failing over $currentBase -> $nextBase ($err)',
+        );
+        currentBase = nextBase;
       }
-      // The resolved URL may be stale or discovery may have run before the
-      // backend was reachable. Re-discover once and retry the fresh URL.
-      final refreshed = await BackendDiscovery.refresh();
-      if (refreshed == null || refreshed == firstBase) {
-        rethrow;
-      }
-      debugPrint(
-        'Wakil PromptBackendService retrying backend at $refreshed '
-        '(was $firstBase)',
-      );
-      return _postChatJson(
-        baseUrl: refreshed,
-        query: query,
-        language: language,
-        modality: modality,
-        history: history,
-      );
     }
+    if (lastError != null) {
+      throw lastError;
+    }
+    throw const SocketException('No healthy Wakil backend available.');
   }
 
   Future<PromptRagReply> _postChatJson({
