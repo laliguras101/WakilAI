@@ -340,3 +340,49 @@ def test_health_corpus_version_and_admin_nodes_endpoint(monkeypatch, tmp_path):
         )
         h2 = client.get("/health").json()
         assert h2["corpus_version"] != old_ver
+
+
+def test_corpus_version_matches_cuda_and_gguf_embedding_names(tmp_path):
+    from types import SimpleNamespace
+    from app.pipeline import WakilRAGPipeline
+
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps({"documents": {"d1": {"doc_id": "d1", "sha256": "abc", "chunks_count": 5}}}),
+        encoding="utf-8",
+    )
+    stub = SimpleNamespace(
+        settings=SimpleNamespace(manifest_path=manifest, embedding_model="Qwen/Qwen3-Embedding-0.6B", embedding_dim=1024),
+        _corpus_version_cache=None,
+        _canonical_embedding_model=WakilRAGPipeline._canonical_embedding_model,
+    )
+    cuda_ver = WakilRAGPipeline.compute_corpus_version(
+        stub,  # type: ignore[arg-type]
+        qdrant_points=53775,
+        bm25_docs=53775,
+        embedding_model="Qwen/Qwen3-Embedding-0.6B",
+        embedding_dim=1024,
+    )
+    gguf_ver = WakilRAGPipeline.compute_corpus_version(
+        stub,  # type: ignore[arg-type]
+        qdrant_points=53775,
+        bm25_docs=53775,
+        embedding_model="Qwen3-Embedding-0.6B-GGUF",
+        embedding_dim=1024,
+    )
+    q8_ver = WakilRAGPipeline.compute_corpus_version(
+        stub,  # type: ignore[arg-type]
+        qdrant_points=53775,
+        bm25_docs=53775,
+        embedding_model="Qwen3-Embedding-0.6B-Q8_0.gguf",
+        embedding_dim=1024,
+    )
+    other_ver = WakilRAGPipeline.compute_corpus_version(
+        stub,  # type: ignore[arg-type]
+        qdrant_points=53775,
+        bm25_docs=53775,
+        embedding_model="text-embedding-3-small",
+        embedding_dim=1024,
+    )
+    assert cuda_ver == gguf_ver == q8_ver
+    assert other_ver != cuda_ver

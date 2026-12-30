@@ -255,6 +255,15 @@ class WakilRAGPipeline:
         self._corpus_version_cache = None
         cache_manager.invalidate_corpus()
 
+    @staticmethod
+    def _canonical_embedding_model(name: str) -> str:
+        """Normalize org prefixes and GGUF/quant suffixes so CUDA and Vulkan nodes match."""
+        clean = (name or "").strip().lower().rsplit("/", 1)[-1]
+        if clean.endswith(".gguf"):
+            clean = clean[:-5]
+        clean = re.sub(r"[-_](?:gguf|q\d+_[0-9a-z_]+|f16|f32|bf16)$", "", clean)
+        return clean
+
     def compute_corpus_version(
         self,
         *,
@@ -272,7 +281,7 @@ class WakilRAGPipeline:
                 m_sig = (int(st.st_mtime_ns), int(st.st_size))
             except OSError:
                 m_sig = (0, 0)
-        emb_m = embedding_model or self.settings.embedding_model
+        emb_m = self._canonical_embedding_model(embedding_model or self.settings.embedding_model)
         emb_d = int(embedding_dim or self.settings.embedding_dim)
         cache_key = (m_sig[0], m_sig[1], emb_m, emb_d, int(qdrant_points), int(bm25_docs))
         cached = self._corpus_version_cache
