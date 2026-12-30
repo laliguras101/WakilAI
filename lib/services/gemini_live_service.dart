@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 
 /// Lifecycle state of a realtime Gemini Live voice session.
@@ -263,6 +264,7 @@ class GeminiLiveService extends ChangeNotifier {
     }
 
     try {
+      final authToken = await BackendAuthHeaders.currentIdToken();
       final hasHistory = chatHistory.isNotEmpty;
       WebSocket socket;
       try {
@@ -275,6 +277,7 @@ class GeminiLiveService extends ChangeNotifier {
             temporaryChat: temporaryChat,
             resumeHandle: _resumeHandle,
             hasHistory: hasHistory,
+            authToken: authToken,
           ).toString(),
         ).timeout(_connectTimeout);
       } catch (_) {
@@ -295,6 +298,7 @@ class GeminiLiveService extends ChangeNotifier {
             temporaryChat: temporaryChat,
             resumeHandle: _resumeHandle,
             hasHistory: hasHistory,
+            authToken: authToken,
           ).toString(),
         ).timeout(_connectTimeout);
       }
@@ -909,6 +913,7 @@ class GeminiLiveService extends ChangeNotifier {
     try {
       final base = await _resolveBase();
       if (base == null || !_sessionWanted) return;
+      final authToken = await BackendAuthHeaders.currentIdToken();
       final hasHistory = _lastChatHistory.isNotEmpty;
       final uri = _liveUriFor(
         base,
@@ -918,6 +923,7 @@ class GeminiLiveService extends ChangeNotifier {
         temporaryChat: _lastTemporaryChat,
         resumeHandle: _resumeHandle,
         hasHistory: hasHistory,
+        authToken: authToken,
       );
       final socket = await WebSocket.connect(uri.toString()).timeout(_connectTimeout);
       if (!_sessionWanted) {
@@ -991,6 +997,7 @@ class GeminiLiveService extends ChangeNotifier {
     bool temporaryChat = false,
     String? resumeHandle,
     bool hasHistory = false,
+    String? authToken,
   }) {
     final lang = language.trim().toUpperCase() == 'NP' ? 'NP' : 'EN';
     var raw = baseUrl.trim();
@@ -1007,6 +1014,8 @@ class GeminiLiveService extends ChangeNotifier {
       if (resumeHandle != null && resumeHandle.trim().isNotEmpty)
         'resumeHandle': resumeHandle.trim(),
       if (hasHistory) 'hasHistory': '1',
+      if (authToken != null && authToken.trim().isNotEmpty)
+        'token': authToken.trim(),
     };
     return parsed.replace(
       scheme: scheme,
