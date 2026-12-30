@@ -1,0 +1,292 @@
+name: Release Mobile (Android & iOS)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      build_android:
+        description: "Build Android release APK"
+        required: false
+        default: true
+        type: boolean
+      build_ios:
+        description: "Build unsigned iOS IPA"
+        required: false
+        default: true
+        type: boolean
+      bundle_id:
+        description: "iOS Bundle Identifier"
+        required: false
+        default: "np.gov.wakil.wakil-ai"
+        type: string
+      release_tag:
+        description: "Release tag override (defaults to pushed tag or v<pubspec_version>)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-mobile-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Read App Version
+    runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.ver.outputs.version_name }}
+      build_number: ${{ steps.ver.outputs.build_number }}
+      release_tag: ${{ steps.ver.outputs.release_tag }}
+      short_sha: ${{ steps.ver.outputs.short_sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        env:
+          TAG_INPUT: ${{ inputs.release_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION_LINE="$(grep -E '^version:[[:space:]]*' pubspec.yaml | head -n1 | awk '{print $2}')"
+          VERSION_NAME="${VERSION_LINE%%+*}"
+          BUILD_NUMBER="${VERSION_LINE#*+}"
+          if [ "$BUILD_NUMBER" = "$VERSION_LINE" ]; then BUILD_NUMBER="1"; fi
+          if [ -n "$TAG_INPUT" ]; then
+            TAG="$TAG_INPUT"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          else
+            TAG="v${VERSION_NAME}"
+          fi
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Target release: ${TAG} (${VERSION_NAME}+${BUILD_NUMBER} @ ${SHORT_SHA})"
+
+  build-android:
+    name: Build Android APK
+    needs: meta
+    if: github.event_name == 'push' || inputs.build_android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Build Android release APK
+        run: flutter build apk --release
+
+      - name: Package APK and SHA-256
+        env:
+          VERSION_NAME: ${{ needs.meta.outputs.version_name }}
+        run: |
+          APK_NAME="Wakil-v${VERSION_NAME}.apk"
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/${APK_NAME}"
+          (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+          ls -lh "dist/${APK_NAME}"
+          cat "dist/${APK_NAME}.sha256"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/*
+          retention-days: 30
+
+  build-ios:
+    name: Build iOS IPA (unsigned)
+    needs: meta
+    if: github.event_name == 'push' || inputs.build_ios
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Show toolchain versions
+        run: |
+          flutter --version
+          xcodebuild -version
+          pod --version || true
+
+      - name: Install GoogleService-Info.plist from secret
+        env:
+          PLIST_B64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_B64 }}
+        run: |
+          if [ -z "$PLIST_B64" ]; then
+            echo "::error::Missing repository secret GOOGLE_SERVICE_INFO_PLIST_B64 (add it in Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          python3 -c "import base64,os; data=base64.b64decode(os.environ['PLIST_B64'].strip()); open('ios/Runner/GoogleService-Info.plist','wb').write(data)"
+          test -s ios/Runner/GoogleService-Info.plist
+
+      - name: Patch iOS config ephemerally
+        run: |
+          python3 .github/scripts/patch_ios.py . "${{ inputs.bundle_id || 'np.gov.wakil.wakil-ai' }}"
+
+      - name: Link GoogleService-Info.plist into Xcode Runner target
+        run: |
+          ruby -e '
+            begin
+              require "xcodeproj"
+            rescue LoadError
+              system("gem", "install", "xcodeproj", "--no-document") || abort("Failed to install xcodeproj gem")
+              Gem.clear_paths
+              require "xcodeproj"
+            end
+            proj = Xcodeproj::Project.open("ios/Runner.xcodeproj")
+            target = proj.targets.find { |t| t.name == "Runner" } || abort("Runner target not found")
+            group = proj.main_group.find_subpath("Runner", true)
+            existing = group.files.find { |f| f.path == "GoogleService-Info.plist" }
+            file_ref = existing || group.new_reference("GoogleService-Info.plist")
+            unless target.resources_build_phase.files_references.include?(file_ref)
+              target.resources_build_phase.add_file_reference(file_ref)
+            end
+            proj.save
+          '
+
+      - name: Fetch and align FlutterFire dependencies
+        run: |
+          flutter pub get
+          flutter pub upgrade firebase_core firebase_core_platform_interface firebase_auth firebase_auth_platform_interface cloud_firestore cloud_firestore_platform_interface firebase_app_check firebase_app_check_platform_interface firebase_messaging firebase_messaging_platform_interface
+
+      - name: Build unsigned iOS release
+        run: |
+          set +e
+          flutter build ios --release --no-codesign -v > /tmp/flutter_ios.log 2>&1
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ] && [ -f ios/Podfile ]; then
+            echo "::notice::First iOS build failed; patching Podfile deployment target to 15.0 and retrying..."
+            python3 .github/scripts/patch_ios.py . "${{ inputs.bundle_id || 'np.gov.wakil.wakil-ai' }}" podfile
+            rm -rf ios/Pods ios/Podfile.lock
+            (cd ios && pod install --repo-update)
+            set +e
+            flutter build ios --release --no-codesign -v > /tmp/flutter_ios.log 2>&1
+            status=$?
+            set -e
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "=== XCODE / SIGNING DIAGNOSTICS ==="
+            grep -iE "error:|signing|provisioning|development team|failed to|undefined symbol|not found" /tmp/flutter_ios.log | tail -n 120 || true
+            tail -n 60 /tmp/flutter_ios.log || true
+            exit "$status"
+          fi
+          tail -n 20 /tmp/flutter_ios.log || true
+
+      - name: Package unsigned IPA and SHA-256
+        env:
+          VERSION_NAME: ${{ needs.meta.outputs.version_name }}
+        run: |
+          APP_BUNDLE="build/ios/iphoneos/Runner.app"
+          test -d "$APP_BUNDLE"
+          test -f "$APP_BUNDLE/GoogleService-Info.plist"
+          IPA_NAME="Wakil-v${VERSION_NAME}-unsigned.ipa"
+          rm -rf dist && mkdir -p dist/Payload
+          cp -R "$APP_BUNDLE" dist/Payload/
+          cd dist
+          zip -r -q -y "${IPA_NAME}" Payload
+          rm -rf Payload
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${IPA_NAME}" > "${IPA_NAME}.sha256"
+          else
+            shasum -a 256 "${IPA_NAME}" > "${IPA_NAME}.sha256"
+          fi
+          ls -lh "${IPA_NAME}"
+          cat "${IPA_NAME}.sha256"
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/*
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [meta, build-android, build-ios]
+    if: always() && (needs.build-android.result == 'success' || needs.build-ios.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify checksums and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.release_tag }}
+          VERSION_NAME: ${{ needs.meta.outputs.version_name }}
+          BUILD_NUMBER: ${{ needs.meta.outputs.build_number }}
+          SHORT_SHA: ${{ needs.meta.outputs.short_sha }}
+          BUNDLE_ID: ${{ inputs.bundle_id || 'np.gov.wakil.wakil-ai' }}
+        run: |
+          cd release-assets
+          ls -lh
+          for f in *.sha256; do
+            [ -f "$f" ] || continue
+            sha256sum -c "$f"
+          done
+
+          APK_INFO=""
+          if [ -f "Wakil-v${VERSION_NAME}.apk" ]; then
+            APK_SHA="$(awk '{print $1}' "Wakil-v${VERSION_NAME}.apk.sha256")"
+            APK_INFO="- **Android APK:** \`Wakil-v${VERSION_NAME}.apk\` (SHA-256: \`${APK_SHA}\`)"
+          fi
+
+          IPA_INFO=""
+          if [ -f "Wakil-v${VERSION_NAME}-unsigned.ipa" ]; then
+            IPA_SHA="$(awk '{print $1}' "Wakil-v${VERSION_NAME}-unsigned.ipa.sha256")"
+            IPA_INFO="- **iOS (unsigned IPA):** \`Wakil-v${VERSION_NAME}-unsigned.ipa\` (SHA-256: \`${IPA_SHA}\`, bundle ID: \`${BUNDLE_ID}\`, min iOS \`15.0\`) — sideload via **Sideloadly**, **AltStore**, or **SideStore**."
+          fi
+
+          NOTES=$(cat <<EOF
+          Wakil **v${VERSION_NAME}+${BUILD_NUMBER}** — built from \`${GITHUB_REPOSITORY}@${SHORT_SHA}\`.
+
+          ### Downloads
+          ${APK_INFO}
+          ${IPA_INFO}
+
+          *(Note: unsigned iOS builds require re-signing with your Apple ID; APNs push notifications require an Apple Developer provisioning profile with Push Notifications enabled.)*
+          EOF
+          )
+
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" * -R "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$NOTES"
+          else
+            gh release create "$TAG" * \
+              -R "$GITHUB_REPOSITORY" \
+              --title "Wakil v${VERSION_NAME} (Android & iOS)" \
+              --notes "$NOTES" \
+              --latest
+          fi
