@@ -447,6 +447,7 @@ class FirebaseStateSync:
             "public_url": self.public_url,
             "active": active,
             "status": status_str,
+            "offline_reason": "" if active else str(info.get("offline_reason") or "degraded")[:80],
             "last_poll_at": now_iso,
             "last_heartbeat_at": now_iso,
         }
