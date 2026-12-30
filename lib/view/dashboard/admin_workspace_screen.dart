@@ -987,7 +987,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       final results = await (widget.serverNodesProber != null
           ? widget.serverNodesProber!()
           : BackendDiscovery.probeAllNodes(
-              timeout: const Duration(milliseconds: 2500),
+              timeout: BackendDiscovery.defaultRemoteTimeout,
             ));
       if (!mounted) return;
       String? switchedTo;
@@ -1607,7 +1607,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
             )
           else ...[
             Text(
-              '$onlineCount of ${nodes.length} running • Equal priority • Lowest latency wins',
+              '$onlineCount of ${nodes.length} running • Equal priority • EWMA latency + circuit breaker',
               style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
             ),
             const SizedBox(height: 8),
@@ -1689,7 +1689,17 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                                   '${_formatInt(node.qdrantPoints!)} pts',
                                 if (node.corpusVersion.trim().isNotEmpty)
                                   'v:${node.corpusVersion.trim()}',
-                                if (node.awaitingPoll) 'Disabled until server poll',
+                                if (node.healthy &&
+                                    node.ewmaLatencyMs != null &&
+                                    node.latencyMs != null &&
+                                    (node.ewmaLatencyMs! - node.latencyMs!).abs() >= 20)
+                                  'avg ${node.ewmaLatencyMs} ms',
+                                if (node.circuitState == BackendCircuitState.halfOpen)
+                                  'Canary probe ready',
+                                if (node.circuitState == BackendCircuitState.open)
+                                  node.explicitOfflinePoll
+                                      ? 'Shutdown poll • retry in ${node.retryInSeconds()}s'
+                                      : 'Circuit open (${node.consecutiveFailures}x) • retry in ${node.retryInSeconds()}s',
                               ].join(' • '),
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -1714,13 +1724,21 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
                         child: Text(
                           node.healthy
                               ? '${node.latencyMs ?? 0} ms'
-                              : (node.awaitingPoll ? 'Awaiting poll' : 'Offline'),
+                              : node.circuitState == BackendCircuitState.halfOpen
+                                  ? 'Probing'
+                                  : node.circuitState == BackendCircuitState.open
+                                      ? (node.retryInSeconds() > 0
+                                          ? 'Retry ${node.retryInSeconds()}s'
+                                          : 'Retry now')
+                                      : 'Offline',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
                             color: node.healthy
                                 ? AppColors.textPrimary
-                                : AppColors.crimsonError,
+                                : node.circuitState == BackendCircuitState.halfOpen
+                                    ? const Color(0xFFB45309)
+                                    : AppColors.crimsonError,
                           ),
                         ),
                       ),
