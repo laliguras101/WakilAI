@@ -32,6 +32,9 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -58,6 +61,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
 import java.io.ByteArrayOutputStream
@@ -79,6 +83,7 @@ class MainActivity : FlutterActivity() {
         private const val SPEECH_CHANNEL = "np.gov.wakil.wakil_ai/speech"
         private const val LIVE_AUDIO_CHANNEL = "np.gov.wakil.wakil_ai/live_audio"
         private const val APP_UPDATE_CHANNEL = "np.gov.wakil.wakil_ai/app_update"
+        private const val NETWORK_EVENT_CHANNEL = "np.gov.wakil.wakil_ai/network"
         private const val RECORD_AUDIO_REQUEST_CODE = 4102
         private const val CAMERA_REQUEST_CODE = 4103
         private const val PICK_FILE_REQUEST_CODE = 4104
@@ -99,6 +104,8 @@ class MainActivity : FlutterActivity() {
 
     private var liveAudioChannel: MethodChannel? = null
     private var appUpdateChannel: MethodChannel? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val updateExecutor = Executors.newSingleThreadExecutor()
     private val updateDownloading = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -138,6 +145,16 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         ensureNotificationChannel()
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, NETWORK_EVENT_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    registerNetworkObserver(events)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    unregisterNetworkObserver()
+                }
+            })
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SPEECH_CHANNEL)
         speechChannel = channel
 
@@ -1640,7 +1657,69 @@ class MainActivity : FlutterActivity() {
         else -> "Speech recognition could not complete. Please try again."
     }
 
+    private fun transportLabel(caps: NetworkCapabilities?): String = when {
+        caps == null -> "none"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+        else -> "other"
+    }
+
+    private fun registerNetworkObserver(events: EventChannel.EventSink?) {
+        unregisterNetworkObserver()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        connectivityManager = cm
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            private var lastTransport: String = transportLabel(cm.getNetworkCapabilities(cm.activeNetwork))
+
+            private fun emit(eventType: String, transport: String) {
+                mainHandler.post {
+                    events?.success(mapOf("event" to eventType, "transport" to transport))
+                }
+            }
+
+            override fun onAvailable(network: Network) {
+                val t = transportLabel(cm.getNetworkCapabilities(network))
+                lastTransport = t
+                emit("available", t)
+            }
+
+            override fun onLost(network: Network) {
+                lastTransport = "none"
+                emit("lost", "none")
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val t = transportLabel(networkCapabilities)
+                if (t != lastTransport) {
+                    lastTransport = t
+                    emit("changed", t)
+                }
+            }
+        }
+        networkCallback = cb
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+        } catch (e: Exception) {
+            Log.w("WakilNet", "registerDefaultNetworkCallback skipped: ${e.message}")
+        }
+    }
+
+    private fun unregisterNetworkObserver() {
+        val cm = connectivityManager
+        val cb = networkCallback
+        networkCallback = null
+        if (cm != null && cb != null) {
+            try {
+                cm.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     override fun onDestroy() {
+        unregisterNetworkObserver()
         stopLiveCapture()
         stopLivePlayback()
         stopLiveVideo()

@@ -215,6 +215,9 @@ class _WakilAppState extends State<WakilApp> {
     );
     unawaited(BackendDiscovery.setRolePolicy(isAdmin: isAdmin, reprobe: true));
     BackendDiscovery.startActivenessListener();
+    if (!WidgetsBinding.instance.runtimeType.toString().contains('TestWidgetsFlutterBinding')) {
+      BackendDiscovery.startNetworkChangeListener();
+    }
     setState(() {
       _userIdentifier = identifier;
       _currentRoute = isAdmin
@@ -260,6 +263,9 @@ class _WakilAppState extends State<WakilApp> {
     final isAdmin = destination == WorkspaceDestination.adminWorkspace;
     unawaited(BackendDiscovery.setRolePolicy(isAdmin: isAdmin, reprobe: true));
     BackendDiscovery.startActivenessListener();
+    if (!WidgetsBinding.instance.runtimeType.toString().contains('TestWidgetsFlutterBinding')) {
+      BackendDiscovery.startNetworkChangeListener();
+    }
     setState(() {
       _userIdentifier = identifier;
       _rememberDevice = _authService.sessionService.rememberDeviceEnabled;

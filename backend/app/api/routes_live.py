@@ -645,7 +645,11 @@ async def _authorize_ws(ws: WebSocket, settings: Settings) -> bool:
     if not settings.firebase_auth_required:
         return True
     project_id = (settings.firebase_project_id or "").strip()
-    token = (ws.query_params.get("token") or "").strip()
+    if (ws.query_params.get("token") or "").strip():
+        token = (ws.query_params.get("token") or "").strip()
+    else:
+        auth_hdr = (ws.headers.get("authorization") or "").strip()
+        token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
     if not project_id or not token:
         return False
     try:
