@@ -9,6 +9,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 
 import 'session_service.dart';
+import 'wakil_http_client.dart';
 
 /// Standard 3-state circuit breaker for each backend server node.
 enum BackendCircuitState {
@@ -1018,7 +1019,7 @@ class BackendDiscovery {
       );
     }
 
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     final sw = Stopwatch()..start();
     try {
       final request = await client
@@ -1073,7 +1074,9 @@ class BackendDiscovery {
       markFailed(norm);
       return _statusFromCircuit(norm, healthy: false);
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1330,7 +1333,7 @@ class BackendDiscovery {
       }
       return ok;
     }
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     final sw = Stopwatch()..start();
     try {
       final request = await client
@@ -1365,7 +1368,9 @@ class BackendDiscovery {
       markFailed(norm);
       return false;
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 

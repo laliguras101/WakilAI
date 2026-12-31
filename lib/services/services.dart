@@ -12,3 +12,4 @@ export 'prompt_database_service.dart';
 export 'push_notification_service.dart';
 export 'role_routing_service.dart';
 export 'session_service.dart';
+export 'wakil_http_client.dart';

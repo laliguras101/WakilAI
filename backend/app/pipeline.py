@@ -360,8 +360,21 @@ class WakilRAGPipeline:
 
         corpus_count = 0
         try:
-            docs = await self.list_corpus()
-            corpus_count = len(docs)
+            mp = self.settings.manifest_path
+            if mp is not None and mp.exists():
+                st = mp.stat()
+                sig = (st.st_mtime_ns, st.st_size)
+                cached_sig = getattr(self, "_corpus_count_cache_sig", None)
+                if cached_sig == sig:
+                    corpus_count = int(getattr(self, "_corpus_count_cache_val", 0))
+                else:
+                    docs = await self.list_corpus()
+                    corpus_count = len(docs)
+                    self._corpus_count_cache_sig = sig
+                    self._corpus_count_cache_val = corpus_count
+            else:
+                docs = await self.list_corpus()
+                corpus_count = len(docs)
         except Exception:
             corpus_count = 0
 

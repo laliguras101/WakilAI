@@ -36,6 +36,7 @@ from app.api.routes_openai import router as openai_router
 from app.api.routes_rag import router as rag_router
 from app.api.routes_templates import router as templates_router
 from app.config import Settings, get_settings
+from app.http_client import close_shared_http_client, init_shared_http_client
 from app.firebase_admin_sync import FirebaseAdminDirectory
 from app.firebase_auth import require_admin_if_required, verify_firebase_if_required
 from app.firebase_state_sync import FirebaseStateSync
@@ -82,6 +83,7 @@ def create_app(
         if hasattr(active_pipeline, "attach_state_sync"):
             active_pipeline.attach_state_sync(state_sync)
         await active_pipeline.startup()
+        init_shared_http_client()
         fastapi_app.state.pipeline = active_pipeline
         fastapi_app.state.settings = cfg
         fastapi_app.state.admin_store = admin_store
@@ -145,6 +147,7 @@ def create_app(
                 pass
             state_sync.close()
             admin_store.close()
+            await close_shared_http_client()
             if owns_pipeline:
                 await active_pipeline.shutdown()
 
@@ -166,6 +169,90 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    class _SelectiveGzipMiddleware:
+        """Compress JSON/text responses >=1KB while strictly skipping SSE streams and APKs."""
+
+        def __init__(self, app, minimum_size: int = 1024) -> None:
+            self.app = app
+            self.minimum_size = minimum_size
+
+        async def __call__(self, scope, receive, send) -> None:
+            if scope["type"] != "http":
+                await self.app(scope, receive, send)
+                return
+            path = str(scope.get("path") or "")
+            if path.endswith("/chat/stream") or path.startswith("/api/v1/app/download/"):
+                await self.app(scope, receive, send)
+                return
+            hdrs = dict(scope.get("headers") or [])
+            accept_enc = hdrs.get(b"accept-encoding", b"").decode("latin1").lower()
+            if "gzip" not in accept_enc:
+                await self.app(scope, receive, send)
+                return
+
+            import gzip
+
+            start_message = None
+            chunks: list[bytes] = []
+            passthrough = False
+
+            async def send_wrapper(message) -> None:
+                nonlocal start_message, passthrough
+                if message["type"] == "http.response.start":
+                    raw_headers = list(message.get("headers") or [])
+                    ctype = b""
+                    has_enc = False
+                    for k, v in raw_headers:
+                        kl = k.lower()
+                        if kl == b"content-type":
+                            ctype = v.lower()
+                        elif kl == b"content-encoding":
+                            has_enc = True
+                    if (
+                        has_enc
+                        or message.get("status", 200) < 200
+                        or message.get("status", 200) in (204, 304)
+                        or b"text/event-stream" in ctype
+                        or b"application/vnd.android.package-archive" in ctype
+                        or b"application/octet-stream" in ctype
+                    ):
+                        passthrough = True
+                        await send(message)
+                        return
+                    start_message = message
+                    return
+                if message["type"] == "http.response.body":
+                    if passthrough:
+                        await send(message)
+                        return
+                    body = message.get("body") or b""
+                    more = bool(message.get("more_body", False))
+                    if body:
+                        chunks.append(body)
+                    if more:
+                        return
+                    full_body = b"".join(chunks)
+                    raw_headers = [
+                        (k, v)
+                        for k, v in (start_message.get("headers") or [])
+                        if k.lower() != b"content-length"
+                    ]
+                    if len(full_body) >= self.minimum_size:
+                        gz = gzip.compress(full_body, compresslevel=5)
+                        if len(gz) < len(full_body):
+                            raw_headers.append((b"content-encoding", b"gzip"))
+                            raw_headers.append((b"vary", b"Accept-Encoding"))
+                            full_body = gz
+                    raw_headers.append((b"content-length", str(len(full_body)).encode("ascii")))
+                    await send({**start_message, "headers": raw_headers})
+                    await send({"type": "http.response.body", "body": full_body, "more_body": False})
+                    return
+                await send(message)
+
+            await self.app(scope, receive, send_wrapper)
+
+    fastapi_app.add_middleware(_SelectiveGzipMiddleware)
 
     @fastapi_app.middleware("http")
     async def telemetry_and_maintenance_middleware(request: Request, call_next):
@@ -227,7 +314,8 @@ def create_app(
             plat = request.headers.get("x-wakil-platform", "")
             lang = ct.get("language") or request.headers.get("x-wakil-language", "")
             try:
-                store.record_api_event(
+                rec_fn = getattr(store, "record_api_event_async", store.record_api_event)
+                rec_fn(
                     method=request.method,
                     path=path,
                     status_code=response.status_code,

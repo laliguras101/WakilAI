@@ -815,12 +815,14 @@ async def extract_url(
         "Accept": "application/pdf,text/html,application/xhtml+xml,text/plain,*/*;q=0.9",
         "Referer": f"{parsed.scheme}://{parsed.netloc}/",
     }
-    async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
-        resp = await client.get(url, headers=headers)
-        resp.raise_for_status()
-        raw_bytes = resp.content
-        content_type = (resp.headers.get("content-type") or "").lower()
-        final_url = str(resp.url)
+    from app.http_client import get_shared_http_client
+
+    client = get_shared_http_client()
+    resp = await client.get(url, headers=headers, follow_redirects=True, timeout=timeout)
+    resp.raise_for_status()
+    raw_bytes = resp.content
+    content_type = (resp.headers.get("content-type") or "").lower()
+    final_url = str(resp.url)
 
     if not raw_bytes:
         raise DocumentExtractionError(f"Empty response returned from `{url}`.")

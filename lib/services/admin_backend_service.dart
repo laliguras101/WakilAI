@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
+import 'wakil_http_client.dart';
 
 int _readInt(Map<String, dynamic> json, String key, {int fallback = 0}) {
   final raw = json[key];
@@ -1487,7 +1488,7 @@ class AdminBackendService {
     }
 
     Future<AdminDashboardData> request(String baseUrl) async {
-      final client = HttpClient()..connectionTimeout = timeout;
+      final client = WakilHttpClient.instance(connectionTimeout: timeout);
       final sw = Stopwatch()..start();
       try {
         final req = await client
@@ -1535,7 +1536,7 @@ class AdminBackendService {
     if (override != null) {
       return override();
     }
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     final sw = Stopwatch()..start();
     try {
       final req = await client
@@ -1556,7 +1557,9 @@ class AdminBackendService {
         healthLatencyMs: sw.elapsedMilliseconds,
       );
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1576,7 +1579,7 @@ class AdminBackendService {
         'status': status,
       },
     );
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     try {
       final req = await client.getUrl(uri).timeout(timeout);
       await BackendAuthHeaders.applyTo(req.headers);
@@ -1593,7 +1596,9 @@ class AdminBackendService {
           .map(AdminObservedUser.fromJson)
           .toList(growable: false);
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1642,7 +1647,7 @@ class AdminBackendService {
     String formatError = 'Unexpected JSON response payload.',
   }) async {
     Future<Map<String, dynamic>> request(String baseUrl) async {
-      final client = HttpClient()..connectionTimeout = timeout;
+      final client = WakilHttpClient.instance(connectionTimeout: timeout);
       try {
         final req = await client
             .getUrl(Uri.parse('$baseUrl$path'))
@@ -1688,7 +1693,7 @@ class AdminBackendService {
     if (override != null) {
       return override(uid: uid, suspended: suspended, note: note);
     }
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     try {
       final encodedUid = Uri.encodeComponent(uid);
       final req = await client
@@ -1712,7 +1717,9 @@ class AdminBackendService {
       }
       return AdminObservedUser.fromJson(decoded);
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1725,7 +1732,7 @@ class AdminBackendService {
     if (override != null) {
       return override(patch);
     }
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     try {
       final req = await client
           .patchUrl(Uri.parse('$_baseUrl/api/v1/admin/config'))
@@ -1744,7 +1751,9 @@ class AdminBackendService {
       }
       return AdminRuntimeConfig.fromJson(decoded);
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1756,7 +1765,7 @@ class AdminBackendService {
     if (override != null) {
       return override();
     }
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     try {
       final req = await client
           .postUrl(Uri.parse('$_baseUrl/api/v1/admin/logs/prune'))
@@ -1772,7 +1781,9 @@ class AdminBackendService {
       final decoded = jsonDecode(body);
       return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1784,7 +1795,7 @@ class AdminBackendService {
     if (override != null) {
       return override();
     }
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     try {
       final req = await client
           .getUrl(Uri.parse('$_baseUrl/api/v1/corpus'))
@@ -1803,7 +1814,9 @@ class AdminBackendService {
           .map(AdminCorpusDocument.fromJson)
           .toList(growable: false);
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1815,7 +1828,7 @@ class AdminBackendService {
     if (override != null) {
       return override();
     }
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    final client = WakilHttpClient.instance(connectionTimeout: const Duration(seconds: 8));
     try {
       final req = await client
           .postUrl(Uri.parse('$_baseUrl/api/v1/ingest/reindex'))
@@ -1834,7 +1847,9 @@ class AdminBackendService {
       }
       return AdminIngestResult.fromJson(decoded);
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1894,7 +1909,7 @@ class AdminBackendService {
     payload.add(utf8.encode('\r\n--$boundary--\r\n'));
 
     final bodyBytes = payload.takeBytes();
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    final client = WakilHttpClient.instance(connectionTimeout: const Duration(seconds: 10));
     try {
       final req = await client
           .postUrl(Uri.parse('$_baseUrl/api/v1/ingest/file'))
@@ -1918,7 +1933,9 @@ class AdminBackendService {
       }
       return AdminIngestResult.fromJson(decoded);
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1931,7 +1948,7 @@ class AdminBackendService {
     if (override != null) {
       return override(docId);
     }
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    final client = WakilHttpClient.instance(connectionTimeout: const Duration(seconds: 8));
     try {
       final encodedId = Uri.encodeComponent(docId);
       final req = await client
@@ -1946,7 +1963,9 @@ class AdminBackendService {
       final decoded = jsonDecode(body);
       return decoded is Map<String, dynamic> && decoded['deleted'] == true;
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1956,7 +1975,7 @@ class AdminBackendService {
     int limit = 50,
     Duration timeout = const Duration(seconds: 12),
   }) async {
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     try {
       final uri = Uri.parse('$_baseUrl/api/v1/admin/feedback').replace(
         queryParameters: <String, String>{
@@ -1979,7 +1998,9 @@ class AdminBackendService {
           .map(AdminFeedbackItem.fromJson)
           .toList(growable: false);
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -1990,7 +2011,7 @@ class AdminBackendService {
     String note = '',
     Duration timeout = const Duration(seconds: 12),
   }) async {
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     try {
       final req = await client
           .patchUrl(Uri.parse('$_baseUrl/api/v1/admin/feedback/$id'))
@@ -2012,7 +2033,9 @@ class AdminBackendService {
       }
       return AdminFeedbackItem.fromJson(decoded);
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -2021,7 +2044,7 @@ class AdminBackendService {
     String uid, {
     Duration timeout = const Duration(seconds: 12),
   }) async {
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = WakilHttpClient.instance(connectionTimeout: timeout);
     try {
       final encoded = Uri.encodeComponent(uid);
       final req = await client
@@ -2038,7 +2061,9 @@ class AdminBackendService {
       final decoded = jsonDecode(body);
       return decoded is Map<String, dynamic> && decoded['revoked'] == true;
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../models/prompt_models.dart';
 import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
+import 'wakil_http_client.dart';
 import 'prompt_database_service.dart';
 
 /// Injectable transport hook for dispatching legal queries to FastAPI
@@ -875,7 +876,7 @@ class PromptBackendService extends ChangeNotifier {
         (BackendDiscovery.active == null ||
             BackendDiscovery.isCoolingDown(BackendDiscovery.active!))) {
       await BackendDiscovery.discover(
-        timeout: const Duration(milliseconds: 2500),
+        timeout: BackendDiscovery.defaultRemoteTimeout,
         scanLocalNetwork: false,
       );
     }
@@ -923,7 +924,7 @@ class PromptBackendService extends ChangeNotifier {
     required PromptInputModality modality,
     required List<PromptMessageRecord> history,
   }) async {
-    final client = HttpClient()..connectionTimeout = connectTimeout;
+    final client = WakilHttpClient.instance(connectionTimeout: connectTimeout);
     try {
       final uri = Uri.parse('$baseUrl/api/v1/chat');
       final request = await client.postUrl(uri).timeout(connectTimeout);
@@ -967,7 +968,9 @@ class PromptBackendService extends ChangeNotifier {
       }
       return reply;
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -985,12 +988,13 @@ class PromptBackendService extends ChangeNotifier {
     final normalizedBase = baseUrl.endsWith('/')
         ? baseUrl.substring(0, baseUrl.length - 1)
         : baseUrl;
-    final client = HttpClient()..connectionTimeout = connectTimeout;
+    final client = WakilHttpClient.instance(connectionTimeout: connectTimeout);
     try {
       final uri = Uri.parse('$normalizedBase/api/v1/chat/stream');
       final request = await client.postUrl(uri).timeout(connectTimeout);
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      request.bufferOutput = false;
       await BackendAuthHeaders.applyTo(request.headers);
       request.add(utf8.encode(jsonEncode(payload)));
 
@@ -1123,7 +1127,9 @@ class PromptBackendService extends ChangeNotifier {
         }
       }
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 

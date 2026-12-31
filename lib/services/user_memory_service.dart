@@ -9,6 +9,7 @@ import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 import 'firebase_bootstrap.dart';
 import 'session_service.dart';
+import 'wakil_http_client.dart';
 
 /// A single bounded Hermes-style memory entry (`user` profile or `memory` fact).
 @immutable
@@ -231,7 +232,7 @@ class UserMemoryService extends ChangeNotifier {
     String? base =
         BackendDiscovery.active ?? BackendDiscovery.configuredOverride;
     base ??= await BackendDiscovery.discover(
-      timeout: const Duration(milliseconds: 900),
+      timeout: BackendDiscovery.defaultRemoteTimeout,
       scanLocalNetwork: false,
     );
     return base ?? BackendDiscovery.platformFallback;
@@ -253,8 +254,9 @@ class UserMemoryService extends ChangeNotifier {
       path: path,
       queryParameters: query == null || query.isEmpty ? null : query,
     );
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 4);
+    final client = WakilHttpClient.instance(
+      connectionTimeout: const Duration(seconds: 4),
+    );
     try {
       final req = await client.openUrl(method, uri);
       req.headers.contentType = ContentType.json;
@@ -281,7 +283,9 @@ class UserMemoryService extends ChangeNotifier {
     } catch (_) {
       return null;
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 

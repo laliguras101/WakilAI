@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import queue
 import sqlite3
 import threading
 import time
@@ -69,7 +70,19 @@ class AdminTelemetryStore:
         self._state_sync = state_sync
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._suspended_lock = threading.Lock()
+        self._suspended_uids: set[str] = set()
+        self._write_queue: queue.Queue[Optional[tuple[str, dict[str, Any]]]] = queue.Queue(maxsize=4096)
+        self._dropped_writes = 0
         self._init_schema()
+        self._load_suspended_cache()
+        self._writer_stop = threading.Event()
+        self._writer_thread = threading.Thread(
+            target=self._writer_loop,
+            name="wakil-admin-writer",
+            daemon=True,
+        )
+        self._writer_thread.start()
 
     def attach_state_sync(self, state_sync: Any) -> None:
         """Attach an optional FirebaseStateSync mirror for cluster-wide operational state."""
@@ -78,6 +91,10 @@ class AdminTelemetryStore:
     def _init_schema(self) -> None:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA synchronous=NORMAL;")
+            self._conn.execute("PRAGMA busy_timeout=5000;")
+            self._conn.execute("PRAGMA mmap_size=67108864;")
+            self._conn.execute("PRAGMA cache_size=-32000;")
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS api_events (
@@ -228,7 +245,88 @@ class AdminTelemetryStore:
             if col_name not in existing:
                 self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
 
+    def _load_suspended_cache(self) -> None:
+        try:
+            with self._lock:
+                rows = self._conn.execute(
+                    "SELECT uid FROM observed_users WHERE suspended = 1;"
+                ).fetchall()
+            with self._suspended_lock:
+                self._suspended_uids = {str(r["uid"]) for r in rows if r["uid"]}
+        except Exception:
+            pass
+
+    def _enqueue_write(self, kind: str, payload: dict[str, Any]) -> None:
+        try:
+            self._write_queue.put_nowait((kind, payload))
+        except queue.Full:
+            self._dropped_writes += 1
+
+    def _writer_loop(self) -> None:
+        while not self._writer_stop.is_set() or not self._write_queue.empty():
+            batch: list[tuple[str, dict[str, Any]]] = []
+            try:
+                item = self._write_queue.get(timeout=0.25)
+                if item is None:
+                    break
+                batch.append(item)
+            except queue.Empty:
+                continue
+            while len(batch) < 32:
+                try:
+                    nxt = self._write_queue.get_nowait()
+                    if nxt is None:
+                        self._writer_stop.set()
+                        break
+                    batch.append(nxt)
+                except queue.Empty:
+                    break
+            for kind, payload in batch:
+                try:
+                    if kind == "user_seen":
+                        self.record_user_seen(**payload)
+                    elif kind == "api_event":
+                        self.record_api_event(**payload)
+                except Exception:
+                    pass
+
+    def record_user_seen_async(
+        self,
+        *,
+        uid: str,
+        email: str = "",
+        display_name: str = "",
+        email_verified: bool = False,
+        is_chat: bool = False,
+    ) -> bool:
+        """Non-blocking user observation; returns cached suspension status immediately."""
+        if not uid:
+            return False
+        self._enqueue_write(
+            "user_seen",
+            {
+                "uid": uid,
+                "email": email,
+                "display_name": display_name,
+                "email_verified": email_verified,
+                "is_chat": is_chat,
+            },
+        )
+        with self._suspended_lock:
+            return uid in self._suspended_uids
+
+    def record_api_event_async(self, **kwargs: Any) -> None:
+        """Queue an API telemetry event for batched background persistence."""
+        self._enqueue_write("api_event", dict(kwargs))
+
     def close(self) -> None:
+        self._writer_stop.set()
+        try:
+            self._write_queue.put_nowait(None)
+        except Exception:
+            pass
+        if hasattr(self, "_writer_thread") and self._writer_thread.is_alive():
+            self._writer_thread.join(timeout=2.0)
         with self._lock:
             try:
                 self._conn.close()
@@ -501,6 +599,11 @@ class AdminTelemetryStore:
                 (new_suspended, new_note, uid),
             )
             self._conn.commit()
+        with self._suspended_lock:
+            if new_suspended:
+                self._suspended_uids.add(uid)
+            else:
+                self._suspended_uids.discard(uid)
         if self._state_sync is not None and getattr(self._state_sync, "enabled", False):
             self._state_sync.push_user_moderation(
                 uid=uid,

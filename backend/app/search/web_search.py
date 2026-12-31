@@ -139,57 +139,61 @@ class LiveWebSearchService:
             "User-Agent": "Mozilla/5.0 (compatible; WakilLegalSearch/1.0)",
             "Accept": "application/json, text/html;q=0.9",
         }
-        async with httpx.AsyncClient(
+        from app.http_client import get_shared_http_client
+
+        client = get_shared_http_client()
+        resp = await client.get(
+            f"{base}/search",
+            params=params,
             timeout=float(self.settings.web_search_timeout),
             follow_redirects=True,
             headers=headers,
-        ) as client:
-            resp = await client.get(f"{base}/search", params=params)
-            resp.raise_for_status()
-            content_type = resp.headers.get("content-type", "").lower()
+        )
+        resp.raise_for_status()
+        content_type = resp.headers.get("content-type", "").lower()
 
-            results: list[WebSearchResult] = []
-            seen_urls: set[str] = set()
-            if "json" in content_type:
-                payload = resp.json()
-                raw_items = payload.get("results", []) if isinstance(payload, dict) else []
-                for item in raw_items or []:
-                    if not isinstance(item, dict):
-                        continue
-                    url = str(item.get("url") or "").strip()
-                    if not url or url in seen_urls:
-                        continue
-                    seen_urls.add(url)
-                    results.append(
-                        WebSearchResult(
-                            title=str(item.get("title") or url).strip(),
-                            url=url,
-                            snippet=str(item.get("content") or "").strip(),
-                            source="searxng",
-                            domain=_extract_domain(url),
-                            published_date=item.get("publishedDate"),
-                        )
+        results: list[WebSearchResult] = []
+        seen_urls: set[str] = set()
+        if "json" in content_type:
+            payload = resp.json()
+            raw_items = payload.get("results", []) if isinstance(payload, dict) else []
+            for item in raw_items or []:
+                if not isinstance(item, dict):
+                    continue
+                url = str(item.get("url") or "").strip()
+                if not url or url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                results.append(
+                    WebSearchResult(
+                        title=str(item.get("title") or url).strip(),
+                        url=url,
+                        snippet=str(item.get("content") or "").strip(),
+                        source="searxng",
+                        domain=_extract_domain(url),
+                        published_date=item.get("publishedDate"),
                     )
-            else:
-                soup = BeautifulSoup(resp.text, "lxml")
-                for article in soup.select("article.result"):
-                    link = article.select_one("h3 a") or article.select_one("a.url_header")
-                    if link is None:
-                        continue
-                    url = str(link.get("href") or "").strip()
-                    if not url or not url.startswith(("http://", "https://")) or url in seen_urls:
-                        continue
-                    seen_urls.add(url)
-                    body = article.select_one("p.content")
-                    results.append(
-                        WebSearchResult(
-                            title=link.get_text(" ", strip=True) or url,
-                            url=url,
-                            snippet=body.get_text(" ", strip=True) if body else "",
-                            source="searxng",
-                            domain=_extract_domain(url),
-                        )
+                )
+        else:
+            soup = BeautifulSoup(resp.text, "lxml")
+            for article in soup.select("article.result"):
+                link = article.select_one("h3 a") or article.select_one("a.url_header")
+                if link is None:
+                    continue
+                url = str(link.get("href") or "").strip()
+                if not url or not url.startswith(("http://", "https://")) or url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                body = article.select_one("p.content")
+                results.append(
+                    WebSearchResult(
+                        title=link.get_text(" ", strip=True) or url,
+                        url=url,
+                        snippet=body.get_text(" ", strip=True) if body else "",
+                        source="searxng",
+                        domain=_extract_domain(url),
                     )
+                )
 
         if domains and results:
             results.sort(key=lambda r: _domain_priority(r.domain or "", domains))
@@ -221,24 +225,27 @@ class LiveWebSearchService:
         if domains:
             payload["include_domains"] = domains
 
-        async with httpx.AsyncClient(timeout=float(self.settings.web_search_timeout)) as client:
-            resp = await client.post(self.TAVILY_URL, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            raw_results = data.get("results", [])
+        from app.http_client import get_shared_http_client
 
-            # If strict default Nepal domain filter yields 0 hits, broaden query with Nepal legal bias
-            if not raw_results and nepal_legal_only and domains == list(NEPAL_LEGAL_DOMAINS):
-                fallback_payload = {
-                    "api_key": api_key,
-                    "query": f"{query} Nepal law",
-                    "max_results": max_results,
-                    "search_depth": "basic",
-                    "include_answer": False,
-                }
-                resp2 = await client.post(self.TAVILY_URL, json=fallback_payload)
-                resp2.raise_for_status()
-                raw_results = resp2.json().get("results", [])
+        client = get_shared_http_client()
+        timeout_s = float(self.settings.web_search_timeout)
+        resp = await client.post(self.TAVILY_URL, json=payload, timeout=timeout_s)
+        resp.raise_for_status()
+        data = resp.json()
+        raw_results = data.get("results", [])
+
+        # If strict default Nepal domain filter yields 0 hits, broaden query with Nepal legal bias
+        if not raw_results and nepal_legal_only and domains == list(NEPAL_LEGAL_DOMAINS):
+            fallback_payload = {
+                "api_key": api_key,
+                "query": f"{query} Nepal law",
+                "max_results": max_results,
+                "search_depth": "basic",
+                "include_answer": False,
+            }
+            resp2 = await client.post(self.TAVILY_URL, json=fallback_payload, timeout=timeout_s)
+            resp2.raise_for_status()
+            raw_results = resp2.json().get("results", [])
 
         results: list[WebSearchResult] = []
         for item in raw_results[:max_results]:
@@ -324,21 +331,24 @@ class LiveWebSearchService:
     async def fetch_url_text(self, url: str, max_chars: int = 4000) -> str | None:
         """Fetch and extract clean readable text from a web URL via httpx + BeautifulSoup."""
         try:
-            async with httpx.AsyncClient(
+            from app.http_client import get_shared_http_client
+
+            client = get_shared_http_client()
+            resp = await client.get(
+                url,
                 timeout=float(self.settings.web_search_timeout),
                 follow_redirects=True,
                 headers={"User-Agent": "WakilAI-LegalSearch/1.0"},
-            ) as client:
-                resp = await client.get(url)
-                resp.raise_for_status()
-                content_type = resp.headers.get("content-type", "").lower()
-                if "html" not in content_type and "text" not in content_type:
-                    return None
-                soup = BeautifulSoup(resp.text, "lxml")
-                for tag in soup(["script", "style", "nav", "header", "footer", "aside", "noscript"]):
-                    tag.decompose()
-                text = " ".join(soup.get_text(separator=" ").split())
-                return text[:max_chars] if text else None
+            )
+            resp.raise_for_status()
+            content_type = resp.headers.get("content-type", "").lower()
+            if "html" not in content_type and "text" not in content_type:
+                return None
+            soup = BeautifulSoup(resp.text, "lxml")
+            for tag in soup(["script", "style", "nav", "header", "footer", "aside", "noscript"]):
+                tag.decompose()
+            text = " ".join(soup.get_text(separator=" ").split())
+            return text[:max_chars] if text else None
         except Exception as exc:
             logger.debug("Optional URL text extraction skipped for %s: %s", url, exc)
             return None
