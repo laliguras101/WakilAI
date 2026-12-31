@@ -8,6 +8,7 @@ import '../models/canvas_document.dart';
 import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 import 'session_service.dart';
+import 'wakil_http_client.dart';
 
 /// Persists Gemini Canvas documents locally and calls `/api/v1/canvas/*` and
 /// `/api/v1/documents/extract` on the Wakil backend.
@@ -29,7 +30,7 @@ class CanvasService {
       return existing.trim().replaceAll(RegExp(r'/+$'), '');
     }
     final discovered = await BackendDiscovery.discover(
-      timeout: const Duration(milliseconds: 1200),
+      timeout: BackendDiscovery.defaultRemoteTimeout,
       scanLocalNetwork: false,
     );
     return (discovered ?? BackendDiscovery.platformFallback).replaceAll(
@@ -45,8 +46,9 @@ class CanvasService {
   }) async {
     final base = await _resolveBaseUrl();
     final uri = Uri.parse('$base$path');
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
+    final client = WakilHttpClient.instance(
+      connectionTimeout: const Duration(seconds: 10),
+    );
     try {
       final req = await client.postUrl(uri);
       req.headers.contentType = ContentType.json;
@@ -79,7 +81,9 @@ class CanvasService {
           ? decoded
           : Map<String, dynamic>.from(decoded);
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -275,8 +279,9 @@ class CanvasService {
     final uri = Uri.parse('$base/api/v1/templates').replace(
       queryParameters: params.isEmpty ? null : params,
     );
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
+    final client = WakilHttpClient.instance(
+      connectionTimeout: const Duration(seconds: 8),
+    );
     try {
       final req = await client.getUrl(uri);
       await BackendAuthHeaders.applyTo(req.headers);
@@ -296,7 +301,9 @@ class CanvasService {
     } catch (_) {
       return const <Map<String, dynamic>>[];
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 

@@ -13,6 +13,7 @@ import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 import 'firebase_bootstrap.dart';
 import 'prompt_backend_service.dart';
+import 'wakil_http_client.dart';
 import 'session_service.dart';
 
 /// Thrown when no legal backend is reachable to answer a chat query.
@@ -542,7 +543,7 @@ class ChatHistoryService {
         (BackendDiscovery.active == null ||
             BackendDiscovery.isCoolingDown(BackendDiscovery.active!))) {
       await BackendDiscovery.discover(
-        timeout: const Duration(milliseconds: 2500),
+        timeout: BackendDiscovery.defaultRemoteTimeout,
         scanLocalNetwork: false,
       );
     }
@@ -2100,8 +2101,9 @@ class ChatHistoryService {
     }
 
     final client =
-        (_httpClientFactory != null ? _httpClientFactory() : HttpClient())
-          ..connectionTimeout = _backendConnectTimeout;
+        (_httpClientFactory != null
+            ? (_httpClientFactory()..connectionTimeout = _backendConnectTimeout)
+            : WakilHttpClient.instance(connectionTimeout: _backendConnectTimeout));
     try {
       final request = await client
           .postUrl(uri)
@@ -2250,7 +2252,9 @@ class ChatHistoryService {
       );
       return null;
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 }
