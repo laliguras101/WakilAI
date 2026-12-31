@@ -14,6 +14,7 @@ from app.config import Settings, get_settings
 from app.observability import observability
 from app.rag.bm25_store import BM25Store
 from app.rag.embeddings import EmbeddingProvider, create_embedding_provider
+from app.rag.qdrant_sparse import QdrantSparseBM25Store
 from app.rag.qdrant_store import QdrantVectorStore
 from app.rag.query_enhancer import (
     build_search_variants,
@@ -100,7 +101,7 @@ class HybridRetriever:
         *,
         embedding_provider: EmbeddingProvider | None = None,
         qdrant_store: QdrantVectorStore | None = None,
-        bm25_store: BM25Store | None = None,
+        bm25_store: BM25Store | QdrantSparseBM25Store | None = None,
         rrf_k: int = 60,
         dense_weight: float = 1.0,
         bm25_weight: float = 1.0,
@@ -116,7 +117,19 @@ class HybridRetriever:
             embedding_provider=qdrant_provider_tag,
             dimension=self.embedding_provider.dimension,
         )
-        self.bm25_store = bm25_store or BM25Store(self.settings)
+        if bm25_store is not None:
+            self.bm25_store: BM25Store | QdrantSparseBM25Store = bm25_store
+            self.bm25_backend = "custom"
+        elif getattr(self.settings, "bm25_backend", "legacy") == "qdrant_sparse":
+            self.bm25_store = QdrantSparseBM25Store(
+                self.settings,
+                client=self.qdrant_store.client,
+                collection_name=self.settings.qdrant_sparse_collection,
+            )
+            self.bm25_backend = "qdrant_sparse"
+        else:
+            self.bm25_store = BM25Store(self.settings)
+            self.bm25_backend = "legacy"
         self.cross_encoder = (
             LocalCrossEncoderReranker(model_name=self.settings.reranker_model)
             if self.settings.reranker_enabled
@@ -388,6 +401,7 @@ class HybridRetriever:
             "qdrant_mode": self.qdrant_store.mode,
             "qdrant_collection": self.qdrant_store.collection_name,
             "qdrant_points": self.qdrant_store.count_points(),
+            "bm25_backend": self.bm25_backend,
             "bm25_docs": self.bm25_store.count_docs(),
             "embedding_provider": self.embedding_provider.provider_name,
             "embedding_model": self.embedding_provider.model_name,
