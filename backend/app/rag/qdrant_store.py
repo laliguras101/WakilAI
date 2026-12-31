@@ -129,6 +129,7 @@ class QdrantVectorStore:
                 url=resolved_url,
                 api_key=resolved_key,
                 timeout=30.0,
+                prefer_grpc=True,
             )
         else:
             self.mode = "embedded"
