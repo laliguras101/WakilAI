@@ -603,6 +603,7 @@ class ChatHistoryService {
         final nextBase = await BackendDiscovery.failoverFrom(
           currentBase,
           exclude: tried,
+          cause: error,
         );
         if (nextBase == null || tried.contains(nextBase)) {
           rethrow;

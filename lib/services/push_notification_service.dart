@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 
 import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
+import 'wakil_http_client.dart';
 
 /// Top-level background handler required by `firebase_messaging`.
 /// Notification payload is rendered directly by Android on channel `wakil_replies`.
@@ -102,13 +103,15 @@ class PushNotificationService with WidgetsBindingObserver {
         state == AppLifecycleState.hidden;
   }
 
-  Future<void> _syncToken(String token, {required bool delete}) async {
-    final base = BackendDiscovery.bestImmediateUrl()
-        .trim()
-        .replaceAll(RegExp(r'/+$'), '');
-    if (base.isEmpty) return;
+  Future<void> _syncTokenOnce(
+    String base,
+    String token, {
+    required bool delete,
+  }) async {
     final uri = Uri.parse('$base/api/v1/notifications/token');
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    final client = WakilHttpClient.instance(
+      connectionTimeout: BackendDiscovery.defaultRemoteTimeout,
+    );
     try {
       final req = delete
           ? await client.deleteUrl(uri).timeout(const Duration(seconds: 5))
@@ -125,12 +128,38 @@ class PushNotificationService with WidgetsBindingObserver {
       );
       final resp = await req.close().timeout(const Duration(seconds: 5));
       await resp.drain<void>();
+      if (resp.statusCode >= 502 && resp.statusCode <= 504) {
+        throw HttpException('HTTP ${resp.statusCode}');
+      }
       if (!delete && resp.statusCode >= 200 && resp.statusCode < 300) {
         _lastRegisteredToken = token;
       }
-    } catch (_) {
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
+    }
+  }
+
+  Future<void> _syncToken(String token, {required bool delete}) async {
+    final base = BackendDiscovery.bestImmediateUrl()
+        .trim()
+        .replaceAll(RegExp(r'/+$'), '');
+    if (base.isEmpty) return;
+    try {
+      await _syncTokenOnce(base, token, delete: delete);
+    } catch (e) {
+      if (!BackendDiscovery.isFailoverWorthyError(e)) return;
+      final nextBase = await BackendDiscovery.failoverFrom(
+        base,
+        timeout: BackendDiscovery.defaultRemoteTimeout,
+        scanLocalNetwork: false,
+        cause: e,
+      );
+      if (nextBase == null || nextBase == base) return;
+      try {
+        await _syncTokenOnce(nextBase, token, delete: delete);
+      } catch (_) {}
     }
   }
 

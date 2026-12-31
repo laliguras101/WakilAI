@@ -292,6 +292,13 @@ class BackendDiscovery {
   static String bestImmediateUrl() {
     BackendNodeStatus? fastestClosed;
     BackendNodeStatus? fastestHalfOpen;
+    // 1. Prefer fresh & healthy closed-circuit nodes (skipping stale >90s polls if alternatives exist).
+    final now = _nowUtc();
+    bool isPollStale(String url) {
+      final poll = _serverPolls[_normalize(url)];
+      return poll != null && !poll.isFreshAndActive(now: now);
+    }
+
     for (final node in _lastProbeResults) {
       final state = circuitStateFor(node.url);
       if (state == BackendCircuitState.open) continue;
@@ -312,19 +319,21 @@ class BackendDiscovery {
     final activeUrl = _active;
     if (activeUrl != null &&
         activeUrl.isNotEmpty &&
-        circuitStateFor(activeUrl) != BackendCircuitState.open) {
+        circuitStateFor(activeUrl) != BackendCircuitState.open &&
+        !isPollStale(activeUrl)) {
       return activeUrl;
     }
 
-    if (fastestHalfOpen != null) return fastestHalfOpen.url;
-
-    final now = _nowUtc();
+    // 2. Prefer any server with a fresh active:true Firestore poll before falling back.
     for (final poll in _serverPolls.values) {
       if (poll.isFreshAndActive(now: now) &&
           circuitStateFor(poll.url) != BackendCircuitState.open) {
         return poll.url;
       }
     }
+
+    if (fastestHalfOpen != null) return fastestHalfOpen.url;
+
     final override = configuredOverride;
     if (override != null &&
         override.isNotEmpty &&
@@ -336,6 +345,14 @@ class BackendDiscovery {
       ..._registryUrls,
       ..._customUrls,
     ];
+    for (final raw in pool) {
+      final norm = _normalize(raw);
+      if (norm.isNotEmpty &&
+          circuitStateFor(norm) != BackendCircuitState.open &&
+          !isPollStale(norm)) {
+        return norm;
+      }
+    }
     for (final raw in pool) {
       final norm = _normalize(raw);
       if (norm.isNotEmpty && circuitStateFor(norm) != BackendCircuitState.open) {
@@ -487,6 +504,7 @@ class BackendDiscovery {
               : n,
         )
         .toList(growable: false);
+    _bumpState();
   }
 
   /// Closes the circuit breaker after a confirmed healthy probe or response.
@@ -551,7 +569,25 @@ class BackendDiscovery {
     c.state = BackendCircuitState.halfOpen;
     c.retryAfter = null;
     c.explicitOfflinePoll = false;
+    _bumpState();
     return true;
+  }
+
+  /// Monotonic notifier bumped whenever active server, probe results, or circuit state changes.
+  static final ValueNotifier<int> stateVersion = ValueNotifier<int>(0);
+
+  static void _bumpState() {
+    stateVersion.value += 1;
+  }
+
+  /// Whether [error] warrants tripping a server's circuit breaker (`429` retries
+  /// on a peer without marking the server down).
+  static bool shouldTripCircuit(Object error) {
+    final low = error.toString().toLowerCase();
+    if (low.contains('http 429') || low.contains('status 429')) {
+      return false;
+    }
+    return isFailoverWorthyError(error);
   }
 
   /// Whether [url]'s circuit is currently `open` (still inside its backoff window).
@@ -860,8 +896,11 @@ class BackendDiscovery {
     Duration? cooldown,
     Duration timeout = defaultRemoteTimeout,
     bool scanLocalNetwork = true,
+    Object? cause,
   }) async {
-    markFailed(failedUrl, cooldown: cooldown);
+    if (cause == null || shouldTripCircuit(cause)) {
+      markFailed(failedUrl, cooldown: cooldown);
+    }
     final blocked = <String>{
       _normalize(failedUrl),
       for (final e in exclude) _normalize(e),
@@ -1184,6 +1223,7 @@ class BackendDiscovery {
     );
     _sortStatuses(statuses);
     _lastProbeResults = List<BackendNodeStatus>.unmodifiable(statuses);
+    _bumpState();
     return _lastProbeResults;
   }
 
@@ -1274,6 +1314,11 @@ class BackendDiscovery {
       _lastProbeResults = List<BackendNodeStatus>.unmodifiable(openStatuses);
     }
 
+    // Never probe loopback/emulator IPs or scan /24 LANs in release builds.
+    if (!kDebugMode) {
+      return null;
+    }
+
     final fast = candidates(saved: saved)
         .where((u) => !exclude.contains(u) && !isDisabled(u) && !seenRemote.contains(u))
         .toList(growable: false);
@@ -1323,6 +1368,7 @@ class BackendDiscovery {
   static Future<String?> _remember(String url) async {
     final normalized = _normalize(url);
     _active = normalized;
+    _bumpState();
     try {
       await _storage
           .write(storageKey, normalized)

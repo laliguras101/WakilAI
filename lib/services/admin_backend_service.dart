@@ -1464,10 +1464,7 @@ class AdminBackendService {
             : null;
 
   String get _baseUrl =>
-      _explicitBaseUrl ??
-      BackendDiscovery.active ??
-      BackendDiscovery.configuredOverride ??
-      BackendDiscovery.platformFallback;
+      _explicitBaseUrl ?? BackendDiscovery.bestImmediateUrl();
 
   /// Fetches full live dashboard payload from `GET /api/v1/admin/telemetry`.
   Future<AdminDashboardData> fetchAdminDashboard({
@@ -1510,20 +1507,26 @@ class AdminBackendService {
           healthLatencyMs: sw.elapsedMilliseconds,
         );
       } finally {
-        client.close(force: true);
+        if (!WakilHttpClient.isShared(client)) {
+          client.close(force: true);
+        }
       }
     }
 
     try {
       return await request(_baseUrl);
-    } catch (_) {
-      if (_explicitBaseUrl != null) rethrow;
+    } catch (e) {
+      if (_explicitBaseUrl != null ||
+          !BackendDiscovery.isFailoverWorthyError(e)) {
+        rethrow;
+      }
       final failed = _baseUrl;
       final refreshed = await BackendDiscovery.failoverFrom(
         failed,
         timeout: timeout,
+        cause: e,
       );
-      if (refreshed == null) rethrow;
+      if (refreshed == null || refreshed == failed) rethrow;
       return request(refreshed);
     }
   }
@@ -1664,20 +1667,26 @@ class AdminBackendService {
         }
         return decoded;
       } finally {
-        client.close(force: true);
+        if (!WakilHttpClient.isShared(client)) {
+          client.close(force: true);
+        }
       }
     }
 
     try {
       return await request(_baseUrl);
-    } catch (_) {
-      if (_explicitBaseUrl != null) rethrow;
+    } catch (e) {
+      if (_explicitBaseUrl != null ||
+          !BackendDiscovery.isFailoverWorthyError(e)) {
+        rethrow;
+      }
       final failed = _baseUrl;
       final refreshed = await BackendDiscovery.failoverFrom(
         failed,
         timeout: timeout,
+        cause: e,
       );
-      if (refreshed == null) rethrow;
+      if (refreshed == null || refreshed == failed) rethrow;
       return request(refreshed);
     }
   }

@@ -212,8 +212,9 @@ service cloud.firestore {
     // 10. BackendNodeRegistry Validation Blueprint
     function isValidBackendNodes(data) {
       return data.keys().hasAll(['urls', 'updatedAt']) &&
-             data.keys().hasOnly(['urls', 'updatedAt']) &&
+             data.keys().hasOnly(['urls', 'updatedAt', 'nodes']) &&
              isValidBackendNodeUrls(data.urls) &&
+             (!('nodes' in data) || data.nodes is map) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 

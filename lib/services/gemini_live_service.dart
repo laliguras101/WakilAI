@@ -372,10 +372,16 @@ class GeminiLiveService extends ChangeNotifier {
           ).toString(),
           headers: wsHeaders,
         ).timeout(_connectTimeout);
-      } catch (_) {
-        // The saved backend URL may be stale; refresh discovery and retry once.
-        final refreshed = await BackendDiscovery.refresh(
+      } catch (e) {
+        if (!BackendDiscovery.isFailoverWorthyError(e)) {
+          rethrow;
+        }
+        // Mark the failing node open and fail over to the best healthy peer.
+        final refreshed = await BackendDiscovery.failoverFrom(
+          base,
           timeout: BackendDiscovery.defaultRemoteTimeout,
+          scanLocalNetwork: false,
+          cause: e,
         );
         if (refreshed == null || refreshed == base) {
           rethrow;
@@ -1120,13 +1126,17 @@ class GeminiLiveService extends ChangeNotifier {
   }
 
   Future<String?> _resolveBase() async {
-    String? base = BackendDiscovery.active ??
-        BackendDiscovery.configuredOverride;
-    base ??= await BackendDiscovery.discover(
+    final active = BackendDiscovery.active;
+    if (active != null &&
+        active.trim().isNotEmpty &&
+        !BackendDiscovery.isCoolingDown(active)) {
+      return active.trim().replaceAll(RegExp(r'/+$'), '');
+    }
+    final discovered = await BackendDiscovery.discover(
       timeout: BackendDiscovery.defaultRemoteTimeout,
       scanLocalNetwork: false,
     );
-    return base ?? BackendDiscovery.platformFallback;
+    return discovered ?? BackendDiscovery.bestImmediateUrl();
   }
 
   Uri _liveUriFor(

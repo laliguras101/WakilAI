@@ -74,10 +74,12 @@ void main() {
     expect(PromptBackendService.defaultBackendBaseUrl(), 'https://teammate-a.tailnet.ts.net');
   });
 
-  test('isFailoverWorthyError detects 429/502/503/504 and network errors', () {
+  test('isFailoverWorthyError detects 429/502/503/504 and network errors (429 never trips circuit)', () {
     expect(BackendDiscovery.isFailoverWorthyError(const HttpException('HTTP 502 Bad Gateway')), isTrue);
+    expect(BackendDiscovery.shouldTripCircuit(const HttpException('HTTP 502 Bad Gateway')), isTrue);
     expect(BackendDiscovery.isFailoverWorthyError(const HttpException('HTTP 503 Unavailable')), isTrue);
     expect(BackendDiscovery.isFailoverWorthyError(const HttpException('HTTP 429 Quota')), isTrue);
+    expect(BackendDiscovery.shouldTripCircuit(const HttpException('HTTP 429 Quota')), isFalse);
     expect(BackendDiscovery.isFailoverWorthyError(const SocketException('refused')), isTrue);
     expect(BackendDiscovery.isFailoverWorthyError(const HttpException('HTTP 400 Invalid request')), isFalse);
   });

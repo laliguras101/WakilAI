@@ -46,16 +46,13 @@ class GeminiLiveDictationEngine implements WakilSpeechEngine {
   bool get isFallbackEngine => _usingNativeFallback && _fallbackNative.isFallbackEngine;
 
   String? _resolveBaseUrl() {
-    final raw =
-        _explicitBaseUrl ??
-        BackendDiscovery.active ??
-        BackendDiscovery.configuredOverride;
-    if (raw == null || raw.trim().isEmpty) return null;
+    final raw = _explicitBaseUrl ?? BackendDiscovery.bestImmediateUrl();
+    if (raw.trim().isEmpty) return null;
     return raw.trim().replaceAll(RegExp(r'/+$'), '');
   }
 
-  Uri? _buildWsUri(DictationLocale locale) {
-    final base = _resolveBaseUrl();
+  Uri? _buildWsUri(DictationLocale locale, {String? baseOverride}) {
+    final base = baseOverride ?? _resolveBaseUrl();
     if (base == null) return null;
     final parsed = Uri.tryParse(base);
     if (parsed == null || !parsed.hasScheme || parsed.host.isEmpty) return null;
@@ -175,8 +172,30 @@ class GeminiLiveDictationEngine implements WakilSpeechEngine {
         'x-wakil-platform': BackendAuthHeaders.platformLabel,
         if (token != null) 'authorization': 'Bearer $token',
       };
-      final ws = await WebSocket.connect(wsUri.toString(), headers: headers)
-          .timeout(const Duration(seconds: 6));
+      final base = _resolveBaseUrl();
+      WebSocket ws;
+      try {
+        ws = await WebSocket.connect(wsUri.toString(), headers: headers)
+            .timeout(const Duration(seconds: 6));
+      } catch (e) {
+        if (_explicitBaseUrl != null ||
+            base == null ||
+            !BackendDiscovery.isFailoverWorthyError(e)) {
+          rethrow;
+        }
+        final nextBase = await BackendDiscovery.failoverFrom(
+          base,
+          timeout: BackendDiscovery.defaultRemoteTimeout,
+          scanLocalNetwork: false,
+          cause: e,
+        );
+        final nextUri = nextBase == null || nextBase == base
+            ? null
+            : _buildWsUri(locale, baseOverride: nextBase);
+        if (nextUri == null) rethrow;
+        ws = await WebSocket.connect(nextUri.toString(), headers: headers)
+            .timeout(const Duration(seconds: 6));
+      }
       ws.pingInterval = const Duration(seconds: 20);
       if (!_active) {
         await ws.close();

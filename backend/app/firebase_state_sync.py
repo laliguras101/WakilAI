@@ -114,7 +114,7 @@ class FirebaseStateSync:
         with self._lock:
             self._closed = True
         try:
-            self._pool.shutdown(wait=False, cancel_futures=False)
+            self._pool.shutdown(wait=True, cancel_futures=False)
         except Exception:
             pass
 
@@ -295,9 +295,11 @@ class FirebaseStateSync:
         if error_code:
             update[f"error_codes.{_safe_map_key(error_code)}"] = _firestore_increment(1)
 
+        shard_id = f"{date_key}__{_safe_map_key(self.node_id)}"
+
         def _write() -> None:
             self._client.collection("server_state").document("daily_metrics").collection("items").document(
-                date_key
+                shard_id
             ).set(update, merge=True)
             if user_uid and (total_tokens or est_cost_usd or platform or app_version or language):
                 u_patch: dict[str, Any] = {
@@ -332,25 +334,40 @@ class FirebaseStateSync:
             patch["stt_gemini_hits"] = _firestore_increment(1)
         if used_fallback:
             patch["stt_fallback_hits"] = _firestore_increment(1)
+        shard_id = f"{date_key}__{_safe_map_key(self.node_id)}"
         self._submit(
             lambda: self._client.collection("server_state")
             .document("daily_metrics")
             .collection("items")
-            .document(date_key)
+            .document(shard_id)
             .set(patch, merge=True)
         )
 
     def get_daily_metrics(self, date_keys: list[str]) -> Optional[list[dict[str, Any]]]:
         if not self.enabled:
             return None
-        out: list[dict[str, Any]] = []
+        by_date: dict[str, dict[str, Any]] = {}
         try:
             col = self._client.collection("server_state").document("daily_metrics").collection("items")
-            for dk in date_keys:
-                snap = col.document(dk).get()
-                if getattr(snap, "exists", False):
-                    out.append(snap.to_dict() or {})
-            return out
+            wanted = set(date_keys)
+            for snap in col.stream():
+                data = snap.to_dict() or {}
+                dk = str(data.get("date_key") or snap.id.split("__", 1)[0])
+                if dk not in wanted:
+                    continue
+                acc = by_date.setdefault(dk, {"date_key": dk})
+                for k, v in data.items():
+                    if k in ("date_key", "updated_at"):
+                        if k == "updated_at" and str(v) > str(acc.get("updated_at") or ""):
+                            acc[k] = v
+                    elif isinstance(v, dict):
+                        sub = acc.setdefault(k, {})
+                        for sk, sv in v.items():
+                            if isinstance(sv, (int, float)):
+                                sub[sk] = sub.get(sk, 0) + sv
+                    elif isinstance(v, (int, float)):
+                        acc[k] = acc.get(k, 0) + v
+            return [by_date[dk] for dk in date_keys if dk in by_date]
         except Exception as exc:
             logger.debug("FirebaseStateSync get_daily_metrics failed: %s", exc)
             return None

@@ -117,9 +117,19 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
     (icon: Icons.tune, label: 'Audit & Config'),
   ];
 
+  void _onDiscoveryStateChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (BackendDiscovery.lastProbeResults.isNotEmpty) {
+        _serverNodes = BackendDiscovery.lastProbeResults;
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    BackendDiscovery.stateVersion.addListener(_onDiscoveryStateChanged);
     final isWidgetTestBinding = WidgetsBinding.instance.runtimeType
         .toString()
         .contains('TestWidgetsFlutterBinding');
@@ -138,6 +148,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
 
   @override
   void dispose() {
+    BackendDiscovery.stateVersion.removeListener(_onDiscoveryStateChanged);
     _actNameController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -991,6 +1002,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
             ));
       if (!mounted) return;
       String? switchedTo;
+      final hasHealthy = results.any((n) => n.healthy);
       if (autoSelectBest && BackendDiscovery.isAutoMode) {
         final best = results.where((n) => n.healthy).firstOrNull;
         if (best != null && best.url != BackendDiscovery.active) {
@@ -1004,6 +1016,9 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
       });
       if (switchedTo != null) {
         _showToast('Auto-switched to fastest server: ${BackendDiscovery.nodeLabel(switchedTo)}');
+        unawaited(_refreshLiveData());
+      } else if (hasHealthy && (_telemetry == null || _telemetryError != null)) {
+        // Recover banner/metrics immediately if a healthy server was found while UI showed Offline/Connecting.
         unawaited(_refreshLiveData());
       }
     } finally {
@@ -1375,7 +1390,7 @@ class _AdminWorkspaceScreenState extends State<AdminWorkspaceScreen> {
 
   Widget _buildServerSelectorCard() {
     final isAuto = BackendDiscovery.isAutoMode;
-    final activeUrl = BackendDiscovery.active ?? BackendDiscovery.defaultFailoverPool.first;
+    final activeUrl = BackendDiscovery.bestImmediateUrl();
     final nodes = _serverNodes.isNotEmpty
         ? _serverNodes
         : BackendDiscovery.lastProbeResults;
