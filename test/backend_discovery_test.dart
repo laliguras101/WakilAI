@@ -12,12 +12,13 @@ void main() {
       expect(urls, contains('http://10.0.2.2:8001'));
     });
 
-    test('puts the saved URL before default candidates', () {
+    test('puts the saved URL after the equal-priority default pool without duplicates', () {
       final urls = BackendDiscovery.candidates(
         saved: 'http://192.168.1.50:8000/',
       );
-      expect(urls.first, 'http://192.168.1.50:8000');
-      expect(urls.indexOf('http://192.168.1.50:8000'), lessThan(1));
+      expect(urls, contains('http://192.168.1.50:8000'));
+      expect(urls.indexOf('http://192.168.1.50:8000'), greaterThanOrEqualTo(BackendDiscovery.defaultFailoverPool.length));
+      expect(urls.indexOf('http://192.168.1.50:8000'), lessThan(urls.indexOf('http://127.0.0.1:8000')));
       expect(urls.where((u) => u == 'http://192.168.1.50:8000').length, 1);
     });
 
@@ -42,10 +43,10 @@ void main() {
       expect(BackendDiscovery.platformFallback, 'http://127.0.0.1:8000');
     });
 
-    test('defaultBackendBaseUrl resolves to platform fallback in tests', () {
+    test('defaultBackendBaseUrl resolves to default failover pool in tests', () {
       expect(
         PromptBackendService.defaultBackendBaseUrl(),
-        'http://127.0.0.1:8000',
+        BackendDiscovery.defaultFailoverPool.first,
       );
     });
   });

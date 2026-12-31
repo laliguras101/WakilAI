@@ -13,7 +13,7 @@ class BackendAuthHeaders {
   BackendAuthHeaders._();
 
   /// Release version reported for operational telemetry breakdown.
-  static const String appVersion = '1.0.15+16';
+  static const String appVersion = '1.0.17+18';
 
   /// Updated by [PushNotificationService] so the backend sends FCM push replies
   /// when a request finishes while the app is backgrounded or closed.

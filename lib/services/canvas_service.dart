@@ -24,33 +24,34 @@ class CanvasService {
       'wakil.canvas.docs.v1.${userId.trim()}';
 
   Future<String> _resolveBaseUrl() async {
-    final existing =
-        BackendDiscovery.active ?? BackendDiscovery.configuredOverride;
-    if (existing != null && existing.trim().isNotEmpty) {
+    final existing = BackendDiscovery.active;
+    if (existing != null &&
+        existing.trim().isNotEmpty &&
+        !BackendDiscovery.isCoolingDown(existing)) {
       return existing.trim().replaceAll(RegExp(r'/+$'), '');
     }
     final discovered = await BackendDiscovery.discover(
       timeout: BackendDiscovery.defaultRemoteTimeout,
       scanLocalNetwork: false,
     );
-    return (discovered ?? BackendDiscovery.platformFallback).replaceAll(
+    return (discovered ?? BackendDiscovery.bestImmediateUrl()).replaceAll(
       RegExp(r'/+$'),
       '',
     );
   }
 
-  Future<Map<String, dynamic>> _postJson(
+  Future<Map<String, dynamic>> _postJsonOnce(
+    String base,
     String path,
     Map<String, dynamic> body, {
-    Duration timeout = const Duration(seconds: 120),
+    required Duration timeout,
   }) async {
-    final base = await _resolveBaseUrl();
     final uri = Uri.parse('$base$path');
     final client = WakilHttpClient.instance(
-      connectionTimeout: const Duration(seconds: 10),
+      connectionTimeout: BackendDiscovery.defaultRemoteTimeout,
     );
     try {
-      final req = await client.postUrl(uri);
+      final req = await client.postUrl(uri).timeout(BackendDiscovery.defaultRemoteTimeout);
       req.headers.contentType = ContentType.json;
       await BackendAuthHeaders.applyTo(req.headers);
       req.add(utf8.encode(jsonEncode(body)));
@@ -72,7 +73,7 @@ class CanvasService {
             : (raw.trim().isNotEmpty
                   ? raw.trim().split('\n').first
                   : 'Request failed (${resp.statusCode})');
-        throw Exception(detail.toString());
+        throw HttpException('HTTP ${resp.statusCode}: $detail');
       }
       if (decoded is! Map) {
         throw Exception('Unexpected server response (${resp.statusCode}).');
@@ -84,6 +85,27 @@ class CanvasService {
       if (!WakilHttpClient.isShared(client)) {
         client.close(force: true);
       }
+    }
+  }
+
+  Future<Map<String, dynamic>> _postJson(
+    String path,
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 120),
+  }) async {
+    final base = await _resolveBaseUrl();
+    try {
+      return await _postJsonOnce(base, path, body, timeout: timeout);
+    } catch (e) {
+      if (!BackendDiscovery.isFailoverWorthyError(e)) rethrow;
+      final nextBase = await BackendDiscovery.failoverFrom(
+        base,
+        timeout: BackendDiscovery.defaultRemoteTimeout,
+        scanLocalNetwork: false,
+        cause: e,
+      );
+      if (nextBase == null || nextBase == base) rethrow;
+      return _postJsonOnce(nextBase, path, body, timeout: timeout);
     }
   }
 

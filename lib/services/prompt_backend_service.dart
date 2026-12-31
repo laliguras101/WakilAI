@@ -901,6 +901,7 @@ class PromptBackendService extends ChangeNotifier {
         final nextBase = await BackendDiscovery.failoverFrom(
           currentBase,
           exclude: tried,
+          cause: err,
         );
         if (nextBase == null || tried.contains(nextBase)) {
           rethrow;

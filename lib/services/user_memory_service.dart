@@ -229,23 +229,26 @@ class UserMemoryService extends ChangeNotifier {
   String get _cacheKey => 'wakil_memory_prefs_$_userId';
 
   Future<String?> _baseUrl() async {
-    String? base =
-        BackendDiscovery.active ?? BackendDiscovery.configuredOverride;
-    base ??= await BackendDiscovery.discover(
+    final active = BackendDiscovery.active;
+    if (active != null &&
+        active.trim().isNotEmpty &&
+        !BackendDiscovery.isCoolingDown(active)) {
+      return active.trim().replaceAll(RegExp(r'/+$'), '');
+    }
+    final discovered = await BackendDiscovery.discover(
       timeout: BackendDiscovery.defaultRemoteTimeout,
       scanLocalNetwork: false,
     );
-    return base ?? BackendDiscovery.platformFallback;
+    return discovered ?? BackendDiscovery.bestImmediateUrl();
   }
 
-  Future<Map<String, dynamic>?> _request(
+  Future<Map<String, dynamic>?> _requestOnce(
+    String base,
     String method,
     String path, {
     Map<String, dynamic>? body,
     Map<String, String>? query,
   }) async {
-    final base = await _baseUrl();
-    if (base == null) return null;
     var raw = base.trim();
     if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
       raw = 'http://$raw';
@@ -255,10 +258,12 @@ class UserMemoryService extends ChangeNotifier {
       queryParameters: query == null || query.isEmpty ? null : query,
     );
     final client = WakilHttpClient.instance(
-      connectionTimeout: const Duration(seconds: 4),
+      connectionTimeout: BackendDiscovery.defaultRemoteTimeout,
     );
     try {
-      final req = await client.openUrl(method, uri);
+      final req = await client
+          .openUrl(method, uri)
+          .timeout(BackendDiscovery.defaultRemoteTimeout);
       req.headers.contentType = ContentType.json;
       await BackendAuthHeaders.applyTo(req.headers);
       if (body != null) {
@@ -273,6 +278,9 @@ class UserMemoryService extends ChangeNotifier {
         }
         return <String, dynamic>{};
       }
+      if (resp.statusCode >= 502 && resp.statusCode <= 504) {
+        throw HttpException('HTTP ${resp.statusCode}');
+      }
       try {
         final decoded = jsonDecode(text);
         if (decoded is Map && decoded['detail'] != null) {
@@ -280,12 +288,44 @@ class UserMemoryService extends ChangeNotifier {
         }
       } catch (_) {}
       return null;
-    } catch (_) {
-      return null;
     } finally {
       if (!WakilHttpClient.isShared(client)) {
         client.close(force: true);
       }
+    }
+  }
+
+  Future<Map<String, dynamic>?> _request(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+    Map<String, String>? query,
+  }) async {
+    final base = await _baseUrl();
+    if (base == null) return null;
+    try {
+      return await _requestOnce(base, method, path, body: body, query: query);
+    } catch (e) {
+      if (BackendDiscovery.isFailoverWorthyError(e)) {
+        final nextBase = await BackendDiscovery.failoverFrom(
+          base,
+          timeout: BackendDiscovery.defaultRemoteTimeout,
+          scanLocalNetwork: false,
+          cause: e,
+        );
+        if (nextBase != null && nextBase != base) {
+          try {
+            return await _requestOnce(
+              nextBase,
+              method,
+              path,
+              body: body,
+              query: query,
+            );
+          } catch (_) {}
+        }
+      }
+      return null;
     }
   }
 
