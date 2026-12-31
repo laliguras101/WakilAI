@@ -1,7 +1,4 @@
-"""Build companion Qdrant sparse BM25 collection & benchmark recall/latency parity.
-
-Never alters `wakil_nepal_laws_local_qwen3_1024` or live `BM25_BACKEND=legacy` traffic.
-"""
+"""Rebuild companion Qdrant sparse BM25 collection with Okapi k1/b norm & eval parity."""
 
 from __future__ import annotations
 
@@ -12,13 +9,14 @@ from pathlib import Path
 
 from qdrant_client import QdrantClient, models
 
-from app.rag.bm25_store import BM25Store
+from app.rag.bm25_store import BM25Store, normalize_nepali_digits
 from app.rag.qdrant_sparse import (
     DEFAULT_SPARSE_COLLECTION,
     SPARSE_VECTOR_NAME,
-    encode_chunk_sparse,
+    encode_bm25_doc_tokens,
     ensure_sparse_collection,
     search_sparse_bm25,
+    tokenize_chunk,
 )
 
 DENSE_COLLECTION = "wakil_nepal_laws_local_qwen3_1024"
@@ -44,40 +42,57 @@ def _point_id(chunk_id: str) -> str:
         return str(uuid.uuid5(uuid.NAMESPACE_URL, f"wakil-point:{chunk_id}"))
 
 
-def build_sparse(client: QdrantClient, *, batch_size: int = 250) -> int:
+def build_sparse(client: QdrantClient, *, batch_size: int = 500) -> int:
+    # Recreate companion collection cleanly so old raw-TF weights are replaced.
+    if client.collection_exists(DEFAULT_SPARSE_COLLECTION):
+        client.delete_collection(DEFAULT_SPARSE_COLLECTION)
     ensure_sparse_collection(client, DEFAULT_SPARSE_COLLECTION)
+
+    # Pass 1: tokenize chunks & compute exact corpus avgdl.
+    docs: list[tuple[str, dict, list[str]]] = []
     offset = None
-    total = 0
+    total_tokens = 0
     while True:
         pts, offset = client.scroll(
             collection_name=DENSE_COLLECTION,
-            limit=batch_size,
+            limit=1000,
             offset=offset,
             with_payload=True,
             with_vectors=False,
         )
         if not pts:
             break
-        batch = []
         for p in pts:
             payload = dict(p.payload or {})
             cid = str(payload.get("chunk_id") or p.id)
             payload["chunk_id"] = cid
-            vec = encode_chunk_sparse(payload)
-            batch.append(
-                models.PointStruct(
-                    id=_point_id(cid),
-                    vector={SPARSE_VECTOR_NAME: vec},
-                    payload=payload,
-                )
-            )
-        client.upsert(collection_name=DEFAULT_SPARSE_COLLECTION, points=batch, wait=True)
-        total += len(batch)
-        if total % 10000 < batch_size or offset is None:
-            print(f"UPSERTED={total}", flush=True)
+            if payload.get("section_num"):
+                payload["section_num"] = normalize_nepali_digits(str(payload["section_num"])).strip()
+            toks = tokenize_chunk(payload)
+            docs.append((cid, payload, toks))
+            total_tokens += len(toks)
         if offset is None:
             break
-    return total
+
+    avgdl = total_tokens / max(1, len(docs))
+    print(f"DOCS={len(docs)} AVGDL={avgdl:.2f}", flush=True)
+
+    # Pass 2: upsert Okapi BM25 TF/length-normalized sparse vectors.
+    for start in range(0, len(docs), batch_size):
+        chunk_slice = docs[start : start + batch_size]
+        batch = [
+            models.PointStruct(
+                id=_point_id(cid),
+                vector={SPARSE_VECTOR_NAME: encode_bm25_doc_tokens(toks, avgdl=avgdl)},
+                payload=payload,
+            )
+            for cid, payload, toks in chunk_slice
+        ]
+        client.upsert(collection_name=DEFAULT_SPARSE_COLLECTION, points=batch, wait=True)
+        done = start + len(batch)
+        if done % 10000 < batch_size or done == len(docs):
+            print(f"UPSERTED={done}", flush=True)
+    return len(docs)
 
 
 def eval_parity(client: QdrantClient, bm25_path: Path, limit: int = 10) -> None:
