@@ -177,6 +177,7 @@ class GeminiLiveDictationEngine implements WakilSpeechEngine {
       };
       final ws = await WebSocket.connect(wsUri.toString(), headers: headers)
           .timeout(const Duration(seconds: 6));
+      ws.pingInterval = const Duration(seconds: 20);
       if (!_active) {
         await ws.close();
         return;

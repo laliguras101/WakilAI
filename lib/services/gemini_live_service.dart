@@ -352,6 +352,12 @@ class GeminiLiveService extends ChangeNotifier {
     try {
       final authToken = await BackendAuthHeaders.currentIdToken();
       final hasHistory = chatHistory.isNotEmpty;
+      final wsHeaders = <String, dynamic>{
+        'x-wakil-app-version': BackendAuthHeaders.appVersion,
+        'x-wakil-platform': BackendAuthHeaders.platformLabel,
+        if (authToken != null && authToken.trim().isNotEmpty)
+          'authorization': 'Bearer ${authToken.trim()}',
+      };
       WebSocket socket;
       try {
         socket = await WebSocket.connect(
@@ -363,8 +369,8 @@ class GeminiLiveService extends ChangeNotifier {
             temporaryChat: temporaryChat,
             resumeHandle: _resumeHandle,
             hasHistory: hasHistory,
-            authToken: authToken,
           ).toString(),
+          headers: wsHeaders,
         ).timeout(_connectTimeout);
       } catch (_) {
         // The saved backend URL may be stale; refresh discovery and retry once.
@@ -384,10 +390,11 @@ class GeminiLiveService extends ChangeNotifier {
             temporaryChat: temporaryChat,
             resumeHandle: _resumeHandle,
             hasHistory: hasHistory,
-            authToken: authToken,
           ).toString(),
+          headers: wsHeaders,
         ).timeout(_connectTimeout);
       }
+      socket.pingInterval = const Duration(seconds: 20);
       if (!_sessionWanted) {
         unawaited(socket.close());
         return false;
@@ -1012,7 +1019,9 @@ class GeminiLiveService extends ChangeNotifier {
     if (_reconnectAttempts < _maxReconnectAttempts) {
       _reconnectAttempts += 1;
       _reconnecting = true;
-      final delayMs = 400 * _reconnectAttempts;
+      final baseDelayMs = 400 * _reconnectAttempts;
+      final jitterMs = ((baseDelayMs * 0.2) * ((DateTime.now().microsecond % 200) / 100.0 - 1.0)).round();
+      final delayMs = (baseDelayMs + jitterMs).clamp(250, 5000);
       _reconnectTimer?.cancel();
       _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
         if (!_sessionWanted) return;
@@ -1045,9 +1054,18 @@ class GeminiLiveService extends ChangeNotifier {
         temporaryChat: _lastTemporaryChat,
         resumeHandle: _resumeHandle,
         hasHistory: hasHistory,
-        authToken: authToken,
       );
-      final socket = await WebSocket.connect(uri.toString()).timeout(_connectTimeout);
+      final wsHeaders = <String, dynamic>{
+        'x-wakil-app-version': BackendAuthHeaders.appVersion,
+        'x-wakil-platform': BackendAuthHeaders.platformLabel,
+        if (authToken != null && authToken.trim().isNotEmpty)
+          'authorization': 'Bearer ${authToken.trim()}',
+      };
+      final socket = await WebSocket.connect(
+        uri.toString(),
+        headers: wsHeaders,
+      ).timeout(_connectTimeout);
+      socket.pingInterval = const Duration(seconds: 20);
       if (!_sessionWanted) {
         await socket.close();
         return;
