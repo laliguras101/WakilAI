@@ -467,10 +467,12 @@ async def _fetch_kilo_catalog(cfg: Settings) -> list[ModelInfo]:
     """Retrieve models from KiloAI `/models` endpoint, falling back offline on failure."""
     url = f"{cfg.kilo_base_url.rstrip('/')}/models"
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            payload = resp.json()
+        from app.http_client import get_shared_http_client
+
+        client = get_shared_http_client()
+        resp = await client.get(url, timeout=10.0)
+        resp.raise_for_status()
+        payload = resp.json()
         raw_items = payload.get("data", payload) if isinstance(payload, dict) else payload
         if not isinstance(raw_items, list) or not raw_items:
             raise ValueError("Empty Kilo catalog payload")
@@ -1017,8 +1019,15 @@ class LLMRouter:
             "User-Agent": "wakil-router/1.0",
         }
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(2.5, connect=1.2)) as client:
-                resp = await client.post(f"{base}/chat/completions", headers=headers, json=payload)
+            from app.http_client import get_shared_http_client
+
+            client = get_shared_http_client()
+            resp = await client.post(
+                f"{base}/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=httpx.Timeout(2.5, connect=1.2),
+            )
             if resp.status_code != 200:
                 return None
             data = resp.json()
@@ -2665,10 +2674,12 @@ class LLMRouter:
             if self.settings.openai_api_key:
                 headers["Authorization"] = f"Bearer {self.settings.openai_api_key}"
             try:
-                async with httpx.AsyncClient(timeout=5.0) as hc:
-                    resp = await hc.get(url, headers=headers)
-                    resp.raise_for_status()
-                    payload = resp.json()
+                from app.http_client import get_shared_http_client
+
+                hc = get_shared_http_client()
+                resp = await hc.get(url, headers=headers, timeout=5.0)
+                resp.raise_for_status()
+                payload = resp.json()
                 for entry in payload.get("data", []) if isinstance(payload, Mapping) else []:
                     if not isinstance(entry, Mapping) or not entry.get("id"):
                         continue

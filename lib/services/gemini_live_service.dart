@@ -369,7 +369,7 @@ class GeminiLiveService extends ChangeNotifier {
       } catch (_) {
         // The saved backend URL may be stale; refresh discovery and retry once.
         final refreshed = await BackendDiscovery.refresh(
-          timeout: const Duration(milliseconds: 1200),
+          timeout: BackendDiscovery.defaultRemoteTimeout,
         );
         if (refreshed == null || refreshed == base) {
           rethrow;
@@ -1105,7 +1105,7 @@ class GeminiLiveService extends ChangeNotifier {
     String? base = BackendDiscovery.active ??
         BackendDiscovery.configuredOverride;
     base ??= await BackendDiscovery.discover(
-      timeout: const Duration(milliseconds: 1200),
+      timeout: BackendDiscovery.defaultRemoteTimeout,
       scanLocalNetwork: false,
     );
     return base ?? BackendDiscovery.platformFallback;

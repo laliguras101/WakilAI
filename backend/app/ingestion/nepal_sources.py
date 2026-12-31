@@ -346,43 +346,45 @@ async def download_verified_source(
             pass
 
     req_timeout = httpx.Timeout(timeout, connect=12.0)
-    async with httpx.AsyncClient(follow_redirects=True, timeout=req_timeout) as client:
-        for url in spec.urls:
-            parsed = urlparse(url)
-            headers = {
-                "User-Agent": _DEFAULT_USER_AGENT,
-                "Accept": "application/pdf,text/html,text/plain,*/*;q=0.9",
-                "Referer": f"{parsed.scheme}://{parsed.netloc}/",
-            }
-            try:
-                resp = await client.get(url, headers=headers)
-                resp.raise_for_status()
-                data = resp.content
-                if len(data) < 1024:
-                    logger.warning("Downloaded source %s too small (%d bytes)", url, len(data))
-                    continue
+    from app.http_client import get_shared_http_client
 
-                if target_path.suffix.lower() == ".pdf" and data.lstrip()[:5] != b"%PDF-":
-                    logger.warning("Source %s did not return PDF magic bytes", url)
-                    continue
+    client = get_shared_http_client()
+    for url in spec.urls:
+        parsed = urlparse(url)
+        headers = {
+            "User-Agent": _DEFAULT_USER_AGENT,
+            "Accept": "application/pdf,text/html,text/plain,*/*;q=0.9",
+            "Referer": f"{parsed.scheme}://{parsed.netloc}/",
+        }
+        try:
+            resp = await client.get(url, headers=headers, follow_redirects=True, timeout=req_timeout)
+            resp.raise_for_status()
+            data = resp.content
+            if len(data) < 1024:
+                logger.warning("Downloaded source %s too small (%d bytes)", url, len(data))
+                continue
 
-                if not _has_sufficient_extractable_text(data, target_path.name, spec.min_chars):
-                    logger.warning("Extracted sample text from %s below min_chars=%d", url, spec.min_chars)
-                    continue
+            if target_path.suffix.lower() == ".pdf" and data.lstrip()[:5] != b"%PDF-":
+                logger.warning("Source %s did not return PDF magic bytes", url)
+                continue
 
-                # Atomic write to raw_data_dir
-                with tempfile.NamedTemporaryFile(
-                    mode="wb",
-                    dir=str(dest_dir),
-                    prefix=f".{target_path.stem}_",
-                    suffix=".tmp",
-                    delete=False,
-                ) as tmp:
-                    tmp.write(data)
-                    tmp_path = Path(tmp.name)
-                os.replace(tmp_path, target_path)
-                return target_path, str(resp.url)
-            except Exception as exc:
-                logger.warning("Failed downloading %s from %s: %s", spec.key, url, exc)
+            if not _has_sufficient_extractable_text(data, target_path.name, spec.min_chars):
+                logger.warning("Extracted sample text from %s below min_chars=%d", url, spec.min_chars)
+                continue
+
+            # Atomic write to raw_data_dir
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=str(dest_dir),
+                prefix=f".{target_path.stem}_",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp.write(data)
+                tmp_path = Path(tmp.name)
+            os.replace(tmp_path, target_path)
+            return target_path, str(resp.url)
+        except Exception as exc:
+            logger.warning("Failed downloading %s from %s: %s", spec.key, url, exc)
 
     return None
