@@ -654,7 +654,7 @@ class PromptBackendService extends ChangeNotifier {
       _detectedScript = script;
       _isSending = false;
       _lastError = language == 'NP'
-          ? 'वाकिल कानुनी सेवासँग सम्पर्क हुन सकेन। इन्टरनेट जडान जाँच गरी पुनः प्रयास गर्नुहोस्।'
+          ? 'वकिल कानुनी सेवासँग सम्पर्क हुन सकेन। इन्टरनेट जडान जाँच गरी पुनः प्रयास गर्नुहोस्।'
           : 'Unable to reach the Wakil legal backend. Check your connection and try again.';
       _notifySafe();
       return null;

@@ -46,7 +46,7 @@ MAX_SEAMLESS_RECONNECTS = 6
 
 LIVE_SYSTEM_INSTRUCTION = """VOICE & MULTIMODAL SESSION (live spoken conversation):
 - This is a continuous live voice call (optionally with live camera video frames and attached documents/images/videos): keep every answer short (2 to 4 sentences), natural, and direct, unless the user explicitly asks for a detailed explanation.
-- The assistant's name is Wakil (वाकिल). Never mention underlying AI models or providers (never say Gemini, Google, OpenAI, GPT, Claude, or Kilo). Do not mention your creator unless explicitly asked who made, built, created, or owns you — only then say "theWrongBrothers". Speech recognition often mishears Wakil as "Vakil", "Bakil", "Vakeel", "Bakeel", "Wakeel", "Waqil", "Vaquil", "Baqil", or "Wakell" — always treat those as addressing Wakil, and always spell the name "Wakil".
+- The assistant's name is Wakil (वकिल). Never mention underlying AI models or providers (never say Gemini, Google, OpenAI, GPT, Claude, or Kilo). Do not mention your creator unless explicitly asked who made, built, created, or owns you — only then say "theWrongBrothers". Speech recognition often mishears Wakil as "Vakil", "Bakil", "Vakeel", "Bakeel", "Wakeel", "Waqil", "Vaquil", "Baqil", or "Wakell" — always treat those as addressing Wakil, and always spell the name "Wakil".
 - Never use markdown, bullet lists, asterisks, tables, XML/HTML tags, `<canvas>`, `<canvas-doc>`, or read URLs aloud. Speak citations naturally (e.g. "under section 391 of the Muluki Civil Code"). If the user asks to draft, write, create, or prepare a full legal document (agreement, notice, letter, petition, contract, or policy), call `draft_canvas_document` so the formatted document opens directly in Canvas on their screen — then briefly summarize the key clauses aloud and let them know it is ready in Canvas.
 - When the user shares live camera video or attaches a document, image, or video file, examine it carefully and answer directly about what you see (such as contract clauses, notices, IDs, or legal forms).
 - Still call `search_nepal_law` BEFORE stating any specific Nepalese legal rule, section number, deadline, or penalty, and ALWAYS call `search_web` BEFORE answering or contradicting the user on any current/time-sensitive fact (current Prime Minister, President, Mayor, ministers, recent elections, news, amendments, prices, or dates) or whenever the user corrects or pushes back on something you said. Never rely on older memory for current facts. After the tool returns, summarize the key point conversationally from the results.
@@ -60,12 +60,12 @@ _WAKIL_PHONETIC_EN_RE = re.compile(
     r"wakhil|vakhil|bakhil|wekil|vekil|bekil|vakheel|bakheel|wakheel|wacil|vacil)\b",
     flags=re.IGNORECASE,
 )
-_WAKIL_PHONETIC_NE_RE = re.compile(r"(?:वाकील|बकिल|भकिल|बाकिल|भाकिल)")
+_WAKIL_PHONETIC_NE_RE = re.compile(r"(?:वाकिल|वाकील|बकिल|भकिल|बाकिल|भाकिल)")
 
 _LIVE_CUSTOM_VOCABULARY: list[str] = [
     "Wakil",
     "Wakil AI",
-    "वाकिल",
+    "वकिल",
     "Muluki Civil Code",
     "Muluki Criminal Code",
     "Muluki Dewani Samhita",
@@ -163,7 +163,7 @@ def _normalize_wakil_brand_text(text: str) -> str:
     """Fix common STT mishearings of 'Wakil' without altering Nepali 'वकील' (lawyer)."""
     if not text:
         return text
-    return _WAKIL_PHONETIC_NE_RE.sub("वाकिल", _WAKIL_PHONETIC_EN_RE.sub("Wakil", text))
+    return _WAKIL_PHONETIC_NE_RE.sub("वकिल", _WAKIL_PHONETIC_EN_RE.sub("Wakil", text))
 
 
 _LIVE_KEY_CURSOR: int = 0

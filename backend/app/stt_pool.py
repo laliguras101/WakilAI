@@ -18,7 +18,7 @@ from app.config import Settings
 # so Nepal statutory, court, and bilingual legal terms transcribe accurately.
 NEPAL_LEGAL_CUSTOM_VOCABULARY: tuple[str, ...] = (
     "Wakil",
-    "वाकिल",
+    "वकिल",
     "Muluki Civil Code",
     "Muluki Dewani Samhita",
     "मुलुकी देवानी संहिता",

@@ -50,13 +50,13 @@ _WAKIL_PHONETIC_EN_RE = re.compile(
     r"wakhil|vakhil|bakhil|wekil|vekil|bekil|vakheel|bakheel|wakheel|wacil|vacil)\b",
     flags=re.IGNORECASE,
 )
-_WAKIL_PHONETIC_NE_RE = re.compile(r"(?:वाकील|बकिल|भकिल|बाकिल|भाकिल)")
+_WAKIL_PHONETIC_NE_RE = re.compile(r"(?:वाकिल|वाकील|बकिल|भकिल|बाकिल|भाकिल)")
 _MAX_AUDIO_BYTES = 20 * 1024 * 1024  # 20 MB short dictation cap
 
 
 def normalize_wakil_name(text: str) -> str:
     """Normalize common STT mishearings (Vakil/Bakil/Vakeel/etc.) to Wakil."""
-    return _WAKIL_PHONETIC_NE_RE.sub("वाकिल", _WAKIL_PHONETIC_EN_RE.sub("Wakil", text))
+    return _WAKIL_PHONETIC_NE_RE.sub("वकिल", _WAKIL_PHONETIC_EN_RE.sub("Wakil", text))
 
 
 def normalize_dictation_transcript(

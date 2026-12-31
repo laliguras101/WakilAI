@@ -436,7 +436,7 @@ void main() {
         expect(nepaliReply, isNull);
         expect(service.lastReply, isNull);
         expect(service.lastError, isNotNull);
-        expect(service.lastError, contains('वाकिल कानुनी सेवा'));
+        expect(service.lastError, contains('वकिल कानुनी सेवा'));
         expect(service.messages, isEmpty);
         expect(service.draft, nepaliQuery);
         expect(service.detectedScript, DetectedInputScript.nepali);

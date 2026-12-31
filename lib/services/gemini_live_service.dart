@@ -1179,12 +1179,12 @@ class GeminiLiveService extends ChangeNotifier {
     r'wakhil|vakhil|bakhil|wekil|vekil|bekil|vakheel|bakheel|wakheel|wacil|vacil)\b',
     caseSensitive: false,
   );
-  static final RegExp _wakilPhoneticNeRe = RegExp(r'(?:वाकील|बकिल|भकिल|बाकिल|भाकिल)');
+  static final RegExp _wakilPhoneticNeRe = RegExp(r'(?:वाकिल|वाकील|बकिल|भकिल|बाकिल|भाकिल)');
 
   static String _normalizeWakilBrandText(String raw) {
     return raw
         .replaceAll(_wakilPhoneticEnRe, 'Wakil')
-        .replaceAll(_wakilPhoneticNeRe, 'वाकिल');
+        .replaceAll(_wakilPhoneticNeRe, 'वकिल');
   }
 
   @override

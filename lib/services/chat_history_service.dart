@@ -551,7 +551,7 @@ class ChatHistoryService {
     if (_forceLocalFallback || baseUrl == null || baseUrl.isEmpty) {
       throw LegalBackendUnavailableException(
         normalizeLanguageCode(language) == 'NP'
-            ? 'वाकिल कानुनी सेवासँग सम्पर्क हुन सकेन।'
+            ? 'वकिल कानुनी सेवासँग सम्पर्क हुन सकेन।'
             : 'Unable to reach the Wakil legal backend.',
       );
     }
@@ -2068,7 +2068,7 @@ class ChatHistoryService {
 
     throw LegalBackendUnavailableException(
       normalizedLang == 'NP'
-          ? 'वाकिल कानुनी सेवासँग सम्पर्क हुन सकेन।'
+          ? 'वकिल कानुनी सेवासँग सम्पर्क हुन सकेन।'
           : 'Unable to reach the Wakil legal backend at ${baseUrl ?? 'no configured endpoint'}.',
     );
   }

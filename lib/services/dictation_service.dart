@@ -1015,7 +1015,7 @@ class DictationService extends ChangeNotifier {
     r'wakhil|vakhil|bakhil|wekil|vekil|bekil|vakheel|bakheel|wakheel|wacil|vacil)\b',
     caseSensitive: false,
   );
-  static final RegExp _wakilPhoneticNeRe = RegExp(r'(?:वाकील|बकिल|भकिल|बाकिल|भाकिल)');
+  static final RegExp _wakilPhoneticNeRe = RegExp(r'(?:वाकिल|वाकील|बकिल|भकिल|बाकिल|भाकिल)');
 
   /// Cleans zero-width chars/spacing and fixes common STT mishearings of 'Wakil'
   /// without altering Nepali 'वकील' (general word for lawyer).
@@ -1023,7 +1023,7 @@ class DictationService extends ChangeNotifier {
     return raw
         .replaceAll(RegExp(r'[\u200B-\u200D\uFEFF]'), '')
         .replaceAll(_wakilPhoneticEnRe, 'Wakil')
-        .replaceAll(_wakilPhoneticNeRe, 'वाकिल')
+        .replaceAll(_wakilPhoneticNeRe, 'वकिल')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }
