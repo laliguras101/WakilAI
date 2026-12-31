@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     qdrant_api_key: Optional[str] = None
     qdrant_collection_prefix: str = "wakil_nepal_laws"
     qdrant_provider_tag: Optional[str] = None
+    bm25_backend: Literal["legacy", "qdrant_sparse"] = "legacy"
+    qdrant_sparse_collection: str = "wakil_nepal_laws_sparse_bm25"
     qdrant_path: Path = Field(default_factory=lambda: DATA_DIR / "qdrant")
     bm25_path: Path = Field(default_factory=lambda: DATA_DIR / "bm25_index.json")
     manifest_path: Path = Field(default_factory=lambda: DATA_DIR / "corpus_manifest.json")
