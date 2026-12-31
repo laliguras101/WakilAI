@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'backend_auth_headers.dart';
 import 'backend_discovery.dart';
 import 'session_service.dart';
+import 'wakil_http_client.dart';
 
 /// Installed app version reported by Android `PackageManager` (or fallback).
 class AppVersionInfo {
@@ -299,7 +300,7 @@ class AppUpdateService {
   }) async {
     final override = _httpGetOverride;
     if (override != null) return override(uri, withAuth: withAuth);
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    final client = WakilHttpClient.instance(connectionTimeout: const Duration(seconds: 4));
     try {
       final req = await client.getUrl(uri).timeout(const Duration(seconds: 6));
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
@@ -320,7 +321,9 @@ class AppUpdateService {
     } catch (_) {
       return null;
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
@@ -330,7 +333,7 @@ class AppUpdateService {
   ) async {
     final override = _httpPutOverride;
     if (override != null) return override(uri, payload);
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    final client = WakilHttpClient.instance(connectionTimeout: const Duration(seconds: 5));
     try {
       final req = await client.putUrl(uri).timeout(const Duration(seconds: 8));
       req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
@@ -354,7 +357,9 @@ class AppUpdateService {
       }
       return map;
     } finally {
-      client.close(force: true);
+      if (!WakilHttpClient.isShared(client)) {
+        client.close(force: true);
+      }
     }
   }
 
