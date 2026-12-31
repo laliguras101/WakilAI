@@ -7,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'session_service.dart';
 import 'wakil_http_client.dart';
@@ -184,6 +185,7 @@ class BackendDiscovery {
   static final Map<String, BackendActivenessPoll> _serverPolls =
       <String, BackendActivenessPoll>{};
   static StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _pollSub;
+  static StreamSubscription<dynamic>? _netSub;
   static Timer? _listenerRetryTimer;
   static int _listenerRetryAttempt = 0;
   static List<String> _registryUrls = const <String>[];
@@ -751,6 +753,45 @@ class BackendDiscovery {
     _listenerRetryAttempt = 0;
     unawaited(_pollSub?.cancel());
     _pollSub = null;
+  }
+
+  /// Subscribes to Android ConnectivityManager transport changes (Wi-Fi <-> cellular).
+  /// Flushes stale keep-alive sockets and moves non-shutdown open circuits to halfOpen.
+  static void startNetworkChangeListener() {
+    if (_netSub != null || kIsWeb || !Platform.isAndroid) return;
+    try {
+      const channel = EventChannel('np.gov.wakil.wakil_ai/network');
+      _netSub = channel.receiveBroadcastStream().listen(
+        (event) {
+          if (event is! Map) return;
+          final kind = (event['event'] ?? '').toString();
+          if (kind == 'available' || kind == 'changed') {
+            WakilHttpClient.resetIdleConnections();
+            var moved = false;
+            for (final c in _circuits.values) {
+              if (c.state == BackendCircuitState.open && !c.explicitOfflinePoll) {
+                c.state = BackendCircuitState.halfOpen;
+                c.retryAfter = null;
+                moved = true;
+              }
+            }
+            startActivenessListener();
+            if (moved || _active == null) {
+              unawaited(discover(timeout: defaultRemoteTimeout, scanLocalNetwork: false));
+            }
+          } else if (kind == 'lost') {
+            WakilHttpClient.resetIdleConnections(force: true);
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {}
+  }
+
+  /// Stops listening to native network transport events (used in tests/sign-out).
+  static void stopNetworkChangeListener() {
+    unawaited(_netSub?.cancel());
+    _netSub = null;
   }
 
   static Future<void> _refreshRegistryIfNeeded({
@@ -1386,6 +1427,7 @@ class BackendDiscovery {
     _circuits.clear();
     _serverPolls.clear();
     stopActivenessListener();
+    stopNetworkChangeListener();
     _registryUrls = registryUrls ?? const <String>[];
     _registryFetchedAt = registryUrls != null ? _nowUtc() : null;
     healthProbeOverride = null;
