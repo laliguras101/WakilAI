@@ -50,7 +50,7 @@ _WAKIL_PHONETIC_EN_RE = re.compile(
     r"wakhil|vakhil|bakhil|wekil|vekil|bekil|vakheel|bakheel|wakheel|wacil|vacil)\b",
     flags=re.IGNORECASE,
 )
-_WAKIL_PHONETIC_NE_RE = re.compile(r"(?:वाकिल|वाकील|बकिल|भकिल|बाकिल|भाकिल)")
+_WAKIL_PHONETIC_NE_RE = re.compile(r"(?:वकील|वाकिल|वाकील|बकिल|भकिल|बाकिल|भाकिल)")
 _MAX_AUDIO_BYTES = 20 * 1024 * 1024  # 20 MB short dictation cap
 
 

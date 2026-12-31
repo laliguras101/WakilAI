@@ -60,7 +60,7 @@ _WAKIL_PHONETIC_EN_RE = re.compile(
     r"wakhil|vakhil|bakhil|wekil|vekil|bekil|vakheel|bakheel|wakheel|wacil|vacil)\b",
     flags=re.IGNORECASE,
 )
-_WAKIL_PHONETIC_NE_RE = re.compile(r"(?:वाकिल|वाकील|बकिल|भकिल|बाकिल|भाकिल)")
+_WAKIL_PHONETIC_NE_RE = re.compile(r"(?:वकील|वाकिल|वाकील|बकिल|भकिल|बाकिल|भाकिल)")
 
 _LIVE_CUSTOM_VOCABULARY: list[str] = [
     "Wakil",
@@ -160,7 +160,7 @@ def _strip_live_markup_tags(text: str) -> str:
 
 
 def _normalize_wakil_brand_text(text: str) -> str:
-    """Fix common STT mishearings of 'Wakil' without altering Nepali 'वकील' (lawyer)."""
+    """Normalize common STT variants (incl. 'वकील'/'वाकिल') to 'वकिल'."""
     if not text:
         return text
     return _WAKIL_PHONETIC_NE_RE.sub("वकिल", _WAKIL_PHONETIC_EN_RE.sub("Wakil", text))

@@ -1015,10 +1015,9 @@ class DictationService extends ChangeNotifier {
     r'wakhil|vakhil|bakhil|wekil|vekil|bekil|vakheel|bakheel|wakheel|wacil|vacil)\b',
     caseSensitive: false,
   );
-  static final RegExp _wakilPhoneticNeRe = RegExp(r'(?:वाकिल|वाकील|बकिल|भकिल|बाकिल|भाकिल)');
+  static final RegExp _wakilPhoneticNeRe = RegExp(r'(?:वकील|वाकिल|वाकील|बकिल|भकिल|बाकिल|भाकिल)');
 
-  /// Cleans zero-width chars/spacing and fixes common STT mishearings of 'Wakil'
-  /// without altering Nepali 'वकील' (general word for lawyer).
+  /// Cleans zero-width chars/spacing and normalizes STT variants (incl. 'वकील'/'वाकिल') to 'वकिल'.
   static String normalizeTranscript(String raw) {
     return raw
         .replaceAll(RegExp(r'[\u200B-\u200D\uFEFF]'), '')
