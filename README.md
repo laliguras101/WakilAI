@@ -1,4 +1,4 @@
-# Wakil AI (वाकिल AI)
+# Wakil AI (वकिल AI)
 
 **Legal Intelligence for Nepal** — Flutter 3 / Dart 3 mobile app paired with a FastAPI agentic Nepal-law backend combining Hybrid RAG (`53,775` indexed statutory chunks on standalone Qdrant Server), `1,074` structured Supreme Court NKP rulings, `138` official `.gov.np` legal document templates, live SearXNG web verification, **Gemini 4 / Gemini 3 + Gemma 4** adaptive difficulty routing, **Gemini 4 Live** continuous multimodal voice/video, Hermes-style personal memory, and deterministic Nepal legal calculators/case tracking.
 
@@ -32,7 +32,7 @@
 - **On-demand video (proactive video disabled):** streams camera frames when video is turned on so Wakil sees documents/contracts/notices when asked, without unsolicited proactive interruptions.
 - **Continuous talking (cloud only, no local AI):** `sessionResumption` + `contextWindowCompression` sliding window (`25,600` → `12,800` tokens), transparent server-side `goAway`/drop auto-reconnect (`MAX_SEAMLESS_RECONNECTS = 6`), `NON_BLOCKING` async tool calls with automatic fallback, and key-pool failover.
 - **Per-chat conversation memory across close & reopen:** caches `resumeHandle` per `chatId` (including newly created threads) and seeds the last 40 voice + typed chat messages via a `history` frame (`hasHistory=1`) plus SQLite `get_recent_turns()` fallback if new messages were typed, a handle expired, or the app restarted.
-- **Wakil STT biasing & clean output:** biases transcription toward `"Wakil"` / `"वाकिल"` (never `"Vakil"`/`"Bakil"`, preserving `"वकील"`), strips `<canvas-doc>` / `<canvas>` / XML tags on both backend (chunk-boundary safe) and client, and never reads raw markup aloud.
+- **Wakil STT biasing & clean output:** biases transcription toward `"Wakil"` / `"वकिल"` (normalizing `"वाकिल"`/`"वकील"`/`"Vakil"`/`"Bakil"` to `"वकिल"`), strips `<canvas-doc>` / `<canvas>` / XML tags on both backend (chunk-boundary safe) and client, and never reads raw markup aloud.
 - **Full chat sync:** every completed Live turn persists straight into the normal chat thread and Recent Chats.
 
 ### 4. Canvas Legal Document Drafting & `138` Official `.gov.np` Templates
